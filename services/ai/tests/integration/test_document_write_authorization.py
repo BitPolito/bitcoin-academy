@@ -8,6 +8,7 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 from app.api import documents_api
 from app.core.config import create_access_token
@@ -117,6 +118,38 @@ def test_student_keeps_read_access(client, db, stored_document, path):
         headers=_headers(db, UserRole.STUDENT),
     )
     assert resp.status_code == 200
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "revocation_check, error",
+    [
+        ("is_token_blacklisted", RedisConnectionError("connection lost")),
+        ("is_token_family_revoked", RedisTimeoutError("request timed out")),
+    ],
+)
+def test_redis_outage_returns_503_without_accepting_upload(
+    client, db, stored_document, revocation_check, error
+):
+    course_id, doc_id = stored_document
+    role = UserRole.INSTRUCTOR
+    user = make_user(db, role)
+    token = create_access_token(user.id, user.email, role.value, family_id=str(uuid.uuid4()))
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with patch("app.workers.pipeline.run") as run, patch(
+        f"app.middleware.auth.{revocation_check}", side_effect=error
+    ):
+        listing = client.get(f"/api/courses/{course_id}/documents", headers=headers)
+        upload = _upload(client, course_id, headers)
+
+    for response in (listing, upload):
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "SESSION_VALIDATION_UNAVAILABLE"
+    run.assert_not_called()
+    docs = db.query(CourseDocument).filter(CourseDocument.course_id == course_id).all()
+    assert [document.id for document in docs] == [doc_id]
+    assert client.get(f"/api/courses/{course_id}/documents", headers=headers).status_code == 200
 
 
 @pytest.mark.integration

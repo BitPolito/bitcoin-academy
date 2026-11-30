@@ -316,6 +316,10 @@ account lockout after repeated failures, `admin`/`student` roles, rate limiting,
 and audit middleware. Development accounts are seeded automatically, and seeding refuses to run
 when `ENVIRONMENT=production`.
 
+If Redis goes offline while an authenticated request is checking token or token
+family revocation, the API stops the request and returns HTTP 503 with
+`SESSION_VALIDATION_UNAVAILABLE`. The client can retry after Redis recovers.
+
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
 
