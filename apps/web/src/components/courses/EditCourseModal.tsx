@@ -87,7 +87,7 @@ export function EditCourseModal({ course, onClose, onSave }: EditCourseModalProp
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !saving) handleSave();
               }}
-              className="w-full h-10 px-3 b-hard rounded-md bg-transparent outline-none focus:bg-blue-dark/5 dark:focus:bg-white/10"
+              className="w-full h-10 px-3 b-hard rounded-md bg-transparent outline-hidden focus:bg-blue-dark/5 dark:focus:bg-white/10"
               placeholder="e.g. Information Theory & Coding"
             />
           </label>
@@ -101,7 +101,7 @@ export function EditCourseModal({ course, onClose, onSave }: EditCourseModalProp
             <input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full h-10 px-3 b-hard rounded-md bg-transparent outline-none focus:bg-blue-dark/5 dark:focus:bg-white/10"
+              className="w-full h-10 px-3 b-hard rounded-md bg-transparent outline-hidden focus:bg-blue-dark/5 dark:focus:bg-white/10"
               placeholder="Short description or notes"
             />
           </label>

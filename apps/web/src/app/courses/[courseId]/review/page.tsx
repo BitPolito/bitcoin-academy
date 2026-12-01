@@ -356,6 +356,14 @@ export default function CourseReviewPage() {
           Content generation failed: {contentPoll.run.error_message}
         </div>
       )}
+      {outlinePoll.run?.status === 'done' && outlinePoll.run.error_message && (
+        <div
+          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
+          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+        >
+          {outlinePoll.run.error_message}
+        </div>
+      )}
       {outline?.is_stale && (
         <div
           className="mb-4 b-thin rounded-lg px-4 py-3 text-sm flex-shrink-0"
@@ -838,7 +846,7 @@ function LessonPanel({
         <textarea
           value={editedContent}
           onChange={(e) => onContentChange(e.target.value)}
-          className="flex-1 min-h-[240px] w-full resize-none rounded-md b-thin px-3 py-2 text-[13px] font-mono leading-relaxed bg-transparent outline-none focus:ring-1 focus:ring-blue-dark"
+          className="flex-1 min-h-[240px] w-full resize-none rounded-md b-thin px-3 py-2 text-[13px] font-mono leading-relaxed bg-transparent outline-hidden focus:ring-1 focus:ring-blue-dark"
           placeholder="No content generated yet."
         />
       </div>
