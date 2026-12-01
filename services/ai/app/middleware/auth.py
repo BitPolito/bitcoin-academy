@@ -231,8 +231,8 @@ class CurrentUser:
             if self.optional:
                 raise AuthenticationError("Invalid or expired token")
             raise AuthenticationError("Invalid or expired token")
-        if payload.family_id and is_token_family_revoked(payload.family_id):
-            raise AuthenticationError("Token family has been revoked")
+        if payload.family_id:
+            _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
 
         # Check role permissions if roles are specified
         if self.roles is not None:

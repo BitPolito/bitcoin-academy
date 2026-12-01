@@ -175,3 +175,21 @@ def test_revoked_writer_token_cannot_change_course_material(
     docs = db.query(CourseDocument).filter(CourseDocument.course_id == course_id).all()
     assert [doc.id for doc in docs] == [doc_id]
     assert docs[0].status == "ready"
+
+
+@pytest.mark.integration
+def test_redis_outage_returns_503_on_role_guarded_route(client, db, stored_document):
+    course_id, _ = stored_document
+    role = UserRole.INSTRUCTOR
+    user = make_user(db, role)
+    token = create_access_token(user.id, user.email, role.value, family_id=str(uuid.uuid4()))
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with patch(
+        "app.middleware.auth.is_token_family_revoked",
+        side_effect=RedisConnectionError("connection lost"),
+    ):
+        resp = client.patch(f"/api/courses/{course_id}", json={"title": "Renamed"}, headers=headers)
+
+    assert resp.status_code == 503
+    assert resp.json()["error"]["code"] == "SESSION_VALIDATION_UNAVAILABLE"
