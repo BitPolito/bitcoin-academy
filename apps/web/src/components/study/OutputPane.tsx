@@ -899,7 +899,7 @@ export function OutputPane({
             rows={2}
             disabled={loading}
             aria-label="Message input"
-            className="flex-1 resize-none rounded-md b-thin px-3 py-2 text-sm placeholder-blue-dark/40 dark:placeholder-white/40 bg-transparent outline-none focus:ring-1 focus:ring-blue-dark dark:focus:ring-white disabled:opacity-50"
+            className="flex-1 resize-none rounded-md b-thin px-3 py-2 text-sm placeholder-blue-dark/40 dark:placeholder-white/40 bg-transparent outline-hidden focus:ring-1 focus:ring-blue-dark dark:focus:ring-white disabled:opacity-50"
           />
           <button
             onClick={handleSend}
