@@ -108,6 +108,38 @@ describe("ingestFromJsonl", () => {
     assert.equal(mockRagIngest.mock.calls[0].arguments[0].workspace, "BTC_2025");
   });
 
+  it("shares an in-flight result with a retry and queues other documents", async () => {
+    const start = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const result = { processed: [], droppedIndices: [] };
+    mockRagIngest.mock.mockImplementationOnce(async () => {
+      start.resolve();
+      return finish.promise;
+    });
+    const source = writeJsonl("same-document.jsonl", [PARA]);
+    const other = writeJsonl("other-document.jsonl", [PARA2]);
+    const running = ingestFromJsonl(source, "WS1");
+    await start.promise;
+    const retry = ingestFromJsonl(source, "WS1");
+    const queued = ingestFromJsonl(other, "WS2");
+    await Promise.resolve();
+    assert.equal(mockRagIngest.mock.calls.length, 1);
+    finish.resolve(result);
+    assert.equal(await running, result);
+    assert.equal(await retry, result);
+    await queued;
+    assert.equal(mockRagIngest.mock.calls.length, 2);
+    assert.equal(mockRagIngest.mock.calls[1].arguments[0].workspace, "WS2");
+  });
+
+  it("accepts a retry after an ingest fails", async () => {
+    mockRagIngest.mock.mockImplementationOnce(async () => { throw new Error("failure"); });
+    const source = writeJsonl("retry-after-failure.jsonl", [PARA]);
+    await assert.rejects(ingestFromJsonl(source, "WS1"), /failure/);
+    await ingestFromJsonl(source, "WS1");
+    assert.equal(mockRagIngest.mock.calls.length, 2);
+  });
+
   it("passes the embedding model id to ragIngest", async () => {
     const path = writeJsonl("model.jsonl", [PARA]);
     await ingestFromJsonl(path, "WS1");
