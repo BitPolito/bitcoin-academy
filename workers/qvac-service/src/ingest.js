@@ -4,6 +4,8 @@ import { ragIngest, ragDeleteWorkspace } from "@qvac/sdk";
 import { getEmbeddingModelId, reloadEmbeddingModel } from "./models.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
+const pendingIngests = new Map();
+let ingestTail = Promise.resolve();
 
 function metaPath(workspace) {
   return path.join(INGEST_DIR, `${workspace}_meta.json`);
@@ -43,6 +45,21 @@ function saveMeta(workspace, meta) {
  * @param {boolean} rebuild    drop the existing workspace before ingesting
  */
 export async function ingestFromJsonl(jsonlPath, workspace, rebuild = false) {
+  const key = JSON.stringify([workspace, path.resolve(jsonlPath), rebuild]);
+  const pending = pendingIngests.get(key);
+  if (pending) return pending;
+
+  const job = ingestTail.then(() => indexJsonl(jsonlPath, workspace, rebuild));
+  pendingIngests.set(key, job);
+  ingestTail = job.catch(() => {});
+  try {
+    return await job;
+  } finally {
+    pendingIngests.delete(key);
+  }
+}
+
+async function indexJsonl(jsonlPath, workspace, rebuild) {
   const modelId = getEmbeddingModelId();
   if (!modelId) throw new Error("Embedding model not loaded — call initModels() first.");
 
