@@ -412,4 +412,3 @@ function QuestionsOutput({ text }: { text: string }) {
     </div>
   );
 }
-

@@ -1,4 +1,4 @@
-import nextConfig from "eslint-config-next";
+import nextConfig from "eslint-config-next/core-web-vitals";
 
 export default [
   {
@@ -13,7 +13,7 @@ export default [
       "react-hooks/rules-of-hooks": "error",
       "react-hooks/exhaustive-deps": "warn",
       "react-hooks/set-state-in-effect": "off",
-      "import/no-anonymous-default-export": "off"
-    }
-  }
+      "import/no-anonymous-default-export": "off",
+    },
+  },
 ];

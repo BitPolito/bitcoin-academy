@@ -929,4 +929,3 @@ export function OutputPane({
     </div>
   );
 }
-
