@@ -154,12 +154,12 @@ export default function DebugPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Enter a query…"
-              className="flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
+              className="flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-hidden focus:ring-1 focus:ring-orange-500"
             />
             <select
               value={action}
               onChange={(e) => setAction(e.target.value)}
-              className="rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+              className="rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-hidden"
             >
               {['explain', 'summarize', 'retrieve', 'open_questions', 'quiz', 'oral'].map((a) => (
                 <option key={a} value={a}>
