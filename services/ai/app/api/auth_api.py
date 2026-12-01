@@ -208,16 +208,14 @@ def logout(
     - **refresh_token**: Optional refresh token to invalidate
     """
     if data and data.refresh_token:
+        # Only revoke a token whose signature verifies and that carries its own jti.
         token_data = decode_token(data.refresh_token)
-        if token_data:
-            jti = token_data.get("jti") or data.refresh_token[:32]
+        jti = token_data.get("jti") if token_data else None
+        if token_data and jti:
             exp_ts = token_data.get("exp")
             expires_at = (
                 datetime.fromtimestamp(exp_ts, tz=timezone.utc) if exp_ts else current_user.exp
             )
-        else:
-            jti = data.refresh_token[:32]
-            expires_at = current_user.exp
-        blacklist_token(token_id=jti, expires_at=expires_at)
+            blacklist_token(token_id=jti, expires_at=expires_at)
 
     return {"message": "Successfully logged out"}

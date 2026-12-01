@@ -84,13 +84,12 @@ async def get_current_user(
     if token is None:
         raise AuthenticationError("Missing authentication token")
 
-    # Check if token is blacklisted
-    token_id = token[:32]  # Use first 32 chars as ID
-    _require_unrevoked(is_token_blacklisted, token_id, "Token has been revoked")
-
     payload = validate_access_token(token)
     if payload is None:
         raise AuthenticationError("Invalid or expired token")
+    # Revocation is keyed by the verified jti: every token shares its header prefix.
+    if payload.jti:
+        _require_unrevoked(is_token_blacklisted, payload.jti, "Token has been revoked")
     if payload.family_id:
         _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
 
