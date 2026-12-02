@@ -472,3 +472,77 @@ async def test_stream_dispatch_oral_refusal_clears_citations_and_skips_cache():
         assert chunks[0] == _REFUSAL_SENTENCE
         assert chunks[-1] == _CITATIONS_SENTINEL + "[]"
         mock_set_cached.assert_not_called()
+
+
+@pytest.mark.unit
+def test_parse_citations_falls_back_when_source_grounding_not_required():
+    """Ungrounded actions (Open Questions, Summarize) keep pack chunks when marker-free."""
+    pack = _make_pack()
+    text = "1. How does difficulty adjustment maintain a 10-minute block interval?"
+    remapped_text, result = _parse_citations(text, pack, source_grounding_required=False)
+    assert remapped_text == text
+    assert len(result) == len(pack.chunks)
+    assert [s.snippet for s in result] == [c.text for c in pack.chunks]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("action", [StudyAction.OPEN_QUESTIONS, StudyAction.SUMMARIZE])
+async def test_dispatch_ungrounded_actions_without_markers_keep_sources_and_cache(action):
+    from app.services.study_service import dispatch
+
+    pack = _make_pack()
+    answer_text = "1. Why does Bitcoin adjust mining difficulty every 2016 blocks?"
+
+    with patch("app.services.study_service._retrieve_multi", new_callable=AsyncMock, return_value=("", pack)), \
+         patch("app.services.study_service._generate", new_callable=AsyncMock, return_value=answer_text), \
+         patch("app.services.cache_service.get_cached", return_value=None), \
+         patch("app.services.cache_service.set_cached") as mock_set_cached:
+
+        result = await dispatch(
+            question="Generate study notes about Bitcoin mining",
+            course_id="course-1",
+            action=action,
+        )
+
+        assert result.answer == answer_text
+        assert len(result.citations) == len(pack.chunks)
+        assert result.retrieval_used is True
+        mock_set_cached.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("action", [StudyAction.OPEN_QUESTIONS, StudyAction.SUMMARIZE])
+async def test_stream_dispatch_ungrounded_actions_without_markers_keep_sources_and_cache(action):
+    import json
+    from app.services.study_service import stream_dispatch, _CITATIONS_SENTINEL
+
+    pack = _make_pack()
+
+    async def mock_stream(*args, **kwargs):
+        yield "1. Why does Bitcoin adjust mining difficulty "
+        yield "every 2016 blocks?"
+
+    with patch("app.services.study_service._retrieve_multi", new_callable=AsyncMock, return_value=("", pack)), \
+         patch("app.services.study_service._stream_generate", mock_stream), \
+         patch("app.services.cache_service.get_cached", return_value=None), \
+         patch("app.services.cache_service.set_cached") as mock_set_cached:
+
+        chunks = [
+            c async for c in stream_dispatch(
+                question="Generate study notes about Bitcoin mining",
+                course_id="course-1",
+                action=action,
+            )
+        ]
+
+        assert "".join(chunks[:-1]) == "1. Why does Bitcoin adjust mining difficulty every 2016 blocks?"
+        assert chunks[-1].startswith(_CITATIONS_SENTINEL)
+        citations = json.loads(chunks[-1][len(_CITATIONS_SENTINEL):])
+        assert len(citations) == len(pack.chunks)
+        assert [c["snippet"] for c in citations] == [c.text for c in pack.chunks]
+        mock_set_cached.assert_called_once()
+        cached_payload = mock_set_cached.call_args[0][2]
+        assert cached_payload["retrieval_used"] is True
+        assert len(cached_payload["citations"]) == len(pack.chunks)

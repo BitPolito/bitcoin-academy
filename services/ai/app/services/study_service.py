@@ -272,13 +272,26 @@ class _CitationRenumberer:
         return f"[ref_{number}]"
 
 
-def _cited_sources(pack: EvidencePack, cited_indices: list[int]) -> List[SourceChunk]:
+def _cited_sources(
+    pack: EvidencePack,
+    cited_indices: list[int],
+    *,
+    source_grounding_required: bool = True,
+) -> List[SourceChunk]:
     """SourceChunks for the cited evidence, in citation order.
 
-    Returns an empty list when no valid [ref_N] markers are present so
-    ungrounded answers or refusals never attach unrelated passages (#291).
+    When source grounding is required, returns an empty list if no valid
+    [ref_N] markers are present so ungrounded answers or refusals never
+    attach unrelated passages (#291). For actions that do not require
+    inline citations (e.g. Open Questions, Summarize), falls back to all
+    pack chunks when no markers appear.
     """
-    chunks = [pack.chunks[i] for i in cited_indices]
+    if cited_indices:
+        chunks = [pack.chunks[i] for i in cited_indices]
+    elif not source_grounding_required:
+        chunks = pack.chunks
+    else:
+        chunks = []
     return [
         SourceChunk(
             snippet=c.text,
@@ -293,14 +306,23 @@ def _cited_sources(pack: EvidencePack, cited_indices: list[int]) -> List[SourceC
     ]
 
 
-def _parse_citations(text: str, pack: EvidencePack) -> tuple[str, List[SourceChunk]]:
+def _parse_citations(
+    text: str,
+    pack: EvidencePack,
+    *,
+    source_grounding_required: bool = True,
+) -> tuple[str, List[SourceChunk]]:
     """Renumber the [ref_N] markers in generated text and return the cited chunks.
 
     Returns (text, sources): marker N in the returned text refers to sources[N - 1].
     """
     renumberer = _CitationRenumberer(len(pack.chunks))
     remapped = renumberer.feed(text) + renumberer.flush()
-    return remapped, _cited_sources(pack, renumberer.cited_indices)
+    return remapped, _cited_sources(
+        pack,
+        renumberer.cited_indices,
+        source_grounding_required=source_grounding_required,
+    )
 
 
 async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple[str, EvidencePack]:
@@ -552,7 +574,8 @@ async def _route(
     generated = await _generate(action, question, pack.context_block())
     if generated is not None:
         trace.generation_ran = True
-        answer, sources = _parse_citations(generated, pack)
+        answer, sources = _parse_citations(
+    generated, pack, source_grounding_required=meta.source_grounding_required)
     else:
         trace.fallback_used = True
         answer = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
@@ -739,7 +762,8 @@ async def stream_dispatch(
     if action in _BUFFERED_ACTIONS:
         generated = await _generate(action, question, pack.context_block())
         if generated:
-            answer, sources = _parse_citations(generated, pack)
+            answer, sources = _parse_citations(
+    generated, pack, source_grounding_required=meta.source_grounding_required)
         else:
             answer = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
             sources = _make_sources(pack.chunks)
@@ -769,14 +793,13 @@ async def stream_dispatch(
             accumulated.append(tail)
             yield tail
         full_text = "".join(accumulated)
-        sources = _cited_sources(pack, renumberer.cited_indices)
-
+        sources = _cited_sources(pack, renumberer.cited_indices, source_grounding_required=meta.source_grounding_required,)
         yield _cache_and_sentinel(full_text, sources)
     else:
         # Stream yielded nothing — fall back to buffered generate
         generated = await _generate(action, question, pack.context_block())
         if generated:
-            remapped_text, sources = _parse_citations(generated, pack)
+            remapped_text, sources = _parse_citations(generated, pack, source_grounding_required=meta.source_grounding_required)
             yield remapped_text
             yield _cache_and_sentinel(remapped_text, sources)
         else:
