@@ -5,7 +5,10 @@ from pptx.util import Inches
 
 from app.workers.pipeline import (
     NO_TEXT_ERROR,
+    _has_extracted_text,
     _no_text_error_for_ext,
+    build_parent_child_chunks,
+    filter_chunks,
     parse_pptx_pages,
 )
 
@@ -59,23 +62,89 @@ def test_parse_pptx_pages_deduplicates_title_and_reads_notes(tmp_path):
 
 
 @pytest.mark.unit
-def test_parse_pptx_pages_extracts_table_text(tmp_path):
-    """Tables inside slides should be extracted alongside text boxes."""
+def test_parse_pptx_pages_extracts_aligned_markdown_tables(tmp_path):
+    """Tables emit pipe-delimited rows and preserve empty cells for column alignment."""
     prs = Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[6])
-    table = slide.shapes.add_table(2, 2, Inches(1), Inches(1), Inches(5), Inches(2)).table
+    table = slide.shapes.add_table(3, 2, Inches(1), Inches(1), Inches(5), Inches(2)).table
     table.cell(0, 0).text = "Metric"
     table.cell(0, 1).text = "Value"
     table.cell(1, 0).text = "Block Interval"
     table.cell(1, 1).text = "10 minutes"
+    table.cell(2, 0).text = ""
+    table.cell(2, 1).text = "21M BTC"
 
     pptx_path = tmp_path / "table_slide.pptx"
     prs.save(pptx_path)
 
     pages, _ = parse_pptx_pages(str(pptx_path))
 
-    assert "Metric | Value" in pages[0]["text"]
-    assert "Block Interval | 10 minutes" in pages[0]["text"]
+    assert "| Metric | Value |" in pages[0]["text"]
+    assert "| Block Interval | 10 minutes |" in pages[0]["text"]
+    assert "|  | 21M BTC |" in pages[0]["text"]
+
+
+@pytest.mark.unit
+def test_pptx_table_only_slide_survives_chunk_filtering(tmp_path):
+    """A slide containing only a small 3x2 table is classified as a table block and survives filtering."""
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    table = slide.shapes.add_table(3, 2, Inches(1), Inches(1), Inches(5), Inches(2)).table
+    table.cell(0, 0).text = "Metric"
+    table.cell(0, 1).text = "Value"
+    table.cell(1, 0).text = "Interval"
+    table.cell(1, 1).text = "10 min"
+    table.cell(2, 0).text = "Cap"
+    table.cell(2, 1).text = "21M"
+
+    pptx_path = tmp_path / "table_only.pptx"
+    prs.save(pptx_path)
+
+    pages, _ = parse_pptx_pages(str(pptx_path))
+    _, raw_children, _ = build_parent_child_chunks(pages, "doc-table")
+    chunks = filter_chunks(raw_children)
+
+    assert len(chunks) == 1
+    assert chunks[0]["chunk_type"] == "table"
+    assert "| Metric | Value |" in chunks[0]["text"]
+
+
+@pytest.mark.unit
+def test_short_pptx_slides_distinguished_from_empty_presentation(tmp_path):
+    """Short slides dropped by _MIN_WORDS trigger an insufficient-text error, while blank slides report no text."""
+    # Deck with short (~19-word) text boxes on each slide
+    short_prs = Presentation()
+    for _ in range(3):
+        slide = short_prs.slides.add_slide(short_prs.slide_layouts[6])
+        tb = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(1))
+        tb.text_frame.text = (
+            "Bitcoin proof of work secures blocks across decentralized nodes "
+            "without requiring any central authority or trusted third party intermediary."
+        )
+    short_path = tmp_path / "short_slides.pptx"
+    short_prs.save(short_path)
+
+    short_pages, _ = parse_pptx_pages(str(short_path))
+    _, raw_children, _ = build_parent_child_chunks(short_pages, "doc-short")
+    chunks = filter_chunks(raw_children)
+
+    assert chunks == []
+    filtered_out = bool(raw_children) or _has_extracted_text(short_pages, ".pptx")
+    assert filtered_out is True
+    short_err = _no_text_error_for_ext(".pptx", filtered_out=filtered_out)
+    assert "too little text" in short_err.lower()
+    assert "no selectable text" not in short_err.lower()
+
+    # Truly blank / image-only presentation (only synthetic ## Slide N headings)
+    empty_prs = Presentation()
+    empty_prs.slides.add_slide(empty_prs.slide_layouts[6])
+    empty_path = tmp_path / "empty_slides.pptx"
+    empty_prs.save(empty_path)
+
+    empty_pages, _ = parse_pptx_pages(str(empty_path))
+    assert _has_extracted_text(empty_pages, ".pptx") is False
+    empty_err = _no_text_error_for_ext(".pptx", filtered_out=False)
+    assert "no selectable text" in empty_err.lower()
 
 
 @pytest.mark.unit
@@ -87,6 +156,10 @@ def test_no_text_error_for_ext_matches_file_type():
     assert "presentation" in pptx_err.lower() or "pptx" in pptx_err.lower()
     assert "PDF" not in pptx_err
     assert "OCR" not in pptx_err
+
+    pptx_short_err = _no_text_error_for_ext(".pptx", filtered_out=True)
+    assert "too little text" in pptx_short_err.lower()
+    assert "no selectable text" not in pptx_short_err.lower()
 
     docx_err = _no_text_error_for_ext(".docx")
     assert "Word" in docx_err or "DOCX" in docx_err

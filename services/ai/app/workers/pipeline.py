@@ -8,7 +8,8 @@ import os
 import re
 from collections import Counter
 from pathlib import Path
-
+from collections.abc import Iterable
+from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
@@ -42,10 +43,50 @@ _DEFAULT_NO_TEXT_ERROR = (
     "No searchable text was extracted from this document. "
     "Upload a file with selectable text."
 )
+_INSUFFICIENT_TEXT_ERROR_BY_EXT = {
+    ".pptx": (
+        "Text was extracted from this presentation, but each slide had too little text "
+        "to index (minimum {min_words} words per slide). Add more text or speaker notes."
+    ),
+    ".pdf": (
+        "Text was extracted from this PDF, but no section contained enough text to index "
+        "(minimum {min_words} words per block)."
+    ),
+    ".docx": (
+        "Text was extracted from this Word document, but no section contained enough text "
+        "to index (minimum {min_words} words per block)."
+    ),
+}
+_DEFAULT_INSUFFICIENT_TEXT_ERROR = (
+    "Text was extracted from this document, but no section contained enough text to index "
+    "(minimum {min_words} words per block)."
+)
 
 
-def _no_text_error_for_ext(ext: str) -> str:
-    return _NO_TEXT_ERROR_BY_EXT.get(ext.lower(), _DEFAULT_NO_TEXT_ERROR)
+def _no_text_error_for_ext(ext: str, *, filtered_out: bool = False) -> str:
+    key = ext.lower()
+    if filtered_out:
+        template = _INSUFFICIENT_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_INSUFFICIENT_TEXT_ERROR)
+        return template.format(min_words=_MIN_WORDS)
+    return _NO_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_NO_TEXT_ERROR)
+
+_SYNTHETIC_SLIDE_HEADING_RE = re.compile(r"^##\s+Slide\s+\d+$")
+
+def _has_extracted_text(pages: list[dict], ext: str) -> bool:
+    """Return True if parsed pages contain extracted text beyond fallback slide headings."""
+    is_pptx = ext.lower() == ".pptx"
+    for page_data in pages:
+        text = str(page_data.get("text", "")).strip()
+        if not text:
+            continue
+        for block in _split_into_blocks(text):
+            btext = str(block.get("text", "")).strip()
+            if not btext:
+                continue
+            if is_pptx and block.get("type") == "heading" and _SYNTHETIC_SLIDE_HEADING_RE.match(btext):
+                continue
+            return True
+    return False
 
 from app.db.models import CourseDocument, DocumentProcessingStage, DocumentStatus  # noqa: E402
 from app.db.session import get_db_context                                           # noqa: E402
@@ -273,7 +314,9 @@ def parse_pdf_pages(file_path: str) -> tuple[list[dict], int]:
     return pages, page_count
 
 
-def _extract_pptx_shape_text(shapes, skip_shape_id: int | None = None) -> list[str]:
+def _extract_pptx_shape_text(
+    shapes: Iterable[Any], skip_shape_id: int | None = None
+) -> list[str]:
     """Recursively extract selectable text from text boxes, placeholders, tables, and groups."""
     parts: list[str] = []
     for shape in shapes:
@@ -285,11 +328,9 @@ def _extract_pptx_shape_text(shapes, skip_shape_id: int | None = None) -> list[s
                 parts.append(text)
         elif shape.has_table:
             for row in shape.table.rows:
-                row_text = " | ".join(
-                    cell.text.strip() for cell in row.cells if cell.text.strip()
-                )
-                if row_text:
-                    parts.append(row_text)
+                cells = [" ".join(cell.text.split()) for cell in row.cells]
+                if any(cells):
+                    parts.append("| " + " | ".join(cells) + " |")
         elif hasattr(shape, "shapes"):
             parts.extend(_extract_pptx_shape_text(shape.shapes, skip_shape_id=skip_shape_id))
     return parts
@@ -1178,11 +1219,15 @@ def run(
             # Stage 3e — NO EXTRACTABLE TEXT: nothing to index
             # ------------------------------------------------------------------
             if not chunks:
-                logger.warning("No extractable text in %s (ext=%s)", document_id, ext)
+                filtered_out = bool(raw_children) or _has_extracted_text(pages, ext)
+                logger.warning(
+                    "No indexable chunks in %s (ext=%s, raw_children=%d, filtered_out=%s)",
+                    document_id, ext, len(raw_children), filtered_out,
+                )
                 doc.chunk_count = 0
                 doc.parser_used = parser_used
                 doc.page_count = page_count if page_count else None
-                _mark_error(doc, _no_text_error_for_ext(ext), db)
+                _mark_error(doc, _no_text_error_for_ext(ext, filtered_out=filtered_out), db)
                 return
 
             # ------------------------------------------------------------------
