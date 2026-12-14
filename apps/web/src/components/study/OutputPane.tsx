@@ -658,6 +658,7 @@ export function OutputPane({
           const isLast = i === messages.length - 1;
 
           if (msg.role === 'action-streaming') {
+            const isPracticeAction = msg.action === 'quiz' || msg.action === 'oral';
             return (
               <div key={i} className="space-y-2">
                 <div className="inline-flex items-center gap-1.5">
@@ -669,9 +670,17 @@ export function OutputPane({
                     {msg.interrupted ? 'Interrupted' : '…'}
                   </span>
                 </div>
-                <div className="b-thin rounded-lg p-4">
-                  <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown></div>
-                </div>
+                {isPracticeAction ? (
+                  !msg.interrupted && (
+                    <p role="status" className="b-thin rounded-lg p-4 text-sm">
+                      Preparing practice questions…
+                    </p>
+                  )
+                ) : (
+                  <div className="b-thin rounded-lg p-4">
+                    <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown></div>
+                  </div>
+                )}
               </div>
             );
           }
