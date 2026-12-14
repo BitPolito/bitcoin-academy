@@ -230,6 +230,8 @@ def get_lesson(
     result = course_service.get_lesson(db, lesson_id)
     if result is None:
         raise NotFoundError(resource="Lesson", identifier=lesson_id)
-    if current_user.role == UserRole.STUDENT and result.status != "published":
+    if current_user.role == UserRole.STUDENT and (
+        result.status != "published" or result.chapter.status != "published"
+    ):
         raise NotFoundError(resource="Lesson", identifier=lesson_id)
     return result
