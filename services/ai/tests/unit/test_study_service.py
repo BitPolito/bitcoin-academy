@@ -415,7 +415,6 @@ async def test_stream_dispatch_refusal_clears_citations():
         pack = _make_pack()
         mock_ret.return_value = ("", pack)
 
-        # Action MUST be a streaming action like COMPARE (not ORAL/QUIZ which are buffered)
         gen = stream_dispatch("Compare X and Y", "COURSE1", StudyAction.COMPARE)
         outputs = [chunk async for chunk in gen]
 
@@ -455,8 +454,11 @@ def test_parse_citations_differently_worded_refusal_clears_citations():
 async def test_stream_dispatch_oral_refusal_clears_citations_and_skips_cache():
     from app.services.study_service import stream_dispatch, _CITATIONS_SENTINEL, _REFUSAL_SENTENCE
 
+    async def mock_stream(*args, **kwargs):
+        yield _REFUSAL_SENTENCE
+
     with patch("app.services.study_service._retrieve_multi", new_callable=AsyncMock) as mock_ret, \
-         patch("app.services.study_service._generate", new_callable=AsyncMock, return_value=_REFUSAL_SENTENCE), \
+         patch("app.services.study_service._stream_generate", mock_stream), \
          patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.services.cache_service.set_cached") as mock_set_cached:
 
