@@ -32,7 +32,9 @@ def get_lesson(db: Session, lesson_id: str) -> Optional[Lesson]:
     return course_repo.get_lesson_by_id(db, lesson_id)
 
 
-def create_course(db: Session, title: str, description: Optional[str] = None, owner_id: Optional[str] = None) -> Course:
+def create_course(
+    db: Session, title: str, description: Optional[str] = None, owner_id: Optional[str] = None
+) -> Course:
     return course_repo.create_course(db, title=title, description=description, owner_id=owner_id)
 
 

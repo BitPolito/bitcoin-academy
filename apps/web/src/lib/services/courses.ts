@@ -7,6 +7,7 @@ export interface Course {
   id: number;
   title: string;
   description?: string;
+  owner_id?: string | null;
 }
 
 export interface Lesson {
