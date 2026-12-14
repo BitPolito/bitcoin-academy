@@ -91,6 +91,9 @@ the RAG pipeline and local execution constraints.
 **Implementation.** Chunks are written as JSONL to the QVAC ingest directory and indexed into a
 per-course QVAC workspace with a sidecar metadata map. ChromaDB remains a passive fallback,
 disabled by default.
+QVAC runs one ingestion batch at a time. If the upload worker retries an indexing request
+while that same batch is running, both requests receive the result of the original batch.
+Documents with a pending or failed semantic index are shown as keyword-only in the workspace.
 
 ---
 
@@ -184,6 +187,9 @@ must be able to inspect and navigate back to the relevant source location.
 **Implementation.** The model emits inline `[ref_N]` markers which are parsed back into citation
 objects carrying document, page, slide and section. The UI renders citation cards and a source pane
 that navigates to the originating passage.
+PowerPoint citation links open passages from the cited slide, even when the slide is outside
+the initial document preview sample. Older PowerPoint links using a page parameter also
+resolve by slide number.
 
 Original uploads are retained after ingestion until their document or course is
 deleted. PDF previews fetch the source with the signed-in user's bearer token and
@@ -262,6 +268,8 @@ The system must be runnable locally without requiring a cloud-only architecture.
 **Implementation.** Embeddings and generation run locally through the QVAC service; no external API
 key is required. SQLite is the development database. Generation can be disabled entirely for
 memory-constrained machines, leaving retrieval fully functional.
+Docker downloads the default model files from pinned HTTPS URLs. The native setup continues to
+use the QVAC registry; Docker can opt into the registry too, including to reuse an existing cache.
 
 ---
 
@@ -310,6 +318,10 @@ The system must authenticate users and protect its endpoints.
 account lockout after repeated failures, `admin`/`student` roles, rate limiting, security headers
 and audit middleware. Development accounts are seeded automatically, and seeding refuses to run
 when `ENVIRONMENT=production`.
+
+If Redis goes offline while an authenticated request is checking token or token
+family revocation, the API stops the request and returns HTTP 503 with
+`SESSION_VALIDATION_UNAVAILABLE`. The client can retry after Redis recovers.
 
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
