@@ -711,7 +711,8 @@ async def dispatch(
         if not result.retrieval_used and STUDY_ACTION_REGISTRY[action].retrieval_required:
             return result
 
-        if use_cache:
+        # Nor is the raw context returned when the model is down.
+        if use_cache and not trace.fallback_used:
             set_cached(question, course_id, {
                 "answer": result.answer,
                 "citations": [dataclasses.asdict(c) for c in result.citations],
@@ -850,4 +851,5 @@ async def stream_dispatch(
             fallback = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
             sources = _make_sources(pack.chunks)
             yield fallback
-            yield _cache_and_sentinel(fallback, sources)
+            # Not cached: the model is down, the next request must try again.
+            yield _CITATIONS_SENTINEL + json.dumps([dataclasses.asdict(s) for s in sources])

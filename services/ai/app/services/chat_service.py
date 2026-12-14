@@ -192,6 +192,7 @@ async def answer(
         })
 
     answer_text = ""
+    generated = False
     try:
         gen_route = await qvac_router.resolve_async("chat_fast")
         gen_client = _client_for(gen_route.base_url)
@@ -201,6 +202,7 @@ async def answer(
         )
         gen_resp.raise_for_status()
         answer_text = _clean_answer(gen_resp.json().get("answer", ""))
+        generated = bool(answer_text)
     except httpx.HTTPError as exc:
         logger.warning("QVAC /generate failed (%s) — returning truncated context snippet", exc)
         if context_blocks:
@@ -215,7 +217,9 @@ async def answer(
          "page": c.page, "slide": c.slide, "section": c.section, "doc_id": c.doc_id}
         for c in citations
     ]
-    if not history:
+    # Never cache an outage message or an answer without sources: it would be
+    # served for hours after the model is back or a document is uploaded.
+    if generated and citations and not history:
         set_cached(question, course_id, {
             "answer": answer_text,
             "citations": citations_json,
@@ -309,7 +313,8 @@ async def stream_answer(
         stream_failed = True
 
     # Fall back to buffered /generate when streaming errored or returned nothing.
-    if stream_failed or not accumulated:
+    degraded = stream_failed or not accumulated
+    if degraded:
         try:
             fallback_route = await qvac_router.resolve_async("chat_fast")
             fallback_client = _client_for(fallback_route.base_url)
@@ -335,7 +340,7 @@ async def stream_answer(
             accumulated.append(token)
 
     full_answer = "".join(accumulated)
-    if full_answer and not history:
+    if citations and not degraded and not history:  # see answer()
         set_cached(question, course_id, {
             "answer": full_answer,
             "citations": citations_json,

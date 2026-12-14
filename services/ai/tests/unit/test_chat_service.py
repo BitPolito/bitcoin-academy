@@ -418,3 +418,35 @@ def test_client_for_returns_new_client_for_diverging_base_url():
     client_b = chat_service._client_for("http://server-b:2")
     assert client_a is not client_b
     assert client_a is chat_service._client_for("http://server-a:1")
+
+
+# ---------------------------------------------------------------------------
+# Failed generations are never cached (issue #162)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_chat_outage_message_is_not_cached(memory_cache, streaming):
+    """Cached, it would be served for 24 hours after the model is back."""
+    import httpx
+    from app.services import chat_service
+
+    citation = chat_service.Citation(
+        snippet="s", score=0.9, label="doc", page=1, slide=0, section="", doc_id="d1"
+    )
+    down = MagicMock()
+    down.post = AsyncMock(side_effect=httpx.ConnectError("down"))
+    down.stream = MagicMock(side_effect=httpx.ConnectError("down"))
+
+    with patch.object(chat_service, "_retrieve_and_rank", new_callable=AsyncMock,
+                      return_value=([{"label": "doc", "text": "Context."}], [citation])), \
+         patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
+         patch.object(chat_service, "_client_for", return_value=down):
+        if streaming:
+            text = "".join([t async for t in chat_service.stream_answer("What is Bitcoin?", "C1")])
+        else:
+            text = (await chat_service.answer("What is Bitcoin?", "C1")).answer
+
+    assert "Generazione LLM non disponibile" in text
+    assert not memory_cache

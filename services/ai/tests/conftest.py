@@ -208,7 +208,7 @@ def memory_cache(monkeypatch):
     from app.services import cache_service
 
     class _Redis(dict):
-        def keys(self, pattern):
+        def keys(self, pattern="*"):
             return [k for k in dict.keys(self) if fnmatch(k, pattern)]
 
         def set(self, key, value, ex=None):
