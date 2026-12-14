@@ -716,7 +716,11 @@ function DocRow({
 }) {
   const { showToast } = useToast();
   const [deleting, setDeleting] = useState(false);
-  const dot = STATE_DOT[doc.status] || '#7a7f9a';
+  const indexingWarning = doc.status === 'ready' && doc.indexingStatus
+    ? INDEXING_WARNINGS[doc.indexingStatus]
+    : undefined;
+  const statusLabel = indexingWarning ? 'Keyword only' : doc.status;
+  const dot = indexingWarning ? '#9a6400' : STATE_DOT[doc.status] || '#7a7f9a';
   const animated = doc.status === 'processing' || doc.status === 'uploading';
 
   async function handleDelete(e: React.MouseEvent) {
@@ -745,6 +749,7 @@ function DocRow({
           <div className="text-sm font-medium truncate">{doc.filename}</div>
           <div className="font-mono text-[10px] opacity-60 mt-0.5 uppercase">
             {doc.documentType || 'lecture'}
+            {indexingWarning && <span className="sm:hidden"> · {statusLabel}</span>}
           </div>
         </div>
       </div>
@@ -754,12 +759,12 @@ function DocRow({
       </div>
 
       <div className="hidden sm:block">
-        <span className="chip" style={{ color: dot, borderColor: dot, border: '1px solid' }}>
+        <span className="chip" title={indexingWarning} style={{ color: dot, borderColor: dot, border: '1px solid' }}>
           <span
             className={`inline-block w-1.5 h-1.5 rounded-full ${animated ? 'dotpulse' : ''}`}
             style={{ background: dot }}
           />
-          {doc.status}
+          {statusLabel}
         </span>
       </div>
 
