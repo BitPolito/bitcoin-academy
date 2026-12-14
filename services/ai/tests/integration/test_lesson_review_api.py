@@ -123,6 +123,26 @@ class TestStudentLessonVisibility:
 
         assert response.status_code == 404
 
+    def test_published_lesson_in_draft_chapter_is_not_accessible_directly(self, client, db_session):
+        course = _seed_course(db_session)
+        chapter = _seed_chapter(db_session, course.id, status="draft")
+        lesson = _seed_lesson(db_session, chapter.id, status="published", content="Ready")
+
+        response = client.get(f"/api/lessons/{lesson.id}", headers=_auth("student"))
+
+        assert response.status_code == 404
+
+    def test_instructor_sees_unpublished_lessons(self, client, db_session):
+        course = _seed_course(db_session)
+        chapter = _seed_chapter(db_session, course.id, status="draft")
+        draft = _seed_lesson(db_session, chapter.id, status="draft", content="Not ready")
+
+        listing = client.get(f"/api/courses/{course.id}/lessons", headers=_auth())
+        direct = client.get(f"/api/lessons/{draft.id}", headers=_auth())
+
+        assert [lesson["id"] for lesson in listing.json()] == [draft.id]
+        assert direct.status_code == 200
+
 
 # ---------------------------------------------------------------------------
 # PATCH /lessons/{id}
