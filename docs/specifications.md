@@ -469,11 +469,13 @@ safe:
   conversation history is inserted into the generation context and changes the answer. A follow-up
   with the same literal question text in a different conversation could be served another
   conversation's cached answer. Caching is now scoped to history-less (first-turn) requests only.
-- **Added** — the course-level ad-hoc quiz endpoint (`quizzes_api.generate_quiz`) ran the
-  plan→generate→critique→repair harness (up to 4N+1 model calls) uncached. Now cached, tagged
-  distinctly from the study dispatcher's own `[action:quiz]` entries — that path renders free-text
-  quiz content via a single call, not this endpoint's structured, persisted `Quiz`/`Question` rows,
-  so the two must never share a cache hit.
+- **Fixed** — output kinds were told apart only by a tag inside the query text (`[action:quiz]`),
+  which barely moves the embedding: the same question tagged `quiz` and `explain` scores about 0.98,
+  above the 0.92 threshold, so a quiz request could be served an explanation. Each study action,
+  its `rag_only` variant and chat now have their own key namespace, and lookups never cross it.
+- **Deliberately not cached** — the course-level quiz endpoint (`quizzes_api.generate_quiz`). A
+  student who asks for another quiz on the same topic expects new questions. The endpoint also
+  skips the cached retrieval, which has no evidence pack and made a repeated request fail.
 - **Deliberately not cached** — course-builder generation (`lesson_service`, `outline_service`).
   These are already served by an exact-match hash (requirement 29's `content_hash` pattern, rung 0
   of the inference ladder — see `docs/agent-memory-plan.md`), which is the correct mechanism here:

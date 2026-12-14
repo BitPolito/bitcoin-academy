@@ -198,3 +198,28 @@ def client(db: Session) -> TestClient:
     c = TestClient(app)
     yield c
     app.dependency_overrides.pop(get_db, None)
+
+@pytest.fixture
+def memory_cache(monkeypatch):
+    """The real semantic cache code on an in-memory Redis. Every query gets the
+    same vector, so any two queries in one namespace count as the same question."""
+    from fnmatch import fnmatch
+
+    from app.services import cache_service
+
+    class _Redis(dict):
+        def keys(self, pattern):
+            return [k for k in dict.keys(self) if fnmatch(k, pattern)]
+
+        def set(self, key, value, ex=None):
+            self[key] = value
+
+        def delete(self, *keys):
+            for key in keys:
+                self.pop(key, None)
+
+    store = _Redis()
+    monkeypatch.setattr(cache_service, "_ENABLED", True)
+    monkeypatch.setattr(cache_service, "_embed", lambda text: [1.0, 0.0])
+    monkeypatch.setattr(cache_service, "_redis_client", lambda: store)
+    return store
