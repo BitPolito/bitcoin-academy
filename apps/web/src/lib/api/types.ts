@@ -36,6 +36,7 @@ export interface ApiDocumentListItem {
   status: DocumentStatus;
   processing_stage: ProcessingStage;
   error_message: string | null;
+  indexing_status?: string | null;
   document_type: MaterialType;
   created_at: string;
   updated_at: string;
@@ -159,6 +160,7 @@ export interface DocumentListRow {
   processingStage: ProcessingStage;
   isTerminal: boolean;
   errorMessage: string | null;
+  indexingStatus: string | null;
   documentType: MaterialType;
   createdAt: string;
   updatedAt: string;
@@ -191,4 +193,9 @@ export interface DocumentPreviewView {
   chunkCount: number | null;
   sections: string[] | null;
   sampleChunks: ApiPreviewChunk[] | null;
+}
+export interface CursorPage<T> {
+  items: T[];
+  next_cursor: string | null;
+  has_more: boolean;
 }

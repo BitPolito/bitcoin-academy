@@ -237,17 +237,22 @@ def test_required_settings_are_documented_in_env_example():
 
 
 def test_readme_documents_the_rag_variables_that_exist():
-    """Assert that variables named in the README are ones the code reads."""
+    """Assert that documented variables are used by the API or QVAC service."""
     readme = (_REPO_ROOT / "README.md").read_text(encoding="utf-8")
     documented = set(re.findall(r"^\|\s*`([A-Z][A-Z0-9_]+)`\s*\|", readme, re.MULTILINE))
     assert documented, "No configuration variables found in the README table"
 
-    sources = "\n".join(
+    python_sources = "\n".join(
         p.read_text(encoding="utf-8")
         for p in (_SERVICES_AI / "app").rglob("*.py")
     )
+    qvac_sources = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (_REPO_ROOT / "workers" / "qvac-service" / "src").rglob("*.js")
+    )
+    qvac_variables = set(re.findall(r"\bprocess\.env\.([A-Z][A-Z0-9_]*)\b", qvac_sources))
     for name in sorted(documented):
-        assert name in sources, (
+        assert name in python_sources or name in qvac_variables, (
             f"README documents `{name}` but no module reads it. Either the "
             f"variable was removed and the README is stale, or it is misspelled."
         )
@@ -264,6 +269,31 @@ def test_unpatched_chromadb_is_not_installed():
         assert "chromadb" not in manifest.read_text(encoding="utf-8").lower(), (
             f"{manifest.relative_to(_REPO_ROOT)} reintroduced vulnerable ChromaDB"
         )
+
+
+def test_python_dependencies_are_installed_from_uv_lock_everywhere():
+    """CI (Linux) and developer setup must share one locked resolution.
+
+    Two installs are deliberately not on uv.lock yet: the backend image keeps
+    pip with the CPU-only torch build (uv.lock resolves the CUDA wheels on
+    Linux, ~3 GB of NVIDIA libraries), and the Windows unit-test job still
+    installs with pip. Both are tracked in #175.
+    """
+    ci = (_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    dockerfile = (_SERVICES_AI / "Dockerfile").read_text()
+    dockerignore = (_SERVICES_AI / ".dockerignore").read_text()
+    setup_script = (_SERVICES_AI / "setup-dev.sh").read_text()
+
+    assert "cache-dependency-glob: services/ai/uv.lock" in ci
+    assert "uv sync --locked --extra dev" in ci
+    assert "uv run --no-sync pytest" in ci
+    assert "uv run --no-sync mypy" in ci
+
+    assert "https://download.pytorch.org/whl/cpu torch" in dockerfile
+    assert ".venv/" in dockerignore
+
+    assert "uv sync --locked --extra dev" in setup_script
+    assert "uv run --no-sync" in setup_script
 
 
 def test_documented_rag_defaults_match_env_example_and_code():

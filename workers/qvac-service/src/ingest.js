@@ -1,9 +1,11 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import path from "path";
 import { ragIngest, ragDeleteWorkspace } from "@qvac/sdk";
-import { getEmbeddingModelId } from "./models.js";
+import { getEmbeddingModelId, reloadEmbeddingModel } from "./models.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
+const pendingIngests = new Map();
+let ingestTail = Promise.resolve();
 
 function metaPath(workspace) {
   return path.join(INGEST_DIR, `${workspace}_meta.json`);
@@ -43,6 +45,21 @@ function saveMeta(workspace, meta) {
  * @param {boolean} rebuild    drop the existing workspace before ingesting
  */
 export async function ingestFromJsonl(jsonlPath, workspace, rebuild = false) {
+  const key = JSON.stringify([workspace, path.resolve(jsonlPath), rebuild]);
+  const pending = pendingIngests.get(key);
+  if (pending) return pending;
+
+  const job = ingestTail.then(() => indexJsonl(jsonlPath, workspace, rebuild));
+  pendingIngests.set(key, job);
+  ingestTail = job.catch(() => {});
+  try {
+    return await job;
+  } finally {
+    pendingIngests.delete(key);
+  }
+}
+
+async function indexJsonl(jsonlPath, workspace, rebuild) {
   const modelId = getEmbeddingModelId();
   if (!modelId) throw new Error("Embedding model not loaded — call initModels() first.");
 
@@ -69,12 +86,23 @@ export async function ingestFromJsonl(jsonlPath, workspace, rebuild = false) {
 
   console.log(`[ingest] indexing ${indexableChunks.length} chunks into '${workspace}'...`);
 
-  const result = await ragIngest({
-    modelId,
-    workspace,
-    documents: indexableChunks.map((c) => c.text),
-    chunk: false,
-  });
+  let result;
+  try {
+    result = await ragIngest({
+      modelId,
+      workspace,
+      documents: indexableChunks.map((c) => c.text),
+      chunk: false,
+    });
+  } catch (err) {
+    console.error(`[ingest] embedding failed for '${workspace}':`, err.message);
+    // A failed batch leaves the SDK adapter unusable ("Adapter not initialized")
+    // until the model is reloaded. The ingest error still reaches the caller.
+    await reloadEmbeddingModel().catch((reloadErr) =>
+      console.error("[ingest] embedding model reload failed:", reloadErr.message),
+    );
+    throw err;
+  }
 
   // Build qvac_id → citation + BM25 cross-reference metadata.
   const keptChunks = indexableChunks.filter(

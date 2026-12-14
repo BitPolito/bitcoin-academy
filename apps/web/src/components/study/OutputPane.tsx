@@ -34,6 +34,7 @@ interface ActionStreamingMessage {
   action: StudyAction;
   query: string;
   content: string;
+  interrupted?: boolean;
 }
 
 type Message = ChatMessage | ActionMessage | ActionStreamingMessage;
@@ -53,8 +54,20 @@ function replaceLastStreaming(
   return messages;
 }
 
-// Actions that stream tokens progressively (full text needed for QUIZ/ORAL parsing).
-const STREAMING_ACTIONS = new Set<StudyAction>(['explain', 'summarize', 'derive', 'compare', 'open_questions']);
+// Actions that stream tokens progressively. Every action with a generation
+// step streams — RETRIEVE is the only one excluded, since it has no
+// generation step at all (#327). QUIZ/ORAL's structured Q&A parsing
+// (StudyOutput.tsx's parseQuizQuestion/parseOralOutput) runs on the fully
+// accumulated text once the stream completes, exactly like every other action.
+const STREAMING_ACTIONS = new Set<StudyAction>([
+  'explain',
+  'summarize',
+  'derive',
+  'compare',
+  'open_questions',
+  'quiz',
+  'oral',
+]);
 
 interface OutputPaneProps {
   courseId: string;
@@ -294,6 +307,7 @@ export function OutputPane({
   // setMessages updater so it stays correct across React's concurrent-mode batching.
   const assistantIdxRef = useRef(-1);
   const [retryQuestion, setRetryQuestion] = useState<string | null>(null);
+  const [retryAction, setRetryAction] = useState<{ action: StudyAction; query: string } | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const { showToast } = useToast();
 
@@ -324,6 +338,7 @@ export function OutputPane({
     setLoading(true);
     setActiveAction(null);
     setRetryQuestion(null);
+    setRetryAction(null);
     setSessionRestored(false);
 
     // Add user + empty assistant messages atomically; capture assistant index inside
@@ -388,6 +403,11 @@ export function OutputPane({
   }
 
   function handleRetry() {
+    if (loading) return;
+    if (retryAction) {
+      void handleAction(retryAction.action, retryAction.query);
+      return;
+    }
     if (!retryQuestion || loading) return;
     executeSend(retryQuestion, { trimFailedPair: true });
   }
@@ -396,11 +416,13 @@ export function OutputPane({
     const query = queryOverride || input.trim() || selectedLesson?.title || 'this course material';
     setLoading(true);
     setActiveAction(action);
+    setRetryQuestion(null);
+    setRetryAction(null);
     setSessionRestored(false);
     setMessages((prev) => [...prev, { role: 'user', content: `[${action}] ${query}` }]);
     const t0 = Date.now();
 
-    // Streaming path: EXPLAIN, SUMMARIZE, DERIVE, COMPARE, OPEN_QUESTIONS stream tokens.
+    // Streaming path: every action except RETRIEVE (see STREAMING_ACTIONS).
     // Loading spinner stays until first token; then replaced by progressive streaming message.
     if (STREAMING_ACTIONS.has(action) && !ragOnly) {
       let streamingCitations: ApiCitationOut[] = [];
@@ -435,7 +457,11 @@ export function OutputPane({
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Study action failed.';
         if (msg.includes('Troppe richieste')) showToast('Troppe richieste — riprova tra qualche secondo.', 'warn');
-        setMessages((prev) => [...prev, { role: 'assistant', content: `Error: ${msg}` }]);
+        setMessages((prev) => [
+          ...(answer ? replaceLastStreaming(prev, (m) => ({ ...m, interrupted: true })) : prev),
+          { role: 'assistant', content: `Error: ${msg}` },
+        ]);
+        setRetryAction({ action, query });
         setLoading(false);
         setActiveAction(null);
         return;
@@ -468,7 +494,7 @@ export function OutputPane({
       return;
     }
 
-    // Buffered path: QUIZ, ORAL, RETRIEVE, or ragOnly (need full text before parsing).
+    // Buffered path: RETRIEVE (no generation step) or ragOnly (skips generation too).
     try {
       const result = await sendStudyAction(courseId, action, query, accessToken, ragOnly);
       const durationMs = Date.now() - t0;
@@ -632,6 +658,7 @@ export function OutputPane({
           const isLast = i === messages.length - 1;
 
           if (msg.role === 'action-streaming') {
+            const isPracticeAction = msg.action === 'quiz' || msg.action === 'oral';
             return (
               <div key={i} className="space-y-2">
                 <div className="inline-flex items-center gap-1.5">
@@ -639,11 +666,21 @@ export function OutputPane({
                     {msg.action.replace('_', ' ')}
                   </span>
                   <span className="font-mono text-[11px] opacity-60 truncate max-w-48">{msg.query}</span>
-                  <span className="font-mono text-[10px] opacity-40 animate-pulse ml-1">…</span>
+                  <span className={`font-mono text-[10px] opacity-40 ml-1 ${msg.interrupted ? '' : 'animate-pulse'}`}>
+                    {msg.interrupted ? 'Interrupted' : '…'}
+                  </span>
                 </div>
-                <div className="b-thin rounded-lg p-4">
-                  <ReactMarkdown className="md-prose" remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
-                </div>
+                {isPracticeAction ? (
+                  !msg.interrupted && (
+                    <p role="status" className="b-thin rounded-lg p-4 text-sm">
+                      Preparing practice questions…
+                    </p>
+                  )
+                ) : (
+                  <div className="b-thin rounded-lg p-4">
+                    <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown></div>
+                  </div>
+                )}
               </div>
             );
           }
@@ -801,7 +838,7 @@ export function OutputPane({
                     </button>
                   </div>
                 )}
-                {msg.role === 'assistant' && retryQuestion !== null && isLast && (
+                {msg.role === 'assistant' && (retryQuestion !== null || retryAction !== null) && isLast && (
                   <div className="mt-2 pt-2 b-thin-t">
                     <button
                       onClick={handleRetry}
@@ -883,7 +920,7 @@ export function OutputPane({
             rows={2}
             disabled={loading}
             aria-label="Message input"
-            className="flex-1 resize-none rounded-md b-thin px-3 py-2 text-sm placeholder-blue-dark/40 dark:placeholder-white/40 bg-transparent outline-none focus:ring-1 focus:ring-blue-dark dark:focus:ring-white disabled:opacity-50"
+            className="flex-1 resize-none rounded-md b-thin px-3 py-2 text-sm placeholder-blue-dark/40 dark:placeholder-white/40 bg-transparent outline-hidden focus:ring-1 focus:ring-blue-dark dark:focus:ring-white disabled:opacity-50"
           />
           <button
             onClick={handleSend}

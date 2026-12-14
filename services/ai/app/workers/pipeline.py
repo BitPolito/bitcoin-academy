@@ -8,7 +8,8 @@ import os
 import re
 from collections import Counter
 from pathlib import Path
-
+from collections.abc import Iterable
+from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
@@ -21,11 +22,75 @@ _SERVICES_AI = _HERE.parents[2]          # services/ai/
 
 UPLOADS_DIR = Path(os.getenv("UPLOADS_DIR", str(_SERVICES_AI / "uploads")))
 QVAC_INGEST_DIR = Path(os.getenv("QVAC_INGEST_DIR", str(_SERVICES_AI / "qvac_ingest")))
-QVAC_SERVICE_URL = os.getenv("QVAC_SERVICE_URL", "http://localhost:3001")
+SUPPORTED_EXTENSIONS = (".pdf", ".pptx", ".docx", ".md", ".txt")
+NO_TEXT_ERROR = (
+    "No searchable text was extracted from this document. Image-only or scanned PDFs "
+    "are not supported (no OCR). Upload a PDF with selectable text."
+)
+_NO_TEXT_ERROR_BY_EXT = {
+    ".pdf": NO_TEXT_ERROR,
+    ".pptx": (
+        "No selectable text was extracted from this presentation. Slides containing "
+        "only images or flattened graphics are not supported. Upload a PPTX with selectable text."
+    ),
+    ".docx": (
+        "No selectable text was extracted from this Word document. "
+        "Upload a DOCX containing selectable text."
+    ),
+}
+_DEFAULT_NO_TEXT_ERROR = (
+    "No searchable text was extracted from this document. "
+    "Upload a file with selectable text."
+)
+_INSUFFICIENT_TEXT_ERROR_BY_EXT = {
+    ".pptx": (
+        "Text was extracted from this presentation, but each slide had too little text "
+        "to index (minimum {min_words} words per slide). Add more text or speaker notes."
+    ),
+    ".pdf": (
+        "Text was extracted from this PDF, but no section contained enough text to index "
+        "(minimum {min_words} words per block)."
+    ),
+    ".docx": (
+        "Text was extracted from this Word document, but no section contained enough text "
+        "to index (minimum {min_words} words per block)."
+    ),
+}
+_DEFAULT_INSUFFICIENT_TEXT_ERROR = (
+    "Text was extracted from this document, but no section contained enough text to index "
+    "(minimum {min_words} words per block)."
+)
+
+
+def _no_text_error_for_ext(ext: str, *, filtered_out: bool = False) -> str:
+    key = ext.lower()
+    if filtered_out:
+        template = _INSUFFICIENT_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_INSUFFICIENT_TEXT_ERROR)
+        return template.format(min_words=_MIN_WORDS)
+    return _NO_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_NO_TEXT_ERROR)
+
+_SYNTHETIC_SLIDE_HEADING_RE = re.compile(r"^##\s+Slide\s+\d+$")
+
+def _has_extracted_text(pages: list[dict], ext: str) -> bool:
+    """Return True if parsed pages contain extracted text beyond fallback slide headings."""
+    is_pptx = ext.lower() == ".pptx"
+    for page_data in pages:
+        text = str(page_data.get("text", "")).strip()
+        if not text:
+            continue
+        for block in _split_into_blocks(text):
+            btext = str(block.get("text", "")).strip()
+            if not btext:
+                continue
+            if is_pptx and block.get("type") == "heading" and _SYNTHETIC_SLIDE_HEADING_RE.match(btext):
+                continue
+            return True
+    return False
 
 from app.db.models import CourseDocument, DocumentProcessingStage, DocumentStatus  # noqa: E402
 from app.db.session import get_db_context                                           # noqa: E402
 from app.repositories import document_repo                                          # noqa: E402
+from app.services import qvac_router                                                # noqa: E402
 
 # ---------------------------------------------------------------------------
 # sys.modules aliasing — dual-import guard
@@ -249,31 +314,52 @@ def parse_pdf_pages(file_path: str) -> tuple[list[dict], int]:
     return pages, page_count
 
 
+def _extract_pptx_shape_text(
+    shapes: Iterable[Any], skip_shape_id: int | None = None
+) -> list[str]:
+    """Recursively extract selectable text from text boxes, placeholders, tables, and groups."""
+    parts: list[str] = []
+    for shape in shapes:
+        if skip_shape_id is not None and shape.shape_id == skip_shape_id:
+            continue
+        if shape.has_text_frame:
+            text = shape.text_frame.text.strip()
+            if text:
+                parts.append(text)
+        elif shape.has_table:
+            for row in shape.table.rows:
+                cells = [" ".join(cell.text.split()) for cell in row.cells]
+                if any(cells):
+                    parts.append("| " + " | ".join(cells) + " |")
+        elif hasattr(shape, "shapes"):
+            parts.extend(_extract_pptx_shape_text(shape.shapes, skip_shape_id=skip_shape_id))
+    return parts
+
+
 def parse_pptx_pages(file_path: str) -> tuple[list[dict], int]:
-    """python-pptx → [{page=slide_num, text}] per ogni slide."""
+    """python-pptx -> [{page=slide_num, text}] for each slide."""
     from pptx import Presentation
 
     prs = Presentation(file_path)
     slides = []
     for i, slide in enumerate(prs.slides, 1):
-        title = (
-            slide.shapes.title.text.strip()
-            if slide.shapes.title and slide.shapes.title.has_text_frame
-            else f"Slide {i}"
+        title_shape = slide.shapes.title
+        title_text = (
+            title_shape.text.strip()
+            if title_shape and title_shape.has_text_frame
+            else ""
         )
-        body_parts = []
-        for shape in slide.placeholders:
-            if (
-                shape.has_text_frame
-                and shape.placeholder_format is not None
-                and shape.placeholder_format.idx != 0
-            ):
-                body_parts.append(shape.text_frame.text.strip())
-        body = "\n".join(p for p in body_parts if p)
+        title = title_text or f"Slide {i}"
+        skip_id = title_shape.shape_id if title_text else None
+
+        body_parts = _extract_pptx_shape_text(slide.shapes, skip_shape_id=skip_id)
+        body = "\n".join(body_parts)
+
         notes = ""
         if slide.has_notes_slide:
             nf = slide.notes_slide.notes_text_frame
             notes = nf.text.strip() if nf else ""
+
         parts = [f"## {title}"]
         if body:
             parts.append(body)
@@ -916,6 +1002,7 @@ def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> 
             "text": c["text"],
             "label": c["citation_label"],
             "page": c["citation_page"],
+            "slide": c.get("citation_slide", 0),
             "section": c["citation_section"],
             "doc_id": c["doc_id"],
             "parent_id": c.get("parent_id", ""),
@@ -984,25 +1071,31 @@ def _write_jsonl(chunks: list[dict], document_id: str) -> Path:
 # QVAC ingest
 # ---------------------------------------------------------------------------
 
-def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> bool:
+def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str:
     """POST the JSONL path to QVAC for embedding + HyperDB indexing.
 
-    Returns True on success, False on any network/HTTP error.
+    Returns the document's indexing_status: "indexed" on success,
+    "qvac_pending" when QVAC is unreachable (BM25-only until a reindex),
+    "qvac_failed" when QVAC rejected the batch.
     Timeout configurable via QVAC_INGEST_TIMEOUT env (default 300s).
     """
     try:
         timeout = float(os.getenv("QVAC_INGEST_TIMEOUT", "300"))
+        base_url = qvac_router.resolve("retrieval").base_url
         with httpx.Client(timeout=timeout) as client:
             resp = client.post(
-                f"{QVAC_SERVICE_URL}/ingest",
+                f"{base_url}/ingest",
                 json={"jsonlPath": str(jsonl_path), "workspace": workspace, "rebuild": rebuild},
             )
             resp.raise_for_status()
             logger.info("QVAC ingest accepted — workspace '%s', status %d", workspace, resp.status_code)
-            return True
+            return "indexed"
+    except httpx.HTTPStatusError as exc:
+        logger.error("QVAC rejected the ingest for workspace '%s': %s", workspace, exc)
+        return "qvac_failed"
     except httpx.HTTPError as exc:
         logger.warning("QVAC service unavailable, skipping QVAC ingest: %s", exc)
-        return False
+        return "qvac_pending"
 
 
 # ---------------------------------------------------------------------------
@@ -1042,8 +1135,8 @@ def run(
             return
 
         ext = Path(filename).suffix.lower()
-        if ext not in {".pdf", ".pptx", ".docx"}:
-            _mark_error(doc, f"Unsupported file type '{ext}'. Accepted: PDF, PPTX, DOCX.", db)
+        if ext not in SUPPORTED_EXTENSIONS:
+            _mark_error(doc, f"Unsupported file type '{ext}'. Accepted: PDF, PPTX, DOCX, MD, TXT.", db)
             return
 
         try:
@@ -1070,6 +1163,13 @@ def run(
             elif ext == ".pptx":
                 pages, page_count = parse_pptx_pages(file_path)
                 parser_used = "python-pptx"
+            elif ext in {".md", ".txt"}:
+                with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+                    raw_text = f.read()
+                # Plain text has no pages: the whole file is one page
+                pages = [{"page": 1, "text": raw_text}]
+                page_count = 1
+                parser_used = "utf8-text-reader"
             else:
                 pages, page_count = parse_docx_pages(file_path)
                 parser_used = "python-docx"
@@ -1100,6 +1200,10 @@ def run(
             # Stage 3b — QUALITY FILTER (child chunks only)
             # ------------------------------------------------------------------
             chunks = filter_chunks(raw_children)
+            if ext == ".pptx":
+                for chunk in (*parent_chunks, *chunks):
+                    chunk["citation_slide"] = chunk["citation_page"]
+                    chunk["citation_label"] = f"Slide {chunk['citation_page']}"
             dropped = len(raw_children) - len(chunks)
             logger.info(
                 "Parent-child for %s: %d parents, %d children raw → %d after filter (%d dropped)",
@@ -1115,7 +1219,23 @@ def run(
                     "Contextual enrichment enabled — enriching %d chunks for %s",
                     len(chunks), document_id,
                 )
-                chunks = _enrich_with_context(chunks, doc_summary, QVAC_SERVICE_URL)
+                enrichment_url = qvac_router.resolve("precompute").base_url
+                chunks = _enrich_with_context(chunks, doc_summary, enrichment_url)
+
+            # ------------------------------------------------------------------
+            # Stage 3e — NO EXTRACTABLE TEXT: nothing to index
+            # ------------------------------------------------------------------
+            if not chunks:
+                filtered_out = bool(raw_children) or _has_extracted_text(pages, ext)
+                logger.warning(
+                    "No indexable chunks in %s (ext=%s, raw_children=%d, filtered_out=%s)",
+                    document_id, ext, len(raw_children), filtered_out,
+                )
+                doc.chunk_count = 0
+                doc.parser_used = parser_used
+                doc.page_count = page_count if page_count else None
+                _mark_error(doc, _no_text_error_for_ext(ext, filtered_out=filtered_out), db)
+                return
 
             # ------------------------------------------------------------------
             # Stage 3d — SAVE PARENTS TO DB
@@ -1133,7 +1253,7 @@ def run(
             # QVAC is the sole dense index. ChromaDB was removed because its
             # embedded server has unresolved pre-auth code-injection issues.
             jsonl_path = _write_jsonl(chunks, document_id)
-            qvac_ok = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=False)
+            indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=False)
 
             # ------------------------------------------------------------------
             # Stage 6b — BM25 index update (sparse retrieval)
@@ -1159,9 +1279,11 @@ def run(
                 for c in chunks[:5]
             ]
 
+            # Chunks and BM25 are usable without the dense index, so the
+            # document is READY; indexing_status reports the QVAC outcome.
             doc.status = DocumentStatus.READY
             doc.processing_stage = DocumentProcessingStage.DONE
-            doc.indexing_status = "indexed" if qvac_ok else "qvac_pending"
+            doc.indexing_status = indexing_status
             doc.chunk_count = len(chunks)
             doc.parser_used = parser_used
             doc.page_count = page_count if page_count else None
@@ -1169,11 +1291,13 @@ def run(
             doc.sections_json = json.dumps(sections)
             doc.section_tree_json = json.dumps(build_section_tree(section_events))
             doc.sample_chunks_json = json.dumps(sample)
+            from app.services.outline_staleness_service import mark_overlapping_new_source
+            mark_overlapping_new_source(db, document_id)
             db.commit()
 
             logger.info(
-                "Pipeline done for %s — %d chunks, parser=%s, qvac_ok=%s",
-                document_id, len(chunks), parser_used, qvac_ok,
+                "Pipeline done for %s — %d chunks, parser=%s, indexing_status=%s",
+                document_id, len(chunks), parser_used, indexing_status,
             )
 
             # Keep the original for authenticated source previews and retries.
@@ -1189,7 +1313,7 @@ def run(
 # ---------------------------------------------------------------------------
 
 def reindex_qvac(document_id: str, course_id: str) -> None:
-    """Retry QVAC ingest for a document whose indexing_status is 'qvac_pending'."""
+    """Retry QVAC ingest for a document whose indexing_status is 'qvac_pending' or 'qvac_failed'."""
     jsonl_path = QVAC_INGEST_DIR / f"{document_id}_contingency.jsonl"
     if not jsonl_path.exists():
         logger.warning("Cannot reindex %s: JSONL not found at %s", document_id, jsonl_path)
@@ -1201,7 +1325,6 @@ def reindex_qvac(document_id: str, course_id: str) -> None:
             logger.error("Document %s not found — aborting reindex", document_id)
             return
 
-        qvac_ok = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=True)
-        doc.indexing_status = "indexed" if qvac_ok else "qvac_pending"
+        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=True)
         db.commit()
         logger.info("Reindex QVAC for %s: indexing_status=%s", document_id, doc.indexing_status)

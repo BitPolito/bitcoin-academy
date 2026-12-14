@@ -2,15 +2,26 @@
 from pathlib import Path
 from typing import List
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Path as PathParam, Request, UploadFile, File
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Path as PathParam,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.auth import CurrentUser, get_current_user, require_instructor
 from app.services import document_service
 from app.workers import pipeline
-from app.workers.pipeline import UPLOADS_DIR
+from app.workers.pipeline import SUPPORTED_EXTENSIONS, UPLOADS_DIR
 from app.schemas.document_schemas import (
     DocumentDetail,
     DocumentListItem,
@@ -19,7 +30,9 @@ from app.schemas.document_schemas import (
     DocumentStructure,
 )
 from app.core.errors import NotFoundError
+from app.core.errors import ValidationError_
 from app.core.rate_limit import limiter
+from app.schemas.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, CursorPage, decode_cursor
 
 router = APIRouter(prefix="/api", tags=["Documents"])
 
@@ -27,20 +40,40 @@ _ALLOWED_MIME_TYPES = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+    "text/markdown",
+    "text/x-markdown",
 }
+# Browsers often report .md and .txt as octet-stream or leave the type empty
+_GENERIC_MIME_TYPES = {"", "application/octet-stream"}
+_TEXT_MIME_BY_EXT = {".md": "text/markdown", ".txt": "text/plain"}
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 
 
 @router.get(
     "/courses/{course_id}/documents",
-    response_model=List[DocumentListItem],
+    response_model=CursorPage[DocumentListItem],
 )
 def list_documents(
     course_id: str = PathParam(..., description="Course ID"),
+    cursor: str | None = Query(default=None, max_length=512, description="Opaque page cursor"),
+    limit: int = Query(
+        default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE, description="Maximum page size"
+    ),
     db: Session = Depends(get_db),
     _current_user: CurrentUser = Depends(get_current_user),
 ):
-    return document_service.list_documents(db, course_id)
+    after: tuple[str, str] | None = None
+    try:
+        if cursor:
+            created_at, doc_id = decode_cursor(cursor, 2)
+            after = (created_at, doc_id)
+    except ValueError as exc:
+        raise ValidationError_(message=str(exc), details={"cursor": cursor}) from exc
+    items, next_cursor = document_service.list_documents_page(
+        db, course_id, after=after, limit=limit
+    )
+    return CursorPage(items=items, next_cursor=next_cursor, has_more=next_cursor is not None)
 
 
 @router.post(
@@ -56,10 +89,16 @@ async def upload_document(
     file: UploadFile = File(...),
     document_type: str = Form("lecture"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_instructor),
 ):
-    if file.content_type not in _ALLOWED_MIME_TYPES:
-        raise HTTPException(status_code=415, detail="Unsupported file type. Allowed: PDF, PPTX, DOCX.")
+    ext = Path(file.filename or "").suffix.lower()
+    content_type = file.content_type or ""
+    is_generic_text = ext in _TEXT_MIME_BY_EXT and content_type in _GENERIC_MIME_TYPES
+    if ext not in SUPPORTED_EXTENSIONS or not (content_type in _ALLOWED_MIME_TYPES or is_generic_text):
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported file type. Allowed: PDF, PPTX, DOCX, MD, TXT.",
+        )
 
     content = await file.read(_MAX_UPLOAD_BYTES + 1)
     if len(content) > _MAX_UPLOAD_BYTES:
@@ -72,7 +111,7 @@ async def upload_document(
         course_id=course_id,
         filename=filename,
         size=len(content),
-        mime_type=file.content_type,
+        mime_type=_TEXT_MIME_BY_EXT[ext] if is_generic_text else content_type,
         document_type=document_type,
     )
 
@@ -110,14 +149,14 @@ async def upload_document(
 @router.post(
     "/documents/{document_id}/reindex",
     response_model=DocumentStatusResponse,
-    summary="Retry QVAC ingest for a document with indexing_status=qvac_pending",
+    summary="Retry QVAC ingest for a document with indexing_status=qvac_pending or qvac_failed",
 )
 async def reindex_document(
     request: Request,
     background_tasks: BackgroundTasks,
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_instructor),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -155,7 +194,7 @@ async def retry_document(
     background_tasks: BackgroundTasks,
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_instructor),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -258,10 +297,11 @@ def get_document_detail(
 )
 def get_document_preview(
     document_id: str = PathParam(..., description="Document ID"),
+    page: int | None = Query(default=None, ge=1, le=2147483647),
     db: Session = Depends(get_db),
     _current_user: CurrentUser = Depends(get_current_user),
 ):
-    preview = document_service.get_preview(db, document_id)
+    preview = document_service.get_preview(db, document_id, page)
     if preview is None:
         raise NotFoundError(resource="Document", identifier=document_id)
     return preview
@@ -290,7 +330,7 @@ def get_document_structure(
 def delete_document(
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_instructor),
 ):
     deleted = document_service.delete_document(db, document_id)
     if not deleted:

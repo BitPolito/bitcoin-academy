@@ -6,6 +6,7 @@ from typing import List, Optional
 from sqlalchemy import (
     Boolean,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -118,6 +119,7 @@ class Section(Base):
 
 class Course(Base):
     __tablename__ = "course"
+    __table_args__ = (Index("ix_course_active_id", "is_active", "id"),)
 
     id: Mapped[str] = mapped_column(
         String, primary_key=True, default=lambda: str(uuid.uuid4())
@@ -126,7 +128,13 @@ class Course(Base):
     title: Mapped[str] = mapped_column(String)
     description: Mapped[Optional[str]] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    owner_id: Mapped[Optional[str]] = mapped_column(ForeignKey("app_user.id"), nullable=True)
+    outline_stale: Mapped[bool] = mapped_column(Boolean, default=False)
+    outline_stale_reason: Mapped[Optional[str]] = mapped_column(Text)
+    outline_stale_at: Mapped[Optional[str]] = mapped_column(String)
+    # NULL for courses created before ownership existed: only reviewers manage those.
+    owner_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("app_user.id", name="fk_course_owner_id", ondelete="SET NULL")
+    )
 
     section: Mapped["Section"] = relationship(back_populates="courses")
     chapters: Mapped[List["Chapter"]] = relationship(back_populates="course")
@@ -150,6 +158,9 @@ class Chapter(Base):
     status: Mapped[Optional[str]] = mapped_column(String, default="published")
     is_human_modified: Mapped[bool] = mapped_column(Boolean, default=False)
     human_modified_at: Mapped[Optional[str]] = mapped_column(String)
+    is_stale: Mapped[bool] = mapped_column(Boolean, default=False)
+    stale_reason: Mapped[Optional[str]] = mapped_column(Text)
+    stale_at: Mapped[Optional[str]] = mapped_column(String)
 
     course: Mapped["Course"] = relationship(back_populates="chapters")
     lessons: Mapped[List["Lesson"]] = relationship(back_populates="chapter")
@@ -176,6 +187,10 @@ class Lesson(Base):
     content_hash: Mapped[Optional[str]] = mapped_column(String)
     is_human_modified: Mapped[bool] = mapped_column(Boolean, default=False)
     human_modified_at: Mapped[Optional[str]] = mapped_column(String)
+    is_stale: Mapped[bool] = mapped_column(Boolean, default=False)
+    stale_reason: Mapped[Optional[str]] = mapped_column(Text)
+    stale_at: Mapped[Optional[str]] = mapped_column(String)
+    source_snapshot_json: Mapped[Optional[str]] = mapped_column(Text)
 
     chapter: Mapped["Chapter"] = relationship(back_populates="lessons")
     quizzes: Mapped[List["Quiz"]] = relationship(back_populates="lesson")
@@ -356,6 +371,9 @@ class UserCourseProgress(Base):
 # 5. Course Documents (uploaded materials for processing pipeline)
 class CourseDocument(Base):
     __tablename__ = "course_document"
+    __table_args__ = (
+        Index("ix_course_document_course_created_id", "course_id", "created_at", "id"),
+    )
 
     id: Mapped[str] = mapped_column(
         String, primary_key=True, default=lambda: str(uuid.uuid4())

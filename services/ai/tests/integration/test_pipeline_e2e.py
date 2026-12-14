@@ -21,7 +21,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app.db.models import DocumentProcessingStage, DocumentStatus
+from app.core.config import create_access_token
+from app.db.models import ChunkParent, DocumentProcessingStage, DocumentStatus
 from tests.conftest import make_course_with_lessons, make_user
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -46,10 +47,13 @@ def _try_import(module_name: str):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _run_pipeline(db, file_path: Path, course_id: str, filename: str) -> tuple:
+def _run_pipeline(
+    db, file_path: Path, course_id: str, filename: str, qvac_status: str = "indexed"
+) -> tuple:
     """Run pipeline.run() with an isolated QVAC ingest directory.
 
-    _qvac_ingest is patched so no HTTP call is made to the QVAC service.
+    _qvac_ingest is patched so no HTTP call is made to the QVAC service; it
+    returns qvac_status as the document's indexing_status.
     The JSONL file is still written to a temp directory (tests can inspect it
     separately if needed). Returns (doc_id, doc_record).
     """
@@ -90,7 +94,7 @@ def _run_pipeline(db, file_path: Path, course_id: str, filename: str) -> tuple:
                     yield db
 
                 # Patch _qvac_ingest to avoid requiring the QVAC service to be running
-                with patch("app.workers.pipeline._qvac_ingest"):
+                with patch("app.workers.pipeline._qvac_ingest", return_value=qvac_status):
                     with patch("app.workers.pipeline.get_db_context", _fake_db_ctx):
                         pipeline_mod.run(
                             document_id=doc_id,
@@ -272,6 +276,71 @@ def test_pipeline_pptx_chunk_count_positive(client, db):
 
     assert doc.chunk_count is not None
     assert doc.chunk_count > 0
+    parents = db.query(ChunkParent).filter_by(doc_id=doc.id).all()
+    assert parents
+    assert all(parent.citation_label == f"Slide {parent.citation_page}" for parent in parents)
+
+
+@pytest.mark.integration
+def test_pptx_citation_preview_uses_slide_instead_of_sample_index(client, db, tmp_path):
+    from pptx import Presentation
+
+    presentation = Presentation()
+    first = presentation.slides.add_slide(presentation.slide_layouts[1])
+    first.shapes.title.text = "Transaction overview"
+    first.placeholders[1].text = "\n\n".join(
+        f"Transaction overview, section {index}. " + (
+            "A transaction refers to previous outputs and creates new outputs. "
+            "Wallet software tracks which outputs remain unspent so it can select them when "
+            "preparing a payment and calculating the required fee."
+        )
+        for index in range(30)
+    )
+    second = presentation.slides.add_slide(presentation.slide_layouts[1])
+    second.shapes.title.text = "Merkle proof"
+    marker = "The proof contains sibling hashes along the path."
+    second.placeholders[1].text = marker + (
+        " A verifier pairs those hashes with the transaction hash to reconstruct the Merkle root "
+        "and then compares the result with the root stored in the block header."
+    )
+    path = tmp_path / "lecture.pptx"
+    presentation.save(str(path))
+    course, _ = make_course_with_lessons(db)
+    doc_id, doc = _run_pipeline(db, path, course.id, path.name)
+    assert doc.status == DocumentStatus.READY
+    sample = json.loads(doc.sample_chunks_json or "[]")
+    assert len(sample) == 5
+    assert all(chunk["section"] == "Transaction overview" for chunk in sample)
+
+    user = make_user(db)
+    token = create_access_token(user.id, user.email, "student")
+    headers = {"Authorization": f"Bearer {token}"}
+    preview = client.get(f"/api/documents/{doc_id}/preview?page=2", headers=headers)
+    assert preview.status_code == 200
+    chunks = preview.json()["sample_chunks"]
+    assert chunks and all(chunk["label"] == "Slide 2" for chunk in chunks)
+    assert any(marker in chunk["text"] for chunk in chunks)
+    assert all("Transaction overview" not in chunk["text"] for chunk in chunks)
+    missing = client.get(f"/api/documents/{doc_id}/preview?page=3", headers=headers)
+    assert missing.status_code == 200
+    assert missing.json()["sample_chunks"] == []
+    assert missing.json()["extracted_text_preview"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("suffix", [".md", ".txt"])
+def test_pipeline_text_file_becomes_ready_with_chunks(client, db, tmp_path, suffix):
+    _try_import("fastembed")
+    text = "# Bitcoin\n\n" + " ".join(["Bitcoin is a peer-to-peer electronic cash system."] * 40)
+    path = tmp_path / f"notes{suffix}"
+    path.write_text(text, encoding="utf-8")
+
+    course, _ = make_course_with_lessons(db)
+    _, doc = _run_pipeline(db, path, course.id, path.name)
+
+    assert doc.status == DocumentStatus.READY, doc.error_message
+    assert doc.chunk_count is not None
+    assert doc.chunk_count > 0
 
 
 # ---------------------------------------------------------------------------
@@ -377,7 +446,7 @@ def test_pipeline_writes_qvac_jsonl_for_pdf(client, db):
                 def _fake_db_ctx():
                     yield db
 
-                with patch("app.workers.pipeline._qvac_ingest"):
+                with patch("app.workers.pipeline._qvac_ingest", return_value="indexed"):
                     with patch("app.workers.pipeline.get_db_context", _fake_db_ctx):
                         pipeline_mod.run(
                             document_id=doc_id, course_id=course.id,
@@ -426,7 +495,7 @@ def test_pipeline_qvac_jsonl_contains_only_paragraph_chunks(client, db):
                 def _fake_db_ctx():
                     yield db
 
-                with patch("app.workers.pipeline._qvac_ingest"):
+                with patch("app.workers.pipeline._qvac_ingest", return_value="indexed"):
                     with patch("app.workers.pipeline.get_db_context", _fake_db_ctx):
                         pipeline_mod.run(
                             document_id=doc_id, course_id=course.id,
@@ -482,7 +551,7 @@ def test_pipeline_qvac_ingest_called_with_course_id_as_workspace(client, db):
                 def _fake_db_ctx():
                     yield db
 
-                with patch("app.workers.pipeline._qvac_ingest") as mock_qvac:
+                with patch("app.workers.pipeline._qvac_ingest", return_value="indexed") as mock_qvac:
                     with patch("app.workers.pipeline.get_db_context", _fake_db_ctx):
                         pipeline_mod.run(
                             document_id=doc_id, course_id=course.id,
@@ -535,7 +604,7 @@ def test_pipeline_qvac_jsonl_has_required_fields(client, db):
                 def _fake_db_ctx():
                     yield db
 
-                with patch("app.workers.pipeline._qvac_ingest"):
+                with patch("app.workers.pipeline._qvac_ingest", return_value="indexed"):
                     with patch("app.workers.pipeline.get_db_context", _fake_db_ctx):
                         pipeline_mod.run(
                             document_id=doc_id, course_id=course.id,

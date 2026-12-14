@@ -279,6 +279,32 @@ describe('OutputPane', () => {
     });
   });
   describe('streaming study actions', () => {
+    it('marks a partial action interrupted and retries the same action and query', async () => {
+      const onActionResult = jest.fn();
+      mockStudyStream
+        .mockImplementationOnce(async (_course, _action, _query, onToken) => {
+          onToken('Partial answer');
+          throw new Error('Answer interrupted. Please retry.');
+        })
+        .mockImplementationOnce(async (_course, _action, _query, onToken, onCitations) => {
+          onToken('Complete answer');
+          onCitations([]);
+        });
+      render(<StrictMode><OutputPane {...defaultProps} onActionResult={onActionResult} /></StrictMode>);
+      fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Original question' } });
+      fireEvent.click(screen.getAllByRole('button', { name: /explain/i })[0]);
+      expect(await screen.findByText('Error: Answer interrupted. Please retry.')).toBeInTheDocument();
+      expect(screen.getByText('Partial answer')).toBeInTheDocument();
+      expect(screen.getByText('Interrupted')).toBeInTheDocument();
+      expect(onActionResult).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Different question' } });
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+      await waitFor(() => expect(screen.getByText('Complete answer')).toBeInTheDocument());
+      expect(mockStudyStream).toHaveBeenLastCalledWith('course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false);
+      expect(onActionResult).toHaveBeenCalledTimes(1);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
     it('renders the streamed answer under React StrictMode', async () => {
       // StrictMode invokes state updaters twice in development. An updater with
       // side effects dropped every token and showed "No response received.".
@@ -313,5 +339,58 @@ describe('OutputPane', () => {
 
       expect(await screen.findByText(/no response received/i)).toBeInTheDocument();
     });
+
+    it.each(['quiz', 'oral'] as const)(
+      'streams %s without revealing the answer before the practice card is ready',
+      async (action) => {
+        const hiddenAnswer = 'The answer should stay hidden.';
+        const question = 'What does a wallet track?';
+        const output = action === 'quiz'
+          ? `Q1: ${question}\nA) Transactions\nB) Outputs\nAnswer: B) ${hiddenAnswer}`
+          : `Q1: ${question}\nModel answer: ${hiddenAnswer}`;
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => { finish = resolve; });
+        mockStudyStream.mockImplementation(async (_course, _action, _query, onToken, onCitations) => {
+          onToken(output);
+          await pending;
+          onCitations([]);
+        });
+
+        render(
+          <OutputPane
+            {...defaultProps}
+            hasIndexedDocs
+            initialAction={action}
+            initialQuery="Bitcoin"
+          />
+        );
+
+        expect(await screen.findByText('Preparing practice questions…')).toBeInTheDocument();
+        expect(screen.queryByText(hiddenAnswer, { exact: false })).not.toBeInTheDocument();
+        expect(mockStudyStream).toHaveBeenCalledWith(
+          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false,
+        );
+        expect(sendStudyAction).not.toHaveBeenCalled();
+        finish();
+        expect(await screen.findByText(question)).toBeInTheDocument();
+        expect(screen.queryByText(hiddenAnswer, { exact: false })).not.toBeInTheDocument();
+      },
+    );
+
+    it.each(['quiz', 'oral'] as const)(
+      'hides unfinished answers after a %s stream is interrupted',
+      async (action) => {
+        mockStudyStream.mockImplementationOnce(async (_course, _action, _query, onToken) => {
+          onToken('Answer: unfinished response');
+          throw new Error('Answer interrupted. Please retry.');
+        });
+        render(<OutputPane {...defaultProps} hasIndexedDocs initialAction={action} initialQuery="Bitcoin" />);
+
+        expect(await screen.findByText('Error: Answer interrupted. Please retry.')).toBeInTheDocument();
+        expect(screen.getByText('Interrupted')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+        expect(screen.queryByText(/unfinished response/i)).not.toBeInTheDocument();
+      },
+    );
   });
 });

@@ -2,15 +2,17 @@
 from typing import List
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.core.config import TokenPayload
 from app.db.models import UserRole
-from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.auth import AuthorizationError, CurrentUser, get_current_user, require_instructor
 from app.services import course_service
 from app.schemas.course_schemas import CourseSchema, LessonSchema
+from app.schemas.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, CursorPage, decode_cursor
 from app.core.errors import NotFoundError, ValidationError_
 
 router = APIRouter(prefix="/api", tags=["Courses"])
@@ -31,28 +33,45 @@ class ReindexResponse(BaseModel):
     skipped: int
 
 
+def _require_course_manager(db: Session, course_id: str, user: TokenPayload) -> None:
+    """404 for an unknown course, 403 unless the user owns it or is a reviewer."""
+    course = course_service.get_course(db, course_id)
+    if course is None:
+        raise NotFoundError(resource="Course", identifier=course_id)
+    if user.role not in (UserRole.ADMIN, UserRole.INSTRUCTOR) and course.owner_id != user.sub:
+        raise AuthorizationError("Only the course owner or a reviewer can change this course")
+
+
 @router.post("/courses", response_model=CourseSchema, status_code=201)
 def create_course(
     body: CreateCourseBody,
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: TokenPayload = Depends(get_current_user),
 ):
-    """Create a new course workspace."""
-    # Pass current_user.id as the owner
+    """Create a new course workspace, owned by the current user."""
     return course_service.create_course(
-        db, title=body.title, description=body.description, owner_id=_current_user.id
+        db, title=body.title, description=body.description, owner_id=current_user.sub
     )
 
 
-@router.get("/courses", response_model=List[CourseSchema])
+@router.get("/courses", response_model=CursorPage[CourseSchema])
 def get_courses(
-    skip: int = Query(default=0, ge=0, le=1000, description="Number of courses to skip"),
-    limit: int = Query(default=100, ge=1, le=100, description="Maximum number of courses to return"),
+    cursor: str | None = Query(default=None, max_length=512, description="Opaque page cursor"),
+    limit: int = Query(
+        default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE, description="Maximum page size"
+    ),
     db: Session = Depends(get_db),
     _current_user: CurrentUser = Depends(get_current_user),
 ):
-    """Get a list of all available courses."""
-    return course_service.list_courses(db, skip=skip, limit=limit)
+    """Get one stable, cursor-paginated page of courses."""
+    try:
+        after_id = decode_cursor(cursor, 1)[0] if cursor else None
+    except ValueError as exc:
+        raise ValidationError_(message=str(exc), details={"cursor": cursor}) from exc
+    items, next_cursor = course_service.list_courses_page(
+        db, after_id=after_id, limit=limit
+    )
+    return CursorPage(items=items, next_cursor=next_cursor, has_more=next_cursor is not None)
 
 
 @router.get("/courses/{course_id}", response_model=CourseSchema)
@@ -81,9 +100,9 @@ def update_course(
     body: UpdateCourseBody,
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user), # CHANGED dependency
+    current_user: TokenPayload = Depends(get_current_user),
 ):
-    """Update course title and description."""
+    """Update course title and description. Owner, instructor or admin."""
     try:
         UUID(course_id)
     except ValueError:
@@ -92,19 +111,12 @@ def update_course(
             details={"course_id": course_id},
         )
 
-    course = course_service.get_course(db, course_id)
-    if course is None:
-        raise NotFoundError(resource="Course", identifier=course_id)
-        
-    # NEW: Owner-or-Reviewer Auth Check
-    is_reviewer = _current_user.role in (UserRole.ADMIN, UserRole.INSTRUCTOR, "admin", "instructor")
-    is_owner = course.owner_id is not None and course.owner_id == _current_user.id
-    if not (is_reviewer or is_owner):
-        raise HTTPException(status_code=403, detail="Not authorized to modify this course")
-
+    _require_course_manager(db, course_id, current_user)
     result = course_service.update_course(
         db, course_id=course_id, **body.model_dump(exclude_unset=True)
     )
+    if result is None:
+        raise NotFoundError(resource="Course", identifier=course_id)
     return result
 
 
@@ -112,9 +124,11 @@ def update_course(
 def delete_course(
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user), # CHANGED dependency
+    current_user: TokenPayload = Depends(get_current_user),
 ):
-    """Delete a course. Instructor/admin or course owner only."""
+    """Delete a course: documents (+ files, QVAC vectors, chunks), chapters,
+    lessons, quizzes, attempts, generation runs, and progress. Certificates
+    are revoked, not deleted, so verification stays honest. Owner, instructor or admin."""
     try:
         UUID(course_id)
     except ValueError:
@@ -123,17 +137,10 @@ def delete_course(
             details={"course_id": course_id},
         )
 
-    course = course_service.get_course(db, course_id)
-    if course is None:
-        raise NotFoundError(resource="Course", identifier=course_id)
-        
-    # NEW: Owner-or-Reviewer Auth Check
-    is_reviewer = _current_user.role in (UserRole.ADMIN, UserRole.INSTRUCTOR, "admin", "instructor")
-    is_owner = course.owner_id is not None and course.owner_id == _current_user.id
-    if not (is_reviewer or is_owner):
-        raise HTTPException(status_code=403, detail="Not authorized to modify this course")
-
+    _require_course_manager(db, course_id, current_user)
     counts = course_service.delete_course(db, course_id)
+    if counts is None:
+        raise NotFoundError(resource="Course", identifier=course_id)
     return {"message": "Course deleted", "counts": counts}
 
 
@@ -141,7 +148,7 @@ def delete_course(
 def get_course_lessons(
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user = Depends(get_current_user),
 ):
     """Get all lessons for a specific course."""
     try:
@@ -156,7 +163,9 @@ def get_course_lessons(
     if course is None:
         raise NotFoundError(resource="Course", identifier=course_id)
 
-    return course_service.get_course_lessons(db, course_id)
+    return course_service.get_course_lessons(
+        db, course_id, published_only=current_user.role == UserRole.STUDENT
+    )
 
 
 @router.post("/courses/{course_id}/reindex", response_model=ReindexResponse)
@@ -165,9 +174,10 @@ async def reindex_course(
     background_tasks: BackgroundTasks,
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_instructor),
 ) -> ReindexResponse:
-    """Re-ingest all documents in a course (full parse -> chunk -> BM25 -> QVAC)."""
+    """Re-ingest all documents in a course (full parse → chunk → BM25 → QVAC).
+    Instructor/admin only."""
     from app.services import document_service
     from app.workers import pipeline
     from app.workers.pipeline import UPLOADS_DIR
@@ -218,7 +228,7 @@ async def reindex_course(
 def get_lesson(
     lesson_id: str = Path(..., min_length=1, max_length=36, description="Lesson UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user = Depends(get_current_user),
 ):
     """Get details of a specific lesson by UUID."""
     try:
@@ -231,5 +241,7 @@ def get_lesson(
 
     result = course_service.get_lesson(db, lesson_id)
     if result is None:
+        raise NotFoundError(resource="Lesson", identifier=lesson_id)
+    if current_user.role == UserRole.STUDENT and result.status != "published":
         raise NotFoundError(resource="Lesson", identifier=lesson_id)
     return result
