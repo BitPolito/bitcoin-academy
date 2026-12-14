@@ -11,7 +11,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 from app.api import documents_api
-from app.core.config import create_access_token
+from app.core.config import create_access_token, decode_token
 from app.db.models import CourseDocument, UserRole
 from app.services import document_service
 from app.workers import pipeline
@@ -160,8 +160,9 @@ def test_revoked_writer_token_cannot_change_course_material(
     course_id, doc_id = stored_document
     headers = _headers(db, UserRole.INSTRUCTOR)
     token = headers["Authorization"].removeprefix("Bearer ")
+    jti = decode_token(token)["jti"]
     monkeypatch.setattr(
-        "app.middleware.auth.is_token_blacklisted", lambda token_id: token_id == token[:32]
+        "app.middleware.auth.is_token_blacklisted", lambda token_id: token_id == jti
     )
 
     with patch("app.workers.pipeline.run") as run, patch(
