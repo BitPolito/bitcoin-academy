@@ -83,7 +83,7 @@ export function StudyOutput({ result, courseId }: StudyOutputProps) {
           ) : result.action === 'open_questions' ? (
             <QuestionsOutput text={result.answer} />
           ) : (
-            <ReactMarkdown className="md-prose" remarkPlugins={[remarkGfm]}>{result.answer}</ReactMarkdown>
+            <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{result.answer}</ReactMarkdown></div>
           )}
         </div>
       )}
@@ -328,7 +328,7 @@ function OralQuestionCard({ q, index }: { q: OralQuestion; index: number }) {
             onChange={(e) => setStudentAnswer(e.target.value)}
             placeholder="Type your answer here…"
             rows={3}
-            className="w-full resize-none rounded-md b-thin px-3 py-2 text-sm bg-transparent outline-none focus:ring-1 focus:ring-blue-dark"
+            className="w-full resize-none rounded-md b-thin px-3 py-2 text-sm bg-transparent outline-hidden focus:ring-1 focus:ring-blue-dark"
           />
           {studentAnswer.trim() && (
             <button
@@ -385,7 +385,7 @@ function OralOutput({ text }: { text: string }) {
 
   if (questions.length === 0) {
     return (
-      <ReactMarkdown className="md-prose" remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div>
     );
   }
 
