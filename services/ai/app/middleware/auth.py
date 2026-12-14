@@ -49,6 +49,19 @@ def _require_unrevoked(check: Callable[[str], bool], identifier: str, detail: st
         raise AuthenticationError(detail)
 
 
+def _validate_unrevoked_token(token: str) -> TokenPayload:
+    payload = validate_access_token(token)
+    if payload is None:
+        raise AuthenticationError("Invalid or expired token")
+    # Revocation is keyed by the verified jti: every token shares its header prefix.
+    if payload.jti:
+        _require_unrevoked(is_token_blacklisted, payload.jti, "Token has been revoked")
+    if payload.family_id:
+        _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
+
+    return payload
+
+
 async def get_token_from_header(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> Optional[str]:
@@ -84,16 +97,7 @@ async def get_current_user(
     if token is None:
         raise AuthenticationError("Missing authentication token")
 
-    payload = validate_access_token(token)
-    if payload is None:
-        raise AuthenticationError("Invalid or expired token")
-    # Revocation is keyed by the verified jti: every token shares its header prefix.
-    if payload.jti:
-        _require_unrevoked(is_token_blacklisted, payload.jti, "Token has been revoked")
-    if payload.family_id:
-        _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
-
-    return payload
+    return _validate_unrevoked_token(token)
 
 
 async def get_current_user_optional(
@@ -114,13 +118,7 @@ async def get_current_user_optional(
     if token is None:
         return None
 
-    payload = validate_access_token(token)
-    if payload is None:
-        raise AuthenticationError("Invalid or expired token")
-    if payload.family_id:
-        _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
-
-    return payload
+    return _validate_unrevoked_token(token)
 
 
 def require_roles(allowed_roles: List[UserRole]) -> Callable:
@@ -225,13 +223,7 @@ class CurrentUser:
                 return None
             raise AuthenticationError("Missing authentication token")
 
-        payload = validate_access_token(token)
-        if payload is None:
-            if self.optional:
-                raise AuthenticationError("Invalid or expired token")
-            raise AuthenticationError("Invalid or expired token")
-        if payload.family_id:
-            _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
+        payload = _validate_unrevoked_token(token)
 
         # Check role permissions if roles are specified
         if self.roles is not None:
