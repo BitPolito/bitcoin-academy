@@ -167,7 +167,10 @@ Partial answers are not cached or reported as completed action results. The UI
 marks the partial output interrupted and offers Retry for the same action and
 question. A browser connection ending without `[DONE]` also triggers this retry
 path instead of silently accepting the truncated answer. Failure before any
-upstream output retains the existing buffered/evidence fallback.
+upstream output retains the existing buffered/evidence fallback. During Quiz and
+Oral generation, the UI shows a progress message and displays the practice cards
+on completion. Interrupted Quiz and Oral streams display the interruption and
+retry option without exposing unfinished questions or answers.
 
 Generated course lessons are judged as a whole, including their learning objectives,
 glossary definitions and self-check questions, against the complete selected source
