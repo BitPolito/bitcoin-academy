@@ -650,17 +650,25 @@ async def _route(
 # Public entry point
 # ---------------------------------------------------------------------------
 
+def _cache_namespace(action: StudyAction, rag_only: bool) -> str:
+    """Each action, and rag_only, has its own output shape and its own cache entries."""
+    return f"study.{action.value}" + (".rag_only" if rag_only else "")
+
+
 async def dispatch(
     question: str,
     course_id: str,
     action: StudyAction,
     rag_only: bool = False,
+    use_cache: bool = True,
 ) -> DispatchResult:
     """Route a student query through retrieval and optional generation.
 
     Emits a single structured JSON log line at INFO level on every call,
     including when an exception is raised.  The request_id is not exposed
     in the HTTP response — it lives only in the log.
+
+    A cache hit carries no evidence_pack: pass use_cache=False to always get one.
     """
     if len(question.strip()) < MIN_STUDY_QUERY_LENGTH:
         raise ValueError(
@@ -685,11 +693,9 @@ async def dispatch(
     )
 
     try:
-        # Semantic cache — include action in key so QUIZ and EXPLAIN don't collide.
-        # Skip cache when rag_only changes the output format.
-        cache_key = f"{question} [action:{action.value}]" + (" [rag_only]" if rag_only else "")
+        namespace = _cache_namespace(action, rag_only)
         from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
-        cached = get_cached(cache_key, course_id)
+        cached = get_cached(question, course_id, namespace) if use_cache else None
         if cached is not None:
             return DispatchResult(
                 answer=cached["answer"],
@@ -705,11 +711,13 @@ async def dispatch(
         if not result.retrieval_used and STUDY_ACTION_REGISTRY[action].retrieval_required:
             return result
 
-        set_cached(cache_key, course_id, {
-            "answer": result.answer,
-            "citations": [dataclasses.asdict(c) for c in result.citations],
-            "retrieval_used": result.retrieval_used,
-        })
+        # Nor is the raw context returned when the model is down.
+        if use_cache and not trace.fallback_used:
+            set_cached(question, course_id, {
+                "answer": result.answer,
+                "citations": [dataclasses.asdict(c) for c in result.citations],
+                "retrieval_used": result.retrieval_used,
+            }, namespace)
         return result
     except Exception as exc:
         trace.error = str(exc)
@@ -747,8 +755,8 @@ async def stream_dispatch(
 
     # --- Semantic cache lookup (shared with dispatch()) ---
     from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
-    cache_key = f"{question} [action:{action.value}]" + (" [rag_only]" if rag_only else "")
-    cached = get_cached(cache_key, course_id)
+    namespace = _cache_namespace(action, rag_only)
+    cached = get_cached(question, course_id, namespace)
     if cached is not None:
         yield cached["answer"]
         yield _CITATIONS_SENTINEL + json.dumps(cached.get("citations", []))
@@ -788,11 +796,11 @@ async def stream_dispatch(
         # Match dispatch(): do not cache ungrounded/refusal responses so a
         # document uploaded later can answer the same question.
         if sources or not meta.retrieval_required:
-            set_cached(cache_key, course_id, {
+            set_cached(question, course_id, {
                 "answer": answer,
                 "citations": citations_raw,
                 "retrieval_used": bool(sources),
-            })
+            }, namespace)
         return _CITATIONS_SENTINEL + json.dumps(citations_raw)
 
     # Retrieve-only or rag_only: emit context block as a single chunk, then citations
@@ -843,4 +851,5 @@ async def stream_dispatch(
             fallback = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
             sources = _make_sources(pack.chunks)
             yield fallback
-            yield _cache_and_sentinel(fallback, sources)
+            # Not cached: the model is down, the next request must try again.
+            yield _CITATIONS_SENTINEL + json.dumps([dataclasses.asdict(s) for s in sources])

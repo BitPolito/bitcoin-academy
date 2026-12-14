@@ -433,3 +433,33 @@ class TestVerifyCertificate:
         assert "course_name" in data
         assert "issued_at" in data
         assert "revoked" in data
+
+
+# ---------------------------------------------------------------------------
+# Repeated requests (issue #162)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.integration
+def test_generating_the_same_quiz_twice_works_and_generates_twice(client, db, memory_cache):
+    """A cached retrieval has no evidence pack, so the second request used to
+    fail with 422. dispatch is deliberately not mocked here."""
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+
+    with patch(
+        "app.services.study_service._route", new_callable=AsyncMock, return_value=_RETRIEVE_RESULT
+    ), patch(
+        "app.services.quiz_generation.quiz_harness.run", new_callable=AsyncMock,
+        return_value={"questions": _QUESTIONS, "trace": {"final_count": 1}},
+    ) as harness:
+        responses = [
+            client.post(
+                f"/api/courses/{course.id}/quizzes/generate",
+                json={"query": "UTXO model basics"},
+                headers=_auth(user.id),
+            )
+            for _ in range(2)
+        ]
+
+    assert [r.status_code for r in responses] == [201, 201]
+    assert harness.await_count == 2

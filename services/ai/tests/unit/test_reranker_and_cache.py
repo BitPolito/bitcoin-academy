@@ -262,6 +262,19 @@ def test_cache_key_is_deterministic():
     assert cache_service._cache_key("course-a", vec) == cache_service._cache_key("course-a", vec)
 
 
+def test_entries_of_another_namespace_are_never_served(memory_cache):
+    """Same question, same vector: a quiz request must not get the explanation,
+    and neither may get a chat answer (issue #162)."""
+    question = "What is a UTXO?"
+    cache_service.set_cached(question, "course-1", {"answer": "chat"})
+    cache_service.set_cached(question, "course-1", {"answer": "prose"}, "study.explain")
+
+    assert cache_service.get_cached(question, "course-1", "study.quiz") is None
+    assert cache_service.get_cached(question, "course-1", "study.explain") == {"answer": "prose"}
+    assert cache_service.get_cached(question, "course-1") == {"answer": "chat"}
+    assert cache_service.invalidate_course("course-1") == 2
+
+
 # ---------------------------------------------------------------------------
 # Semantic cache — degradation
 # ---------------------------------------------------------------------------

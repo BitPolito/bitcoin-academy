@@ -620,3 +620,28 @@ def test_gen_client_for_returns_new_client_for_diverging_base_url():
     client_b = study_service._gen_client_for("http://server-b:2")
     assert client_a is not client_b
     assert client_a is study_service._gen_client_for("http://server-a:1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_study_fallback_is_not_cached_when_the_model_is_down(memory_cache, streaming):
+    """The raw context is a stopgap: the next request must try the model again (issue #162)."""
+    from app.services import study_service
+
+    pack = _make_pack()
+
+    async def no_tokens(*args, **kwargs):
+        return
+        yield
+
+    with patch.object(study_service, "_retrieve_multi", new=AsyncMock(return_value=("", pack))), \
+         patch.object(study_service, "_generate", new=AsyncMock(return_value=None)), \
+         patch.object(study_service, "_stream_generate", new=no_tokens):
+        args = ("What is a UTXO?", "C1", StudyAction.EXPLAIN)
+        if streaming:
+            text = "".join([t async for t in study_service.stream_dispatch(*args)])
+        else:
+            text = (await study_service.dispatch(*args)).answer
+
+    assert pack.context_block() in text
+    assert not memory_cache

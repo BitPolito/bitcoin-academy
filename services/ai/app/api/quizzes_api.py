@@ -163,6 +163,7 @@ async def generate_quiz(
         question=body.query,
         course_id=course_id,
         action=StudyAction.RETRIEVE,
+        use_cache=False,  # a cache hit has no evidence_pack to build the quiz from
     )
 
     if result.evidence_pack is None or not result.evidence_pack.chunks:
