@@ -4,8 +4,10 @@ from typing import Callable, List, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 from app.core.config import TokenPayload, validate_access_token
+from app.core.errors import ExternalServiceError
 from app.core.token_blacklist import is_token_blacklisted, is_token_family_revoked
 from app.db.models import UserRole
 
@@ -33,6 +35,18 @@ class AuthorizationError(HTTPException):
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,
         )
+
+
+def _require_unrevoked(check: Callable[[str], bool], identifier: str, detail: str) -> None:
+    try:
+        revoked = check(identifier)
+    except (RedisConnectionError, RedisTimeoutError) as exc:
+        raise ExternalServiceError(
+            message="Session validation is temporarily unavailable. Please retry.",
+            code="SESSION_VALIDATION_UNAVAILABLE",
+        ) from exc
+    if revoked:
+        raise AuthenticationError(detail)
 
 
 async def get_token_from_header(
@@ -72,14 +86,13 @@ async def get_current_user(
 
     # Check if token is blacklisted
     token_id = token[:32]  # Use first 32 chars as ID
-    if is_token_blacklisted(token_id):
-        raise AuthenticationError("Token has been revoked")
+    _require_unrevoked(is_token_blacklisted, token_id, "Token has been revoked")
 
     payload = validate_access_token(token)
     if payload is None:
         raise AuthenticationError("Invalid or expired token")
-    if payload.family_id and is_token_family_revoked(payload.family_id):
-        raise AuthenticationError("Token family has been revoked")
+    if payload.family_id:
+        _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
 
     return payload
 
@@ -105,8 +118,8 @@ async def get_current_user_optional(
     payload = validate_access_token(token)
     if payload is None:
         raise AuthenticationError("Invalid or expired token")
-    if payload.family_id and is_token_family_revoked(payload.family_id):
-        raise AuthenticationError("Token family has been revoked")
+    if payload.family_id:
+        _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
 
     return payload
 
@@ -218,8 +231,8 @@ class CurrentUser:
             if self.optional:
                 raise AuthenticationError("Invalid or expired token")
             raise AuthenticationError("Invalid or expired token")
-        if payload.family_id and is_token_family_revoked(payload.family_id):
-            raise AuthenticationError("Token family has been revoked")
+        if payload.family_id:
+            _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
 
         # Check role permissions if roles are specified
         if self.roles is not None:
