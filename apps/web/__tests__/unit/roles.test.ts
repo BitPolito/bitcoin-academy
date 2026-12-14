@@ -1,9 +1,9 @@
 /**
- * Course management is restricted server-side to admins and instructors
- * (PATCH/DELETE /courses). The UI must agree, or students are offered actions
+ * Course material is restricted server-side to admins and instructors, and
+ * PATCH/DELETE /courses also to the course owner. The UI must agree, or students are offered actions
  * that always fail with 403.
  */
-import { canManageCourses } from '@/lib/auth/roles';
+import { canEditCourse, canManageCourses } from '@/lib/auth/roles';
 
 describe('canManageCourses', () => {
   it.each(['admin', 'instructor'])('allows %s', (role) => {
@@ -18,5 +18,22 @@ describe('canManageCourses', () => {
     expect(canManageCourses(undefined)).toBe(false);
     expect(canManageCourses('')).toBe(false);
     expect(canManageCourses('superuser')).toBe(false);
+  });
+});
+
+describe('canEditCourse', () => {
+  const student = { id: 'u1', role: 'student' };
+
+  it('allows the owner and reviewers', () => {
+    expect(canEditCourse({ owner_id: 'u1' }, student)).toBe(true);
+    expect(canEditCourse({ owner_id: 'u2' }, { id: 'u1', role: 'instructor' })).toBe(true);
+  });
+
+  it('denies other students, also when the course or the user has no id', () => {
+    expect(canEditCourse({ owner_id: 'u2' }, student)).toBe(false);
+    expect(canEditCourse({ owner_id: null }, student)).toBe(false);
+    expect(canEditCourse({}, { role: 'student' })).toBe(false);
+    expect(canEditCourse(null, student)).toBe(false);
+    expect(canEditCourse({ owner_id: 'u1' }, undefined)).toBe(false);
   });
 });

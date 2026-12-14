@@ -11,7 +11,7 @@ import type { DocumentListRow } from '@/lib/api/types';
 import { DocumentProcessingPanel } from '@/components/documents/DocumentProcessingPanel';
 import { useToast } from '@/components/ui/Toast';
 import { EditCourseModal } from '@/components/courses/EditCourseModal';
-import { canManageCourses } from '@/lib/auth/roles';
+import { canEditCourse, canManageCourses } from '@/lib/auth/roles';
 
 type DocFilter = 'all' | 'ready' | 'processing' | 'error';
 
@@ -185,6 +185,7 @@ export default function CourseWorkspacePage() {
 
   const { showToast } = useToast();
   const [course, setCourse] = useState<Course | null>(null);
+  const canEdit = canEditCourse(course, session?.user);
   const [docs, setDocs] = useState<DocumentListRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [docsLoading, setDocsLoading] = useState(true);
@@ -437,7 +438,7 @@ export default function CourseWorkspacePage() {
               {reindexing ? 'Queuing…' : '↺ Reindex all'}
             </button>
           )}
-          {canManage && (
+          {canEdit && (
             <>
               <button
                 className="btn-ghost"
