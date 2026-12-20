@@ -2,6 +2,12 @@ import '@testing-library/jest-dom';
 import { StrictMode } from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+jest.mock('../../src/lib/services/studySessions', () => ({
+  ...jest.requireActual('../../src/lib/services/studySessions'),
+  createStudySession: jest.fn(),
+  importStudyTurn: jest.fn(),
+}));
+
 import { OutputPane } from '../../src/components/study/OutputPane';
 
 // scrollIntoView is not implemented in jsdom
@@ -398,8 +404,8 @@ describe('OutputPane', () => {
 
   describe('legacy localStorage migration', () => {
     it('passes accessToken to importStudyTurn and preserves localStorage when a turn import fails', async () => {
-      const studySessionsApi = await import('../../src/lib/services/studySessions');
-      const createSpy = jest.spyOn(studySessionsApi, 'createStudySession').mockResolvedValueOnce({
+      const { createStudySession, importStudyTurn } = jest.requireMock('../../src/lib/services/studySessions');
+      createStudySession.mockResolvedValueOnce({
         id: 'sess-migrated',
         course_id: 'course-123',
         title: null,
@@ -407,7 +413,7 @@ describe('OutputPane', () => {
         last_active_at: '2026-01-01T00:00:00Z',
         turn_count: 0,
       });
-      const importSpy = jest.spyOn(studySessionsApi, 'importStudyTurn').mockRejectedValueOnce(new Error('401 Unauthorized'));
+      importStudyTurn.mockRejectedValueOnce(new Error('401 Unauthorized'));
 
       const storageKey = 'bitpolito_study_history_course-123';
       localStorage.setItem(
@@ -425,15 +431,13 @@ describe('OutputPane', () => {
       render(<OutputPane {...defaultProps} hasIndexedDocs />);
 
       await screen.findByText(/What is UTXO\?/i);
-      expect(importSpy).toHaveBeenCalledWith(
+      expect(importStudyTurn).toHaveBeenCalledWith(
         'course-123',
         'sess-migrated',
         expect.objectContaining({ action: 'explain', query: 'What is UTXO?' }),
         'tok',
       );
       expect(localStorage.getItem(storageKey)).not.toBeNull();
-      createSpy.mockRestore();
-      importSpy.mockRestore();
       localStorage.removeItem(storageKey);
     });
   });

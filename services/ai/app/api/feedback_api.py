@@ -59,7 +59,7 @@ async def submit_feedback(
     with get_db_context() as db:
         verified_turn_id: Optional[str] = None
         if body.turn_id:
-            from app.models.study_session import StudySession, StudyTurn  # noqa: PLC0415
+            from app.db.models import StudySession, StudyTurn  # noqa: PLC0415
 
             owned_turn = (
                 db.query(StudyTurn.id)
