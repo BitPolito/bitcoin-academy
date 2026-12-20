@@ -65,7 +65,7 @@ async def submit_feedback(
                 .join(StudySession, StudyTurn.session_id == StudySession.id)
                 .filter(
                     StudyTurn.id == body.turn_id,
-                    StudySession.user_id == _current_user.sub,
+                    StudySession.user_id == _current_user.id,
                     StudySession.course_id == course_id,
                 )
                 .first()

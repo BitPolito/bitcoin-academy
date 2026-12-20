@@ -75,6 +75,17 @@ def get_session(
     return detail
 
 
+class ImportCitationIn(BaseModel):
+    doc_id: str = Field(default="", max_length=200)
+    doc_name: str = Field(default="", max_length=500)
+    section: Optional[str] = Field(default=None, max_length=500)
+    page: Optional[int] = None
+    slide: Optional[int] = None
+    chunk_id: Optional[str] = Field(default=None, max_length=200)
+    chunk_type: Optional[str] = Field(default=None, max_length=100)
+    snippet: str = Field(default="", max_length=4000)
+
+
 class ImportTurnRequest(BaseModel):
     """One historical turn, verbatim — used only to migrate pre-existing
     localStorage study history into a session on first load (issue #136).
@@ -86,7 +97,7 @@ class ImportTurnRequest(BaseModel):
     action: StudyAction
     query: str = Field(..., max_length=2000)
     answer: str = Field(..., max_length=20000)
-    citations: List[TurnCitationOut] = Field(default_factory=list, max_length=50)
+    citations: List[ImportCitationIn] = Field(default_factory=list, max_length=50)
     duration_ms: Optional[int] = Field(default=None, ge=0)
     model_tier: Optional[str] = Field(default=None, max_length=50)
 
@@ -113,7 +124,7 @@ def import_turn(
         action=body.action.value,
         query=body.query,
         answer=body.answer,
-        citations=body.citations,
+        citations=[TurnCitationOut(**c.model_dump()) for c in body.citations if c.doc_id],
         duration_ms=body.duration_ms,
         model_tier=body.model_tier,
     )

@@ -53,6 +53,7 @@ def _citation_out(c: SourceChunk) -> CitationOut:
 
 def _persist_turn(
     user_id: str,
+    course_id: str,
     session_id: str,
     action: str,
     query: str,
@@ -129,6 +130,7 @@ async def study(
     if body.session_id:
         turn_id = _persist_turn(
             current_user.sub,
+            course_id,
             body.session_id,
             action=body.action.value,
             query=body.query,
@@ -236,6 +238,7 @@ async def study_stream(
         if completed and body.session_id and answer_parts:
             _persist_turn(
                 current_user.sub,
+                course_id,
                 body.session_id,
                 action=body.action.value,
                 query=body.query,

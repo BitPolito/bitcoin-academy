@@ -398,7 +398,7 @@ describe('OutputPane', () => {
 
   describe('legacy localStorage migration', () => {
     it('passes accessToken to importStudyTurn and preserves localStorage when a turn import fails', async () => {
-      const { createStudySession, importStudyTurn } = jest.requireMock('@/lib/api/studySessions');
+      const { createStudySession, importStudyTurn } = jest.requireMock('../../src/lib/api/studySessions');
       createStudySession.mockResolvedValueOnce({ id: 'sess-migrated' });
       importStudyTurn.mockRejectedValueOnce(new Error('401 Unauthorized'));
 
