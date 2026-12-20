@@ -846,7 +846,7 @@ function LessonPanel({
         <textarea
           value={editedContent}
           onChange={(e) => onContentChange(e.target.value)}
-          className="flex-1 min-h-[240px] w-full resize-none rounded-md b-thin px-3 py-2 text-[13px] font-mono leading-relaxed bg-transparent outline-none focus:ring-1 focus:ring-blue-dark"
+          className="flex-1 min-h-[240px] w-full resize-none rounded-md b-thin px-3 py-2 text-[13px] font-mono leading-relaxed bg-transparent outline-hidden focus:ring-1 focus:ring-blue-dark"
           placeholder="No content generated yet."
         />
       </div>

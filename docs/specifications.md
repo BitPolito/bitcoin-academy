@@ -91,6 +91,9 @@ the RAG pipeline and local execution constraints.
 **Implementation.** Chunks are written as JSONL to the QVAC ingest directory and indexed into a
 per-course QVAC workspace with a sidecar metadata map. ChromaDB remains a passive fallback,
 disabled by default.
+QVAC runs one ingestion batch at a time. If the upload worker retries an indexing request
+while that same batch is running, both requests receive the result of the original batch.
+Documents with a pending or failed semantic index are shown as keyword-only in the workspace.
 
 ---
 
@@ -164,7 +167,10 @@ Partial answers are not cached or reported as completed action results. The UI
 marks the partial output interrupted and offers Retry for the same action and
 question. A browser connection ending without `[DONE]` also triggers this retry
 path instead of silently accepting the truncated answer. Failure before any
-upstream output retains the existing buffered/evidence fallback.
+upstream output retains the existing buffered/evidence fallback. During Quiz and
+Oral generation, the UI shows a progress message and displays the practice cards
+on completion. Interrupted Quiz and Oral streams display the interruption and
+retry option without exposing unfinished questions or answers.
 
 Generated course lessons are judged as a whole, including their learning objectives,
 glossary definitions and self-check questions, against the complete selected source
@@ -315,6 +321,10 @@ The system must authenticate users and protect its endpoints.
 account lockout after repeated failures, `admin`/`student` roles, rate limiting, security headers
 and audit middleware. Development accounts are seeded automatically, and seeding refuses to run
 when `ENVIRONMENT=production`.
+
+If Redis goes offline while an authenticated request is checking token or token
+family revocation, the API stops the request and returns HTTP 503 with
+`SESSION_VALIDATION_UNAVAILABLE`. The client can retry after Redis recovers.
 
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
