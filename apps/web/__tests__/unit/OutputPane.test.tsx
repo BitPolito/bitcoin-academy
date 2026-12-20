@@ -415,7 +415,7 @@ describe('OutputPane', () => {
       });
       importStudyTurn.mockRejectedValueOnce(new Error('401 Unauthorized'));
 
-      const storageKey = 'bitpolito_study_history_course-123';
+      const storageKey = 'study:course-123';
       localStorage.setItem(
         storageKey,
         JSON.stringify([
