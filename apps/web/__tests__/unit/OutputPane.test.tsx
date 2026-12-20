@@ -395,4 +395,37 @@ describe('OutputPane', () => {
       },
     );
   });
+
+  describe('legacy localStorage migration', () => {
+    it('passes accessToken to importStudyTurn and preserves localStorage when a turn import fails', async () => {
+      const { createStudySession, importStudyTurn } = jest.requireMock('@/lib/api/studySessions');
+      createStudySession.mockResolvedValueOnce({ id: 'sess-migrated' });
+      importStudyTurn.mockRejectedValueOnce(new Error('401 Unauthorized'));
+
+      const storageKey = 'bitpolito_study_history_course-123';
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify([
+          {
+            role: 'action-result',
+            action: 'explain',
+            query: 'What is UTXO?',
+            result: { answer: 'Unspent output', citations: [] },
+          },
+        ]),
+      );
+
+      render(<OutputPane {...defaultProps} hasIndexedDocs />);
+
+      await screen.findByText(/What is UTXO\?/i);
+      expect(importStudyTurn).toHaveBeenCalledWith(
+        'course-123',
+        'sess-migrated',
+        expect.objectContaining({ action: 'explain', query: 'What is UTXO?' }),
+        'tok',
+      );
+      expect(localStorage.getItem(storageKey)).not.toBeNull();
+      localStorage.removeItem(storageKey);
+    });
+  });
 });

@@ -68,6 +68,9 @@ def _persist_turn(
     """
     try:
         with get_db_context() as db:
+            session_detail = study_session_service.get_session(db, user_id, session_id)
+            if session_detail is None or session_detail.course_id != course_id:
+                return None
             turn = study_session_service.append_turn(
                 db,
                 user_id,

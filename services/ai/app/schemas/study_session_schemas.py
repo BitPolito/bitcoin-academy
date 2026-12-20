@@ -1,20 +1,20 @@
 """Study session schemas — DTOs for persisted study history (issue #136)."""
 from typing import List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class TurnCitationOut(BaseModel):
     """A citation anchor stored on a turn — enough to resolve back to a chunk."""
 
-    doc_id: str
-    doc_name: str = ""
-    section: Optional[str] = None
+    doc_id: str = Field(default="", max_length=200)
+    doc_name: str = Field(default="", max_length=500)
+    section: Optional[str] = Field(default=None, max_length=500)
     page: Optional[int] = None
     slide: Optional[int] = None
-    chunk_id: Optional[str] = None
-    chunk_type: Optional[str] = None
-    snippet: str = ""
+    chunk_id: Optional[str] = Field(default=None, max_length=200)
+    chunk_type: Optional[str] = Field(default=None, max_length=100)
+    snippet: str = Field(default="", max_length=4000)
 
 
 class StudyTurnOut(BaseModel):

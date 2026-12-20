@@ -15,6 +15,7 @@ from app.core.config import TokenPayload
 from app.core.errors import NotFoundError
 from app.db.session import get_db
 from app.middleware.auth import get_current_user
+from app.schemas.study_schemas import StudyAction
 from app.schemas.study_session_schemas import (
     StudySessionDetailOut,
     StudySessionOut,
@@ -82,11 +83,11 @@ class ImportTurnRequest(BaseModel):
     not for general turn creation.
     """
 
-    action: str = Field(..., max_length=50)
+    action: StudyAction
     query: str = Field(..., max_length=2000)
     answer: str = Field(..., max_length=20000)
-    citations: List[TurnCitationOut] = Field(default_factory=list)
-    duration_ms: Optional[int] = None
+    citations: List[TurnCitationOut] = Field(default_factory=list, max_length=50)
+    duration_ms: Optional[int] = Field(default=None, ge=0)
     model_tier: Optional[str] = Field(default=None, max_length=50)
 
 
@@ -109,7 +110,7 @@ def import_turn(
         db,
         current_user.sub,
         session_id,
-        action=body.action,
+        action=body.action.value,
         query=body.query,
         answer=body.answer,
         citations=body.citations,

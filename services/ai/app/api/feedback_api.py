@@ -56,6 +56,23 @@ async def submit_feedback(
         raise HTTPException(status_code=422, detail="rating must be 1 or -1")
 
     with get_db_context() as db:
+        verified_turn_id: Optional[str] = None
+        if body.turn_id:
+            from app.models.study_session import StudySession, StudyTurn  # noqa: PLC0415
+
+            owned_turn = (
+                db.query(StudyTurn.id)
+                .join(StudySession, StudyTurn.session_id == StudySession.id)
+                .filter(
+                    StudyTurn.id == body.turn_id,
+                    StudySession.user_id == _current_user.sub,
+                    StudySession.course_id == course_id,
+                )
+                .first()
+            )
+            if owned_turn is not None:
+                verified_turn_id = body.turn_id
+
         record = AnswerFeedback(
             id=str(uuid.uuid4()),
             session_id=body.session_id,
@@ -64,7 +81,7 @@ async def submit_feedback(
             answer=body.answer,
             rating=body.rating,
             comment=body.comment,
-            turn_id=body.turn_id,
+            turn_id=verified_turn_id,
         )
         db.add(record)
         db.commit()

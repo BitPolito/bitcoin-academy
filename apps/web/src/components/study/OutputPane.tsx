@@ -396,8 +396,14 @@ export function OutputPane({
   const [retryAction, setRetryAction] = useState<{ action: StudyAction; query: string } | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [studySessionId, setStudySessionId] = useState<string | null>(null);
+  const studySessionIdRef = useRef<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const sessionInitRef = useRef<Promise<string | null> | null>(null);
+
+  function updateStudySessionId(id: string | null) {
+    studySessionIdRef.current = id;
+    setStudySessionId(id);
+  }
   const { showToast } = useToast();
 
   useEffect(() => {
@@ -416,16 +422,16 @@ export function OutputPane({
   useEffect(() => {
     let cancelled = false;
 
-    async function resumeOrMigrate() {
+    async function resumeOrMigrate(): Promise<string | null> {
       const pointer = loadActiveSessionId(courseId);
       if (pointer) {
         try {
           const detail = await getStudySession(courseId, pointer, accessToken);
-          if (cancelled) return;
+          if (cancelled) return null;
           setMessages(turnsToMessages(detail.turns));
           setSessionRestored(detail.turns.length > 0);
-          setStudySessionId(detail.id);
-          return;
+          updateStudySessionId(detail.id);
+          return detail.id;
         } catch {
           clearActiveSessionId(courseId);
         }
@@ -433,34 +439,46 @@ export function OutputPane({
 
       const legacy = loadStoredMessages(courseId);
       const legacyResults = legacy.filter((m): m is ActionMessage => m.role === 'action-result');
-      if (legacyResults.length === 0) return;
+      if (legacyResults.length === 0) return null;
 
       try {
         const created = await createStudySession(courseId, undefined, accessToken);
+        let allImported = true;
         for (const m of legacyResults) {
+          if (cancelled) return null;
           try {
-            await importStudyTurn(courseId, created.id, {
-              action: m.action,
-              query: m.query,
-              answer: m.result.answer,
-              citations: turnToCitations(m.result.citations),
-              duration_ms: m.durationMs ?? null,
-            });
+            await importStudyTurn(
+              courseId,
+              created.id,
+              {
+                action: m.action,
+                query: m.query,
+                answer: m.result.answer,
+                citations: turnToCitations(m.result.citations),
+                duration_ms: m.durationMs ?? null,
+              },
+              accessToken,
+            );
           } catch {
+            allImported = false;
             /* one turn failing to import must not abort the rest */
           }
         }
-        if (cancelled) return;
+        if (cancelled) return null;
         saveActiveSessionId(courseId, created.id);
-        localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
-        setStudySessionId(created.id);
+        if (allImported) {
+          localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
+        }
+        updateStudySessionId(created.id);
+        return created.id;
       } catch {
         /* migration failed entirely — legacy localStorage content is left in
            place (still readable via loadStoredMessages) and nothing is lost */
+        return null;
       }
     }
 
-    sessionInitRef.current = resumeOrMigrate().then(() => studySessionId);
+    sessionInitRef.current = resumeOrMigrate();
     return () => {
       cancelled = true;
     };
@@ -469,15 +487,16 @@ export function OutputPane({
 
   /** Resolve the active server session, creating one on first use if none exists yet. */
   async function ensureStudySession(): Promise<string | null> {
-    if (studySessionId) return studySessionId;
+    if (studySessionIdRef.current) return studySessionIdRef.current;
     if (sessionInitRef.current) {
-      await sessionInitRef.current;
-      if (studySessionId) return studySessionId;
+      const resolved = await sessionInitRef.current;
+      if (resolved) return resolved;
+      if (studySessionIdRef.current) return studySessionIdRef.current;
     }
     try {
       const created = await createStudySession(courseId, undefined, accessToken);
       saveActiveSessionId(courseId, created.id);
-      setStudySessionId(created.id);
+      updateStudySessionId(created.id);
       return created.id;
     } catch {
       return null;
@@ -487,7 +506,7 @@ export function OutputPane({
   function startNewSession() {
     clearActiveSessionId(courseId);
     localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
-    setStudySessionId(null);
+    updateStudySessionId(null);
     setMessages([]);
     setSessionRestored(false);
   }
