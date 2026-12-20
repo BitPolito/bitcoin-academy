@@ -398,9 +398,16 @@ describe('OutputPane', () => {
 
   describe('legacy localStorage migration', () => {
     it('passes accessToken to importStudyTurn and preserves localStorage when a turn import fails', async () => {
-      const { createStudySession, importStudyTurn } = jest.requireMock('../../src/lib/api/studySessions');
-      createStudySession.mockResolvedValueOnce({ id: 'sess-migrated' });
-      importStudyTurn.mockRejectedValueOnce(new Error('401 Unauthorized'));
+      const studySessionsApi = await import('../../src/lib/api/studySessions');
+      const createSpy = jest.spyOn(studySessionsApi, 'createStudySession').mockResolvedValueOnce({
+        id: 'sess-migrated',
+        course_id: 'course-123',
+        title: null,
+        started_at: '2026-01-01T00:00:00Z',
+        last_active_at: '2026-01-01T00:00:00Z',
+        turn_count: 0,
+      });
+      const importSpy = jest.spyOn(studySessionsApi, 'importStudyTurn').mockRejectedValueOnce(new Error('401 Unauthorized'));
 
       const storageKey = 'bitpolito_study_history_course-123';
       localStorage.setItem(
@@ -418,13 +425,15 @@ describe('OutputPane', () => {
       render(<OutputPane {...defaultProps} hasIndexedDocs />);
 
       await screen.findByText(/What is UTXO\?/i);
-      expect(importStudyTurn).toHaveBeenCalledWith(
+      expect(importSpy).toHaveBeenCalledWith(
         'course-123',
         'sess-migrated',
         expect.objectContaining({ action: 'explain', query: 'What is UTXO?' }),
         'tok',
       );
       expect(localStorage.getItem(storageKey)).not.toBeNull();
+      createSpy.mockRestore();
+      importSpy.mockRestore();
       localStorage.removeItem(storageKey);
     });
   });
