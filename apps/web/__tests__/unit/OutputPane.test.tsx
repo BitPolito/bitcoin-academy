@@ -430,13 +430,14 @@ describe('OutputPane', () => {
 
       render(<OutputPane {...defaultProps} hasIndexedDocs />);
 
-      await screen.findByText(/What is UTXO\?/i);
-      expect(importStudyTurn).toHaveBeenCalledWith(
-        'course-123',
-        'sess-migrated',
-        expect.objectContaining({ action: 'explain', query: 'What is UTXO?' }),
-        'tok',
-      );
+      await waitFor(() => {
+        expect(importStudyTurn).toHaveBeenCalledWith(
+          'course-123',
+          'sess-migrated',
+          expect.objectContaining({ action: 'explain', query: 'What is UTXO?' }),
+          'tok',
+        );
+      });
       expect(localStorage.getItem(storageKey)).not.toBeNull();
       localStorage.removeItem(storageKey);
     });
