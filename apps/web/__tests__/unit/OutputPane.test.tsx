@@ -398,7 +398,7 @@ describe('OutputPane', () => {
 
   describe('legacy localStorage migration', () => {
     it('passes accessToken to importStudyTurn and preserves localStorage when a turn import fails', async () => {
-      const studySessionsApi = await import('../../src/lib/api/studySessions');
+      const studySessionsApi = await import('../../src/lib/services/studySessions');
       const createSpy = jest.spyOn(studySessionsApi, 'createStudySession').mockResolvedValueOnce({
         id: 'sess-migrated',
         course_id: 'course-123',
