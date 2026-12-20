@@ -370,7 +370,7 @@ describe('OutputPane', () => {
         expect(await screen.findByText('Preparing practice questions…')).toBeInTheDocument();
         expect(screen.queryByText(hiddenAnswer, { exact: false })).not.toBeInTheDocument();
         expect(mockStudyStream).toHaveBeenCalledWith(
-          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false,
+          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false, undefined,
         );
         expect(sendStudyAction).not.toHaveBeenCalled();
         finish();
