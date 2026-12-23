@@ -616,6 +616,8 @@ def test_gen_client_for_returns_new_client_for_diverging_base_url():
     ("What is the difference between SegWit and Taproot?", ["SegWit", "Taproot"]),
     ("choose between proof of work and proof of stake", ["proof of work", "proof of stake"]),
     ("SegWit vs Taproot", ["SegWit", "Taproot"]),
+    ("How does Bitcoin compare with gold and silver?", ["Bitcoin", "gold and silver"]),
+    ("How does proof of work compare to proof of stake?", ["proof of work", "proof of stake"]),
     ("How does SegWit differ from Taproot?", ["SegWit", "Taproot"]),
     ("Derive the block reward after four halvings", ["Derive the block reward after four halvings"]),
 ])
