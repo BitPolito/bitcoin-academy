@@ -1,6 +1,8 @@
-import os
+import uuid
+
 import pytest
 from sqlalchemy import create_engine, inspect
+from sqlalchemy.engine import make_url
 from alembic.config import Config
 from alembic import command
 
@@ -109,16 +111,42 @@ def test_alembic_head_matches_models(tmp_path, monkeypatch):
 _KNOWN_DRIFT = {("modify_nullable", "answer_feedback", "created_at")}
 
 
-@pytest.fixture
-def migrated(tmp_path, monkeypatch):
-    """A database built by `alembic upgrade head`: (Alembic config, engine)."""
+def _migrate(url, monkeypatch):
     from app.core.config import settings
 
-    url = f"sqlite:///{tmp_path / 'migrated.db'}"
     monkeypatch.setattr(settings, "DATABASE_URL", url)
     config = Config("alembic.ini")
     command.upgrade(config, "head")
     return config, create_engine(url)
+
+
+@pytest.fixture
+def migrated(tmp_path, monkeypatch):
+    """A database built by `alembic upgrade head`: (Alembic config, engine)."""
+    return _migrate(f"sqlite:///{tmp_path / 'migrated.db'}", monkeypatch)
+
+
+@pytest.fixture
+def migrated_postgres(monkeypatch):
+    """The same in a new database of the PostgreSQL server that the tests use."""
+    from app.core.config import settings
+
+    server = make_url(settings.DATABASE_URL)
+    if server.get_backend_name() != "postgresql":
+        pytest.skip("DATABASE_URL is not PostgreSQL")
+    name = f"migrations_{uuid.uuid4().hex}"
+    admin = create_engine(server, isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.exec_driver_sql(f"CREATE DATABASE {name}")
+    try:
+        config, engine = _migrate(
+            server.set(database=name).render_as_string(hide_password=False), monkeypatch)
+        yield config, engine
+        engine.dispose()
+    finally:
+        with admin.connect() as connection:
+            connection.exec_driver_sql(f"DROP DATABASE {name} WITH (FORCE)")
+        admin.dispose()
 
 
 @pytest.mark.integration
@@ -160,8 +188,9 @@ def test_rolling_back_the_latest_migrations_and_upgrading_again_keeps_the_course
 
 
 @pytest.mark.integration
-def test_students_who_already_used_a_course_are_enrolled_in_it(migrated):
-    config, engine = migrated
+@pytest.mark.parametrize("database", ["migrated", "migrated_postgres"])
+def test_students_who_already_used_a_course_are_enrolled_in_it(database, request):
+    config, engine = request.getfixturevalue(database)
     command.downgrade(config, "0011")
     with engine.begin() as connection:
         run = connection.exec_driver_sql
@@ -172,8 +201,8 @@ def test_students_who_already_used_a_course_are_enrolled_in_it(migrated):
                 f"VALUES ('{user}', '{user}@example.com', 'student')")
         run("INSERT INTO app_user (id, email, role) VALUES "
             "('teacher', 'teacher@example.com', 'instructor'), ('boss', 'boss@example.com', 'admin')")
-        for course, active, owner in (("c", 1, "'owner'"), ("deleted", 0, "'owner'"),
-                                      ("ownerless", 1, "NULL"), ("unused", 1, "'owner'")):
+        for course, active, owner in (("c", "TRUE", "'owner'"), ("deleted", "FALSE", "'owner'"),
+                                      ("ownerless", "TRUE", "NULL"), ("unused", "TRUE", "'owner'")):
             run("INSERT INTO course (id, section_id, title, is_active, owner_id) "
                 f"VALUES ('{course}', 's', 'Course', {active}, {owner})")
         run("INSERT INTO chapter (id, course_id, title) VALUES ('h', 'c', 'Chapter')")
