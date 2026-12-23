@@ -30,6 +30,43 @@ describe('refresh token single-flight', () => {
   });
 });
 
+describe('sign-out', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    AbortSignal.timeout ??= () => new AbortController().signal; // missing in jsdom
+  });
+
+  const signOut = (accessTokenExpires: number) =>
+    authOptions.events!.signOut!({
+      token: { accessToken: 'access-1', refreshToken: 'refresh-1', accessTokenExpires } as JWT,
+    } as Parameters<NonNullable<NonNullable<typeof authOptions.events>['signOut']>>[0]);
+
+  const expectLogoutWith = (accessToken: string) =>
+    expect(mockFetch).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/auth\/logout$/),
+      expect.objectContaining({
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+    );
+
+  it('ends the session at the API too', async () => {
+    mockFetch.mockResolvedValue({ ok: true });
+    await signOut(Date.now() + 60_000);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expectLogoutWith('access-1');
+  });
+
+  it('renews an expired access token first, or the API would refuse the sign-out', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ access_token: 'access-2', refresh_token: 'refresh-2' }),
+    });
+    await signOut(0);
+    expectLogoutWith('access-2');
+  });
+});
+
 describe('login rate-limit feedback', () => {
   const authorize = (
     authOptions.providers[0] as unknown as {
