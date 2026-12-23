@@ -386,7 +386,24 @@ address of the connection. Do not publish the port of `web` in production: its c
 then choose the address that the API counts. With a CDN or load balancer in front of Caddy, set
 Caddy's `trusted_proxies`, or all users count as one.
 
-The authenticated top bar offers Sign out using the existing NextAuth session flow.
+The authenticated top bar offers Sign out using the existing NextAuth session flow. The initials
+next to it open the account page, where users change their password or delete their account:
+
+- **Change the password.** It needs the current one. The user's other sessions end, this one stays.
+- **Recover a forgotten password.** The login page links to a form that asks for the address. If an
+  account has it, an email brings a link that works once and for 30 minutes. The answer is the same
+  without an account, and an address gets at most 3 emails in 30 minutes. Setting the new password ends
+  every session and the lockout. Without the SMTP settings the form says that recovery is not
+  available, and there is no other way to set a forgotten password.
+- **Delete the account.** It needs the password and cannot be undone. Quiz attempts, progress,
+  badges, enrolments and certificates are deleted, so the codes of those certificates stop being valid. The
+  courses the user created stay online without an owner: only instructors and admins can manage
+  them. Ratings of answers stay, because they do not say who gave them. The only administrator
+  cannot delete their account.
+
+Wrong passwords on the account page count for the same lockout as the login. Redis keeps the time
+from which older tokens of a user are refused.
+
 Login distinguishes account lockout from general request throttling without promising
 a retry in seconds; server diagnostics are not shown in the login error.
 

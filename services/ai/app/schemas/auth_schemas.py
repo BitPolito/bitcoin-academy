@@ -55,33 +55,21 @@ class LoginRequest(BaseModel):
         return re.sub(r'[\x00]', '', v)
 
 
-class RegisterRequest(BaseModel):
-    """Request schema for user registration."""
+def password_contains_email(password: str, email: str) -> bool:
+    """Whether the part of the address before the @ is in the password."""
+    email_local = email.split('@')[0].lower()
+    return len(email_local) >= 3 and email_local in password.lower()
 
-    email: EmailStr = Field(..., description="User email address")
+
+class NewPassword(BaseModel):
+    """A password the user is choosing, checked for strength."""
+
     password: str = Field(
         ...,
         min_length=12,  # NIST recommends 12+ characters
         max_length=128,
         description="User password (min 12 characters, must be strong)"
     )
-    display_name: Optional[str] = Field(
-        None,
-        min_length=2,
-        max_length=100,
-        description="User display name"
-    )
-
-    @field_validator("display_name")
-    @classmethod
-    def sanitize_display_name(cls, v: Optional[str]) -> Optional[str]:
-        """Sanitize display name to prevent XSS."""
-        if v is None:
-            return v
-        v = sanitize_string(v, max_length=100)
-        if len(v) < 2:
-            raise ValueError("Display name must have at least 2 characters")
-        return v
 
     @field_validator("password")
     @classmethod
@@ -142,18 +130,61 @@ class RegisterRequest(BaseModel):
 
         return v
 
+
+class RegisterRequest(NewPassword):
+    """Request schema for user registration."""
+
+    email: EmailStr = Field(..., description="User email address")
+    display_name: Optional[str] = Field(
+        None,
+        min_length=2,
+        max_length=100,
+        description="User display name"
+    )
+
+    @field_validator("display_name")
+    @classmethod
+    def sanitize_display_name(cls, v: Optional[str]) -> Optional[str]:
+        """Sanitize display name to prevent XSS."""
+        if v is None:
+            return v
+        v = sanitize_string(v, max_length=100)
+        if len(v) < 2:
+            raise ValueError("Display name must have at least 2 characters")
+        return v
+
     @model_validator(mode='after')
     def check_password_not_contains_email(self) -> 'RegisterRequest':
         """Ensure password doesn't contain parts of the email."""
-        email_local = self.email.split('@')[0].lower()
-        password_lower = self.password.lower()
-
-        # Check if significant part of email is in password
-        if len(email_local) >= 3 and email_local in password_lower:
+        if password_contains_email(self.password, self.email):
             raise ValueError(
                 "Password should not contain your email address")
 
         return self
+
+
+class ChangePasswordRequest(NewPassword):
+    """Request schema for changing the password of the signed-in user."""
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Request schema for the email that recovers a password."""
+
+    email: EmailStr
+
+
+class ResetPasswordRequest(NewPassword):
+    """Request schema for choosing a new password with an emailed token."""
+
+    token: str = Field(..., max_length=1000)
+
+
+class DeleteAccountRequest(BaseModel):
+    """Request schema for deleting the signed-in user's account."""
+
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class TokenResponse(BaseModel):
