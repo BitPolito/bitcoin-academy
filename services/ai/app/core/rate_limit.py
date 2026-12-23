@@ -37,9 +37,10 @@ def _get_user_or_ip(request: Request) -> str:
 def _create_limiter(redis_url: Optional[str]) -> Limiter:
     """Count in Redis, shared by all workers; in the memory of each one without Redis or while it is down."""
     if not redis_url:
-        return Limiter(key_func=_get_user_or_ip)
+        return Limiter(key_func=_get_user_or_ip, key_style="endpoint")
     return Limiter(
         key_func=_get_user_or_ip,
+        key_style="endpoint",  # one count per endpoint, not one per id in its address
         storage_uri=redis_url,
         # The check blocks the event loop, so a Redis that does not answer must fail fast.
         storage_options={"socket_connect_timeout": 1, "socket_timeout": 1},  # type: ignore[dict-item]

@@ -9,10 +9,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.disconnect import until_disconnect
-from app.core.errors import ExternalServiceError, NotFoundError
+from app.core.errors import ExternalServiceError
 from app.core.rate_limit import limiter
 from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.course_access import require_course_reader
 from app.schemas.study_schemas import (
     STUDY_ACTION_REGISTRY,
     ActionMetaOut,
@@ -21,7 +22,7 @@ from app.schemas.study_schemas import (
     StudyDispatchRequest,
     StudyDispatchResponse,
 )
-from app.services import course_service, study_service
+from app.services import study_service
 
 logger = logging.getLogger(__name__)
 
@@ -32,15 +33,13 @@ router = APIRouter(prefix="/api", tags=["Study"])
 _SSE_KEEPALIVE_INTERVAL = 15.0
 
 
-def existing_course(
+def searchable_course(
     course_id: str = Path(..., description="Course whose documents to search"),
     db: Session = Depends(get_db),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ) -> str:
-    """Unknown courses answer 404: the id selects the vector workspace and the cached answers."""
-    course = course_service.get_course(db, course_id)
+    """The id selects the vector workspace and the cached answers, so the course is checked first."""
     db.close()  # an answer can stream for minutes: do not hold a connection meanwhile
-    if course is None:
-        raise NotFoundError(resource="Course", identifier=course_id)
     return course_id
 
 
@@ -61,7 +60,7 @@ async def study(
     request: Request,
     body: StudyDispatchRequest,
     _current_user: CurrentUser = Depends(get_current_user),
-    course_id: str = Depends(existing_course),
+    course_id: str = Depends(searchable_course),
 ) -> StudyDispatchResponse:
     result = await until_disconnect(request, study_service.dispatch(
         question=body.query,
@@ -111,7 +110,7 @@ async def study_stream(
     request: Request,
     body: StudyDispatchRequest,
     _current_user: CurrentUser = Depends(get_current_user),
-    course_id: str = Depends(existing_course),
+    course_id: str = Depends(searchable_course),
 ) -> StreamingResponse:
     async def _event_generator():
         # Drive the async generator manually so we can interleave keepalive comments

@@ -8,7 +8,7 @@ import pytest
 
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk, EvidencePack
 from app.services import study_service
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 from tests.integration.test_study_api import _auth, _study_payload
 
 
@@ -27,6 +27,7 @@ def _pack() -> EvidencePack:
 def test_interrupted_study_stream_emits_safe_error_and_done(client, db, ending):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     pack = _pack()
 
     async def lines():
@@ -77,6 +78,7 @@ def test_failed_generation_is_reported_not_answered_with_sources(client, db, pat
     """#316: source passages must not be presented as the generated answer."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     upstream = MagicMock()
     # A refused stream is retried with /generate; a hung one is not (test_slow_generations.py).
     upstream.stream.side_effect = httpx.ConnectError("private upstream address")

@@ -33,6 +33,7 @@ from app.db.models import (
 from app.core.config import create_access_token
 from app.db.session import get_db
 from app.main import app
+from tests.conftest import enrol
 
 
 # ---------------------------------------------------------------------------
@@ -154,13 +155,16 @@ def auth_headers(db_session) -> dict:
 
 
 @pytest.fixture
-def student_headers(db_session) -> dict:
-    from app.db.models import UserRole
+def student(db_session):
     from tests.conftest import make_user
 
-    user = make_user(db_session, UserRole.STUDENT)
-    role = getattr(user.role, "value", user.role)
-    return {"Authorization": f"Bearer {create_access_token(user.id, user.email, role)}"}
+    return make_user(db_session, UserRole.STUDENT)
+
+
+@pytest.fixture
+def student_headers(student) -> dict:
+    role = getattr(student.role, "value", student.role)
+    return {"Authorization": f"Bearer {create_access_token(student.id, student.email, role)}"}
 
 
 class TestContentEndpointsRequireReviewer:
@@ -412,9 +416,10 @@ def _generate(client, db_session, course_id, headers, *answers, **body):
 
 class TestLessonLifecycle:
     def test_a_chapter_is_published_only_when_its_last_flagged_lesson_is_approved(
-        self, client, db_session, auth_headers, student_headers
+        self, client, db_session, auth_headers, student, student_headers
     ):
         course = _seed_course(db_session)
+        enrol(db_session, student, course)
         ch = _seed_draft_chapter(db_session, course.id)
         _seed_parent(db_session, "p1", course.id)
         good, flagged = (_seed_lesson(db_session, ch.id, source_refs=["p1"]) for _ in range(2))

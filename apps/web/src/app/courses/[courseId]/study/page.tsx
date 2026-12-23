@@ -26,6 +26,8 @@ import {
   type Certificate,
 } from '@/lib/services/certificates';
 import { fetchHealthStatus, type HealthStatus } from '@/lib/services/health';
+import { ApiError } from '@/lib/api';
+import { COURSE_NOT_FOUND } from '@/lib/services/enrolment';
 
 const QVAC_NOTICES: Partial<Record<HealthStatus['qvac'], string>> = {
   loading:
@@ -56,6 +58,7 @@ export default function StudyPage() {
   const [certificate, setCertificate] = useState<Certificate | null>(null);
   const [certLoading, setCertLoading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [hasIndexedDocs, setHasIndexedDocs] = useState(false);
   const [lastActionResult, setLastActionResult] = useState<{
     result: ApiStudyResponse;
@@ -102,10 +105,14 @@ export default function StudyPage() {
         ]);
         setCourse(courseData);
         setLessons(lessonsData);
-        if (lessonsData.length > 0) setSelectedLesson(lessonsData[0]);
+        // A renewed token loads the page again: keep the place of the student.
+        setSelectedLesson(
+          (current) => lessonsData.find((l) => l.id === current?.id) ?? lessonsData[0] ?? null,
+        );
         setHasIndexedDocs(docs.some((d) => d.status === 'ready'));
-      } catch {
-        // empty state shown in SourcePane
+      } catch (err) {
+        // Any other failure leaves the empty state of SourcePane.
+        setNotFound(err instanceof ApiError && err.status === 404);
       } finally {
         setLoading(false);
       }
@@ -175,6 +182,14 @@ export default function StudyPage() {
     return (
       <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center">
         <Spinner size="md" label="Loading…" />
+      </div>
+    );
+  }
+
+  if (notFound) {
+    return (
+      <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center p-6">
+        <p className="text-sm">{COURSE_NOT_FOUND}</p>
       </div>
     );
   }

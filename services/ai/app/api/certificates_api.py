@@ -14,6 +14,7 @@ from app.db.session import get_db
 from app.core.config import TokenPayload
 from app.core.errors import ConflictError
 from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.course_access import require_course_reader
 from app.services import progress_service
 
 router = APIRouter(prefix="/api", tags=["Certificates"])
@@ -126,7 +127,7 @@ def _to_dict(cert, course_name: str) -> dict:
 def issue_certificate(
     course_id: str = Path(..., description="Course ID"),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
 ) -> JSONResponse:
     existing = _find_certificate(db, current_user.sub, course_id)
     if existing:

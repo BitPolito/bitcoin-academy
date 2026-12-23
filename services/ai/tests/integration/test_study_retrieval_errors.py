@@ -9,7 +9,7 @@ from app.rag import query_rewriter
 from app.core.errors import ExternalServiceError
 from app.schemas.study_schemas import StudyAction
 from app.services import study_service
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 from tests.integration.test_study_api import _auth, _study_payload
 
 pytestmark = pytest.mark.usefixtures("documents_exist")
@@ -32,6 +32,7 @@ def isolated_retrieval(monkeypatch):
 def test_retrieval_failure_is_an_error_not_an_empty_answer(client, db, stream, error, code, message):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     suffix = "/stream" if stream else ""
     with patch.object(study_service, "unified_retrieval", side_effect=error), \
          patch.object(study_service, "_generate", new_callable=AsyncMock) as generate, \
@@ -107,6 +108,7 @@ async def test_qvac_connection_error_still_accepts_chroma_fallback():
 def test_successful_empty_search_remains_a_normal_result(client, db, stream):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     suffix = "/stream" if stream else ""
     with patch.object(study_service, "unified_retrieval", return_value=([], [])), \
          patch.object(study_service, "_generate", new_callable=AsyncMock) as generate, \
@@ -145,11 +147,13 @@ def test_an_unknown_course_answers_404_before_retrieval_and_cache(client, db, pa
 
 @pytest.mark.integration
 def test_an_unexpected_stream_failure_is_logged_but_not_shown(client, db, caplog):
+    user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     with patch.object(study_service, "_retrieve_multi", side_effect=RuntimeError("private path")):
         response = client.post(
             f"/api/courses/{course.id}/study/stream",
-            json=_study_payload(), headers=_auth(make_user(db).id),
+            json=_study_payload(), headers=_auth(user.id),
         )
 
     assert response.text.split("\n\n") == [

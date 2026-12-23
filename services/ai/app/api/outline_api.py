@@ -25,8 +25,8 @@ from app.db.models import (
     Lesson,
 )
 from app.db.session import get_db
-from app.middleware.auth import CurrentUser, get_current_user
-from app.middleware.course_access import require_course_manager
+from app.middleware.auth import CurrentUser
+from app.middleware.course_access import require_course_manager, require_course_reader
 from app.schemas.outline_schemas import (
     ChapterDraftSchema,
     GenerateOutlineBody,
@@ -377,7 +377,7 @@ def edit_outline(
 def get_generation_run(
     run_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
     _lost_runs_closed: None = Depends(_close_lost_runs),
 ):
     run = db.query(GenerationRun).filter(GenerationRun.id == run_id).first()
