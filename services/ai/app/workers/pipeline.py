@@ -74,8 +74,8 @@ UNREADABLE_FILE_ERROR = (
     "Open it on your computer, remove any password, save it again and upload the new copy."
 )
 OFFICE_FILE_TOO_LARGE_ERROR = (
-    f"This file has too much content: more than {MAX_OFFICE_XML_BYTES >> 20} MB of text and "
-    f"formatting, or {MAX_OFFICE_BYTES >> 20} MB in total, once unpacked. "
+    f"This file has too much content: more than {MAX_OFFICE_XML_BYTES >> 20} MB of text, "
+    f"formatting and SVG images, or {MAX_OFFICE_BYTES >> 20} MB in total, once unpacked. "
     "Split it into smaller files and upload them one by one."
 )
 PROCESSING_FAILED_ERROR = (
@@ -350,7 +350,7 @@ def parse_pdf_pages(file_path: str) -> tuple[list[dict], int]:
 def office_file_fits(source: str | IO[bytes]) -> bool:
     """Whether the unpacked content of a DOCX or PPTX file is within the size limits.
 
-    Raises BadZipFile, RuntimeError, EOFError or zlib.error on a damaged file.
+    Raises BadZipFile, RuntimeError, EOFError, ValueError or zlib.error on a damaged file.
     """
     total = xml = 0
     with zipfile.ZipFile(source) as archive:

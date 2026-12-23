@@ -138,7 +138,7 @@ async def upload_document(
         try:
             if not await run_in_threadpool(pipeline.office_file_fits, io.BytesIO(content)):
                 raise HTTPException(status_code=413, detail=pipeline.OFFICE_FILE_TOO_LARGE_ERROR)
-        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError):
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError):
             valid = False
     if not valid:
         hint = " saved as UTF-8" if ext in (".md", ".txt") else ""
