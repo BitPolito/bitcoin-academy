@@ -42,6 +42,12 @@ def test_display_name_is_cleaned(sent, stored):
     assert _register(display_name=sent).display_name == stored
 
 
+@pytest.mark.parametrize("name", ["L", "    ", "<b></b>", "<i>L</i>"])
+def test_display_name_without_two_visible_characters_is_refused(name):
+    with pytest.raises(ValidationError, match="2 characters"):
+        _register(display_name=name)
+
+
 def test_login_does_not_apply_the_sign_up_rules():
     """An account made under older rules must still be able to log in."""
     assert LoginRequest(email="luca@example.com", password="old").password == "old"

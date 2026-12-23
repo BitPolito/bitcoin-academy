@@ -73,7 +73,10 @@ class RegisterRequest(BaseModel):
         """Sanitize display name to prevent XSS."""
         if v is None:
             return v
-        return sanitize_string(v, max_length=100)
+        v = sanitize_string(v, max_length=100)
+        if len(v) < 2:
+            raise ValueError("Display name must have at least 2 characters")
+        return v
 
     @field_validator("password")
     @classmethod
