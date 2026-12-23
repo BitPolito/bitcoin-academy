@@ -85,7 +85,7 @@ protection. On any other pull request the benchmark is skipped, and `Quality gat
 when no listed file changed. A path filter on a separate workflow could not do this: a workflow that
 does not start never reports, and a required check would wait forever.
 
-The three runs are parallel jobs of 17 to 45 minutes each, most of it indexing. The limit is 120 minutes.
+The three runs are parallel jobs of 14 to 45 minutes each, most of it indexing. The limit is 120 minutes.
 
 These changes do not start it:
 
