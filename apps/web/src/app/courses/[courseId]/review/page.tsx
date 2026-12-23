@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { SplitPane } from '@/components/study/SplitPane';
@@ -68,6 +68,11 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
   const [run, setRun] = useState<{ status: string; stage?: string; error_message?: string } | null>(
     null
   );
+  // The run can end long after it starts: call what the page needs then, not at the start.
+  const onDoneRef = useRef(onDone);
+  useEffect(() => {
+    onDoneRef.current = onDone;
+  });
 
   const start = useCallback((id: string) => {
     setRunId(id);
@@ -84,7 +89,7 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
         setRun(updated);
         if (updated.status === 'done') {
           clearInterval(id);
-          onDone();
+          onDoneRef.current();
         } else if (updated.status === 'error') {
           clearInterval(id);
         }
@@ -93,7 +98,6 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
       }
     }, POLL_INTERVAL_MS);
     return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId, run?.status, accessToken]);
 
   return { runId, run, start };
@@ -113,6 +117,8 @@ export default function CourseReviewPage() {
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
   const [lesson, setLesson] = useState<LessonContent | null>(null);
   const [lessonLoading, setLessonLoading] = useState(false);
+  // The lesson chosen last: answers about any other one must not change the panel.
+  const openLessonId = useRef<string | null>(null);
   const [editedContent, setEditedContent] = useState('');
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -133,7 +139,8 @@ export default function CourseReviewPage() {
   const contentPoll = usePollRun(accessToken, () => {
     showToast('Content generation finished.', 'ok');
     refreshOutline();
-    if (selectedLessonId) loadLesson(selectedLessonId);
+    const hasUnsavedText = !!lesson && editedContent !== lesson.content;
+    if (selectedLessonId && !hasUnsavedText) loadLesson(selectedLessonId);
   });
 
   useEffect(() => {
@@ -154,17 +161,19 @@ export default function CourseReviewPage() {
   }, [courseId, accessToken]);
 
   async function loadLesson(lessonId: string) {
+    openLessonId.current = lessonId;
     setSelectedLessonId(lessonId);
     setLessonLoading(true);
+    let data: LessonContent | null = null;
     try {
-      const data = await getLessonContent(lessonId, accessToken);
-      setLesson(data);
-      setEditedContent(data.content);
+      data = await getLessonContent(lessonId, accessToken);
     } catch {
       showToast('Could not load lesson.', 'err');
-    } finally {
-      setLessonLoading(false);
     }
+    if (openLessonId.current !== lessonId) return;
+    setLesson(data);
+    setEditedContent(data?.content ?? '');
+    setLessonLoading(false);
   }
 
   async function handleGenerateOutline() {
@@ -211,6 +220,8 @@ export default function CourseReviewPage() {
         !!selected?.is_human_modified
       );
       contentPoll.start(run_id);
+      // The new text replaces what was typed and not saved.
+      if (lesson && openLessonId.current === lesson.id) setEditedContent(lesson.content);
       showToast('Regenerating lesson…', 'ok');
     } catch (err) {
       showToast(startErrorMessage(err, 'Could not start regeneration.'), 'err');
@@ -222,8 +233,10 @@ export default function CourseReviewPage() {
     setSaving(true);
     try {
       const updated = await patchLesson(selectedLessonId, { content: editedContent }, accessToken);
-      setLesson(updated);
-      setEditedContent(updated.content);
+      if (openLessonId.current === selectedLessonId) {
+        setLesson(updated);
+        setEditedContent(updated.content);
+      }
       showToast('Saved.', 'ok');
       refreshOutline();
     } catch {
@@ -238,7 +251,7 @@ export default function CourseReviewPage() {
     try {
       await approveLesson(selectedLessonId, accessToken);
       showToast('Lesson approved.', 'ok');
-      if (selectedLessonId) loadLesson(selectedLessonId);
+      if (openLessonId.current === selectedLessonId) loadLesson(selectedLessonId);
       refreshOutline();
     } catch {
       showToast('Could not approve lesson.', 'err');
