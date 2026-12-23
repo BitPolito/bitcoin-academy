@@ -81,15 +81,10 @@ def reset_status(db: Session, document_id: str) -> Optional[CourseDocument]:
 
 
 def _qvac_delete_workspace_chunks(course_id: str, doc_id: str) -> None:
-    """Best-effort request to drop this document's vectors from QVAC.
+    """Ask QVAC to drop this document's vectors and citation metadata.
 
-    The QVAC Node service (external, not in this repo) is not confirmed to
-    expose a delete-by-document endpoint — unlike /ingest and /query which are
-    used elsewhere in this codebase. This call degrades silently (logged at
-    debug) if the endpoint doesn't exist or QVAC is unreachable, matching the
-    resilience pattern already used for QVAC calls throughout the codebase.
-    Stale vectors left behind are a known limitation until the endpoint
-    contract is confirmed — see docs/feature-status.md §3.
+    A failure is only logged: the user's deletion must not depend on QVAC, and
+    the retriever drops chunks of documents that no longer exist.
     """
     import httpx  # noqa: PLC0415
 
@@ -98,41 +93,65 @@ def _qvac_delete_workspace_chunks(course_id: str, doc_id: str) -> None:
     qvac_url = qvac_router.resolve("retrieval").base_url
     try:
         with httpx.Client(timeout=10.0) as client:
-            client.delete(f"{qvac_url}/documents/{doc_id}", params={"workspace": course_id})
+            client.delete(
+                f"{qvac_url}/documents/{doc_id}", params={"workspace": course_id}
+            ).raise_for_status()
     except httpx.HTTPError as exc:
-        logger.debug("QVAC vector cleanup skipped for doc %s: %s", doc_id, exc)
+        logger.warning("QVAC did not confirm removing the vectors of document %s: %s", doc_id, exc)
+
+
+def remove_document_artifacts(course_id: str, document_id: str) -> None:
+    """Remove a deleted document's upload, derived text, BM25 entries and vectors.
+
+    Call it after the row deletion is committed: an ingest still running for the
+    document then sees that the row is gone and cleans up whatever it wrote later.
+    Failures are logged, because the document is already deleted for the user.
+    """
+    from app.workers import pipeline  # noqa: PLC0415
+
+    # The JSONL goes before the QVAC call, so a queued ingest cannot read it afterwards.
+    files = [
+        *(pipeline.UPLOADS_DIR / course_id).glob(f"{document_id}_*"),
+        pipeline.QVAC_INGEST_DIR / f"{document_id}_contingency.jsonl",
+    ]
+    for f in files:
+        try:
+            f.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Could not remove file %s: %s", f, exc)
+
+    try:
+        pipeline._build_bm25_index([], course_id, document_id)
+    except Exception as exc:
+        logger.warning("Could not remove document %s from the BM25 index: %s", document_id, exc)
+
+    _qvac_delete_workspace_chunks(course_id, document_id)
 
 
 def delete_document(db: Session, document_id: str, commit: bool = True) -> bool:
-    """Delete a document: DB row, its chunk_parent rows, the uploaded file,
-    and (best-effort) its QVAC vectors.
+    """Delete a document: its DB rows, files, index entries and cached answers.
 
     commit=False lets a caller (course_service.delete_course) fold several
-    documents' deletions into one outer transaction instead of committing
-    each document individually — a mid-cascade failure then rolls back
-    everything instead of leaving some documents deleted and others not.
+    documents' deletions into one outer transaction, so a mid-cascade failure
+    rolls back everything. That caller must call remove_document_artifacts and
+    invalidate the course cache after its own commit.
     """
     doc = document_repo.get_by_id(db, document_id)
     if doc is None:
         return False
+    course_id = doc.course_id
 
     from app.services.outline_staleness_service import mark_document_changed
     mark_document_changed(db, document_id, f'Source "{doc.filename}" was deleted.')
 
     db.query(ChunkParent).filter(ChunkParent.doc_id == document_id).delete()
-
-    from app.workers.pipeline import UPLOADS_DIR  # noqa: PLC0415
-    upload_dir = UPLOADS_DIR / doc.course_id
-    if upload_dir.is_dir():
-        for f in upload_dir.glob(f"{document_id}_*"):
-            try:
-                f.unlink()
-            except OSError as exc:
-                logger.warning("Could not remove uploaded file %s: %s", f, exc)
-
-    _qvac_delete_workspace_chunks(doc.course_id, document_id)
-
     document_repo.delete(db, doc, commit=commit)
+
+    if commit:
+        from app.services import cache_service  # noqa: PLC0415
+
+        remove_document_artifacts(course_id, document_id)
+        cache_service.invalidate_course(course_id)
     return True
 
 

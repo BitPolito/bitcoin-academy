@@ -265,6 +265,9 @@ def test_delete_course_is_atomic_on_mid_cascade_failure(mock_qvac, tmp_path):
     course_id = entities["course"].id
     doc_id = entities["doc"].id
     chapter_id = entities["chapter"].id
+    uploaded_file = tmp_path / course_id / f"{doc_id}_doc.pdf"
+    uploaded_file.parent.mkdir()
+    uploaded_file.write_bytes(b"%PDF-1.4 fake")
 
     with patch("app.workers.pipeline.UPLOADS_DIR", tmp_path), patch(
         "app.services.course_service.course_repo.delete_course_cascade",
@@ -280,6 +283,8 @@ def test_delete_course_is_atomic_on_mid_cascade_failure(mock_qvac, tmp_path):
     db.rollback()
 
     assert db.query(CourseDocument).filter(CourseDocument.id == doc_id).first() is not None
+    assert uploaded_file.exists()
+    mock_qvac.assert_not_called()
     assert db.query(Chapter).filter(Chapter.id == chapter_id).first() is not None
     course = db.query(Course).filter(Course.id == course_id).first()
     assert course.is_active is True

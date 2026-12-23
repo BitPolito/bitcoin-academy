@@ -183,6 +183,15 @@ def make_course_with_lessons(db: Session, n_lessons: int = 2):
     return course, lessons
 
 
+@pytest.fixture
+def documents_exist(monkeypatch):
+    """Retrieval drops chunks of documents missing from the database: accept the
+    invented document ids of tests that have no database."""
+    from app.repositories import document_repo
+
+    monkeypatch.setattr(document_repo, "existing_ids", lambda db, ids: ids)
+
+
 # ---------------------------------------------------------------------------
 # TestClient fixture (overrides get_db with the in-memory session)
 # ---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ await mock.module("@qvac/sdk", {
     ragIngest: mock.fn(),
     ragDeleteWorkspace: mock.fn(),
     ragCloseWorkspace: mock.fn(),
+    ragDeleteEmbeddings: mock.fn(),
     ragListWorkspaces: mock.fn(),
     ragReindex: mock.fn(),
     GTE_LARGE_FP16: {},
