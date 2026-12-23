@@ -1,4 +1,4 @@
-import { apiFetch, ApiError, errorMessageFromBody } from '@/lib/api';
+import { apiFetch, ApiError, authorizedFetch, errorMessageFromBody, withRenewal } from '@/lib/api';
 
 const _API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ||
@@ -67,11 +67,11 @@ export async function fetchDocumentPdf(
   accessToken: string,
   signal?: AbortSignal
 ): Promise<Blob> {
-  const response = await fetch(`${_API_BASE}/documents/${encodeURIComponent(documentId)}/file`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    signal,
-    cache: 'no-store',
-  });
+  const response = await authorizedFetch(
+    `${_API_BASE}/documents/${encodeURIComponent(documentId)}/file`,
+    accessToken,
+    { signal, cache: 'no-store' }
+  );
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new ApiError(
@@ -114,49 +114,48 @@ export async function deleteDocument(
   });
 }
 
-export function uploadDocumentWithProgress(
+export async function uploadDocumentWithProgress(
   courseId: string,
   file: File,
   accessToken: string | undefined,
   documentType: string,
   onProgress: (pct: number) => void
 ): Promise<ApiDocumentListItem> {
-  return new Promise((resolve, reject) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('document_type', documentType);
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('document_type', documentType);
 
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${_API_BASE}/courses/${courseId}/documents`);
-    if (accessToken) xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+  const send = (token?: string) =>
+    new Promise<XMLHttpRequest>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${_API_BASE}/courses/${courseId}/documents`);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 
-    xhr.upload.addEventListener('progress', (e) => {
-      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+      xhr.upload.addEventListener('progress', (e) => {
+        if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+      });
+      xhr.addEventListener('load', () => resolve(xhr));
+      xhr.addEventListener('error', () => reject(new Error('Network error during upload')));
+      xhr.addEventListener('abort', () => reject(new Error('Upload aborted')));
+
+      xhr.send(formData);
     });
 
-    xhr.addEventListener('load', () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText) as ApiDocumentListItem);
-        } catch {
-          reject(new Error('Invalid server response'));
-        }
-      } else {
-        let message = `Upload failed (${xhr.status})`;
-        try {
-          message = errorMessageFromBody(JSON.parse(xhr.responseText)) ?? message;
-        } catch {
-          /* use default message */
-        }
-        reject(new Error(message));
-      }
-    });
-
-    xhr.addEventListener('error', () => reject(new Error('Network error during upload')));
-    xhr.addEventListener('abort', () => reject(new Error('Upload aborted')));
-
-    xhr.send(formData);
-  });
+  const { status, responseText } = await withRenewal(accessToken, send);
+  if (status >= 200 && status < 300) {
+    try {
+      return JSON.parse(responseText) as ApiDocumentListItem;
+    } catch {
+      throw new Error('Invalid server response');
+    }
+  }
+  let message = `Upload failed (${status})`;
+  try {
+    message = errorMessageFromBody(JSON.parse(responseText)) ?? message;
+  } catch {
+    /* use default message */
+  }
+  throw new Error(message);
 }
 
 // ── Adapted calls (UI types) ───────────────────────────────────────────

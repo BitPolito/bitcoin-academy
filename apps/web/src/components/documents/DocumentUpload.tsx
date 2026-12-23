@@ -1,7 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { useSession } from 'next-auth/react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   uploadDocumentWithProgress,
   fetchDocumentStatus,
@@ -66,9 +65,6 @@ interface DocumentUploadProps {
   onUploadComplete?: () => void;
 }
 
-/** Read through a ref: a job can outlive the access token it started with. */
-type CurrentSession = RefObject<{ accessToken?: string; renew: () => Promise<unknown> }>;
-
 // ── Validation ─────────────────────────────────────────────────────────────
 
 function isSupportedType(file: File): boolean {
@@ -89,16 +85,14 @@ function validateFile(file: File): string | null {
 /** Follow a document until it is processed, fails, or `isActive` turns false. */
 async function followProcessing(
   docId: string,
-  session: CurrentSession,
+  accessToken: string | undefined,
   patch: (p: Partial<UploadJob>) => void,
   isActive: () => boolean
 ): Promise<void> {
-  let refused = false;
   for (let i = 0; i < 120; i++) {
     if (!isActive()) return;
     try {
-      const s = await fetchDocumentStatus(docId, session.current.accessToken);
-      refused = false;
+      const s = await fetchDocumentStatus(docId, accessToken);
       patch({ processingStage: s.processing_stage });
       if (s.status === 'ready') {
         patch({ status: 'indexed' });
@@ -114,12 +108,7 @@ async function followProcessing(
       }
     } catch (err) {
       // Processing continues on the server through an outage: only a refusal is final.
-      if (err instanceof ApiError && err.status < 500) {
-        if (err.status !== 401 || refused) throw err;
-        // The access token may have expired: renew it once before giving up.
-        refused = true;
-        await session.current.renew();
-      }
+      if (err instanceof ApiError && err.status < 500) throw err;
     }
     await new Promise((r) => setTimeout(r, 5000));
   }
@@ -131,7 +120,7 @@ async function runUpload(
   file: File,
   documentType: string,
   courseId: string,
-  session: CurrentSession,
+  accessToken: string | undefined,
   setJobs: React.Dispatch<React.SetStateAction<UploadJob[]>>,
   isActive: () => boolean,
   onRelease: () => void,
@@ -141,15 +130,11 @@ async function runUpload(
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...p } : j)));
 
   try {
-    const doc = await uploadDocumentWithProgress(
-      courseId,
-      file,
-      session.current.accessToken,
-      documentType,
-      (pct) => patch({ uploadPct: pct })
+    const doc = await uploadDocumentWithProgress(courseId, file, accessToken, documentType, (pct) =>
+      patch({ uploadPct: pct })
     );
     patch({ docId: doc.id, status: 'processing', uploadPct: 100 });
-    await followProcessing(doc.id, session, patch, isActive);
+    await followProcessing(doc.id, accessToken, patch, isActive);
     onComplete?.();
   } catch (err) {
     patch({
@@ -165,7 +150,7 @@ async function runUpload(
 async function runRetry(
   jobId: string,
   docId: string,
-  session: CurrentSession,
+  accessToken: string | undefined,
   setJobs: React.Dispatch<React.SetStateAction<UploadJob[]>>,
   isActive: () => boolean,
   onComplete?: () => void
@@ -189,8 +174,8 @@ async function runRetry(
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...p } : j)));
 
   try {
-    await retryDocument(docId, session.current.accessToken);
-    await followProcessing(docId, session, patch, isActive);
+    await retryDocument(docId, accessToken);
+    await followProcessing(docId, accessToken, patch, isActive);
   } catch (err) {
     patch({
       status: 'failed',
@@ -379,11 +364,6 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
   const activeRef = useRef(0);
   const pendingRef = useRef<Array<() => void>>([]);
   const mountedRef = useRef(true);
-  const { update: renew } = useSession();
-  const sessionRef = useRef({ accessToken, renew });
-  useEffect(() => {
-    sessionRef.current = { accessToken, renew };
-  }, [accessToken, renew]);
   const isMounted = useCallback(() => mountedRef.current, []);
 
   useEffect(() => {
@@ -453,7 +433,7 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
             file,
             documentType,
             courseId,
-            sessionRef,
+            accessToken,
             setJobs,
             isMounted,
             release,
@@ -465,6 +445,7 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
     [
       selectedType,
       courseId,
+      accessToken,
       enqueue,
       release,
       isMounted,
@@ -475,9 +456,9 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
 
   const handleRetry = useCallback(
     (jobId: string, docId: string) => {
-      void runRetry(jobId, docId, sessionRef, setJobs, isMounted, onUploadComplete);
+      void runRetry(jobId, docId, accessToken, setJobs, isMounted, onUploadComplete);
     },
-    [isMounted, onUploadComplete]
+    [accessToken, isMounted, onUploadComplete]
   );
 
   const dismissJob = useCallback((jobId: string) => {

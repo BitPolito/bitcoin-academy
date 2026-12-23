@@ -1,4 +1,4 @@
-import { apiFetch, API_BASE_URL, handleResponse } from '@/lib/api';
+import { apiFetch, API_BASE_URL, authorizedFetch, handleResponse } from '@/lib/api';
 
 export interface Citation {
   snippet: string;
@@ -34,12 +34,9 @@ export async function sendChatMessageStream(
   accessToken?: string,
   history?: HistoryEntry[],
 ): Promise<void> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
-
-  const response = await fetch(`${API_BASE_URL}/courses/${courseId}/chat/stream`, {
+  const response = await authorizedFetch(`${API_BASE_URL}/courses/${courseId}/chat/stream`, accessToken, {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message, history: history ?? [] }),
   });
 

@@ -1,3 +1,5 @@
+import { getSession, signOut } from 'next-auth/react';
+
 // In Docker, API_BASE_URL points to the container-internal URL for SSR;
 // browsers fall back to the NEXT_PUBLIC_ value baked in at build time.
 export const API_BASE_URL =
@@ -61,6 +63,55 @@ export async function handleResponse<T>(response: Response): Promise<T> {
   return response.json();
 }
 
+/** Access token held by the page -> the one that replaced it. */
+const renewedTokens = new Map<string, string>();
+let renewal: Promise<string | undefined> | undefined;
+
+async function renewAccessToken(): Promise<string | undefined> {
+  // NextAuth renews an expired token while it reads the session. Read it outside
+  // SessionProvider: a new session there makes pages reload and drop what the user typed.
+  const session = await getSession({ broadcast: false });
+  if (session?.error === 'RefreshAccessTokenError') void signOut({ callbackUrl: '/login' });
+  return session?.user.accessToken;
+}
+
+/**
+ * Sends a request and, if the API refuses its access token, sends it once more
+ * with a renewed one. The API checks the token before it acts, so a refused
+ * request had no effect.
+ */
+export async function withRenewal<R extends { status: number }>(
+  accessToken: string | undefined,
+  send: (token?: string) => Promise<R>
+): Promise<R> {
+  if (!accessToken) return send();
+  const token = renewedTokens.get(accessToken) ?? accessToken;
+  const response = await send(token);
+  if (response.status !== 401) return response;
+
+  // The refresh token works only once: requests that expire together share one renewal.
+  renewal ??= renewAccessToken().finally(() => {
+    renewal = undefined;
+  });
+  const renewed = await renewal;
+  if (!renewed || renewed === token) return response;
+  renewedTokens.set(accessToken, renewed);
+  return send(renewed);
+}
+
+export function authorizedFetch(
+  url: string,
+  accessToken: string | undefined,
+  init: RequestInit & { headers?: Record<string, string> }
+): Promise<Response> {
+  return withRenewal(accessToken, (token) =>
+    fetch(
+      url,
+      token ? { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } } : init
+    )
+  );
+}
+
 export async function apiFetch<T>(endpoint: string, options: FetchOptions = {}): Promise<T> {
   const { body, accessToken, headers: customHeaders, ...rest } = options;
 
@@ -68,15 +119,11 @@ export async function apiFetch<T>(endpoint: string, options: FetchOptions = {}):
     ...(customHeaders as Record<string, string>),
   };
 
-  if (accessToken) {
-    headers['Authorization'] = `Bearer ${accessToken}`;
-  }
-
   if (body !== undefined && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+  const response = await authorizedFetch(`${API_BASE_URL}${endpoint}`, accessToken, {
     ...rest,
     headers,
     body: body instanceof FormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
