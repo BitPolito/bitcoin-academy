@@ -434,6 +434,34 @@ class TestVerifyCertificate:
         assert "issued_at" in data
         assert "revoked" in data
 
+    @pytest.mark.integration
+    def test_confirms_the_certificate_without_personal_data(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+        cert = _issue(client, user, course).json()
+
+        resp = client.get(f"/api/certificates/verify/{cert['code']}")
+
+        assert resp.json() == {
+            "valid": True,
+            "code": cert["code"],
+            "course_name": course.title,
+            "issued_at": cert["issued_at"],
+            "revoked": False,
+        }
+
+    @pytest.mark.integration
+    def test_code_is_accepted_in_lower_case(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+        code = _issue(client, user, course).json()["code"]
+
+        resp = client.get(f"/api/certificates/verify/{code.lower()}")
+
+        assert (resp.json()["valid"], resp.json()["code"]) == (True, code)
+
 
 def _complete(client, user, course, lessons) -> None:
     for lesson in lessons:

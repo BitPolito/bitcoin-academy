@@ -178,6 +178,7 @@ def verify_certificate(
 ) -> JSONResponse:
     from app.db.models import Certificate, Course
 
+    code = code.strip().upper()  # codes are issued in upper case, people retype them
     cert = db.query(Certificate).filter_by(code=code).first()
     if not cert:
         return JSONResponse(
