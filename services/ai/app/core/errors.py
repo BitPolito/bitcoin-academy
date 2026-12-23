@@ -420,13 +420,15 @@ async def http_exception_handler(
 
     error_code = code_mapping.get(exc.status_code, "HTTP_ERROR")
 
-    return build_error_response(
+    response = build_error_response(
         message=str(exc.detail) if not is_production() or exc.status_code < 500
         else "An error occurred",
         code=error_code,
         status_code=exc.status_code,
         request_id=request_id,
     )
+    response.headers.update(exc.headers or {})
+    return response
 
 
 # =============================================================================

@@ -197,6 +197,11 @@ def test_production_hides_the_detail_of_server_errors_only(error_app, monkeypatc
     assert error_app.get("/boom/http/404").json()["error"]["message"] == "detail from the code"
 
 
+def test_http_errors_keep_their_headers(error_app):
+    """RFC 9110 requires WWW-Authenticate on a 401."""
+    assert error_app.get("/boom/http/401").headers["WWW-Authenticate"] == "Bearer"
+
+
 # ---------------------------------------------------------------------------
 # Security headers
 # ---------------------------------------------------------------------------
