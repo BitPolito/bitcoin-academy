@@ -32,7 +32,7 @@ expect() {
   done
 }
 
-expect api /api/courses /api/auth/register /api/auth/login /api/auth/refresh /api/auth/logout /api/auth/me
+expect api /api/courses /api/auth/register /api/auth/login /api/auth/refresh /api/auth/logout /api/auth/me /health
 expect web / /login /api/auth/csrf /api/auth/session /api/auth/providers /api/auth/signin \
   /api/auth/signin/credentials /api/auth/callback/credentials /api/auth/signout /api/auth/error /api/auth/_log
 exit $failed
