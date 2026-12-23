@@ -604,7 +604,13 @@ function OutlineTree({
               disabled={editing || chapterIndex === 0}
               title="Merge into previous chapter"
               onClick={() => {
-                if (window.confirm(`Merge “${chapter.title}” into the previous chapter?`))
+                const testWarning =
+                  chapter.status === 'published'
+                    ? ' Its chapter test and the results of students on it are deleted.'
+                    : '';
+                if (
+                  window.confirm(`Merge “${chapter.title}” into the previous chapter?${testWarning}`)
+                )
                   apply({
                     action: 'merge_chapters',
                     chapter_id: chapter.id,

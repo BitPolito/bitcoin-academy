@@ -87,6 +87,12 @@ it('says that deleting a published chapter or lesson deletes the progress of stu
   }
 });
 
+it('says that merging a published chapter deletes its test and the results on it', async () => {
+  await review(chapter('P', 'published'), chapter('Q', 'published'));
+  fireEvent.click(screen.getAllByTitle('Merge into previous chapter')[1]);
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('results of students'));
+});
+
 it('generates the outline without asking when only published chapters were edited', async () => {
   api.generateOutline.mockResolvedValue({ run_id: 'run-1' } as never);
   await review(chapter('P', 'published'));
