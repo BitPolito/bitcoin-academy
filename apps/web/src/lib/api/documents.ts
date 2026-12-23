@@ -144,8 +144,7 @@ export function uploadDocumentWithProgress(
       } else {
         let message = `Upload failed (${xhr.status})`;
         try {
-          const body = JSON.parse(xhr.responseText) as { detail?: string };
-          if (body.detail) message = body.detail;
+          message = errorMessageFromBody(JSON.parse(xhr.responseText)) ?? message;
         } catch {
           /* use default message */
         }
