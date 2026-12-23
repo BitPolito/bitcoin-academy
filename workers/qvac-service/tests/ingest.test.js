@@ -83,7 +83,7 @@ function writeJsonl(name, chunks) {
 }
 
 function readMeta(workspace) {
-  return JSON.parse(readFileSync(join(TMP, `${workspace}_meta.json`), "utf-8"));
+  return JSON.parse(readFileSync(join(TMP, `${workspace}_turbovec.json`), "utf-8"));
 }
 
 const PARA  = { chunk_type: "paragraph", text: "Bitcoin uses UTXO." };
@@ -256,7 +256,7 @@ describe("ingestFromJsonl", () => {
 
     const path = writeJsonl("reindex-fails.jsonl", [PARA]);
     await assert.rejects(() => ingestFromJsonl(path, "WS_REINDEX"), /disk full/);
-    assert.ok(existsSync(join(TMP, "WS_REINDEX_meta.json")));
+    assert.ok(existsSync(join(TMP, "WS_REINDEX_turbovec.json")));
   });
 
   it("keeps citation metadata when an open workspace is rebuilt", async (t) => {
@@ -335,7 +335,7 @@ describe("ingestFromJsonl", () => {
 
     await ingestFromJsonl(source, "WS_NEW_DIR");
 
-    assert.ok(existsSync(join(TMP, "WS_NEW_DIR_meta.json")));
+    assert.ok(existsSync(join(TMP, "WS_NEW_DIR_turbovec.json")));
   });
 
   // --- recovery after an embedding failure ---
@@ -462,6 +462,16 @@ describe("deleteDocument", () => {
     assert.equal(vectors.size, 0);
   });
 
+  it("replaces an index made before TurboVec", async () => {
+    vectors.set("old", "one"); // from a document deleted before the change
+    mockRagListWorkspaces.mock.mockImplementation(async () => [{ name: "BEFORE", open: false }]);
+    mockRagDeleteWorkspace.mock.mockImplementationOnce(async () => vectors.clear());
+    await ingestDoc("a", ["one", "two"], "BEFORE");
+    assert.deepEqual(citations("BEFORE"), { one: "a_c0", two: "a_c1" });
+    await ingestDoc("b", ["three"], "BEFORE");
+    assert.deepEqual(citations("BEFORE"), { one: "a_c0", two: "a_c1", three: "b_c0" });
+  });
+
   it("cites the right chunks after the index is lost", async () => {
     await ingestDoc("a", ["one", "two"], "LOST");
     vectors.clear();
@@ -475,7 +485,7 @@ describe("deleteDocument", () => {
     await ingestDoc("a", ["one", "two"], "OLD");
     const meta = readMeta("OLD");
     for (const entry of Object.values(meta)) delete entry.text_hash;
-    writeFileSync(join(TMP, "OLD_meta.json"), JSON.stringify(meta));
+    writeFileSync(join(TMP, "OLD_turbovec.json"), JSON.stringify(meta));
     await ingestDoc("a", ["new", "one", "two"], "OLD");
     assert.deepEqual(citations("OLD"), { new: "a_c0", one: "a_c1", two: "a_c2" });
   });
