@@ -274,6 +274,19 @@ memory-constrained machines, leaving retrieval fully functional.
 Docker downloads the default model files from pinned HTTPS URLs. The native setup continues to
 use the QVAC registry; Docker can opt into the registry too, including to reuse an existing cache.
 
+The QVAC service listens as soon as it starts and loads its models in the background. Its
+`GET /health` returns `status` (`loading`, `ready` or `failed`) and the state of each model, with
+HTTP 200 only when every enabled model is ready and 503 otherwise. A route whose model is not ready
+answers 503 with code `MODELS_NOT_READY`, so retrieval works as soon as the embedding model is
+loaded. A failed load is logged, reported as `failed` and retried every 30 seconds.
+
+The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`, `failed` or
+`unreachable`. Study requests that need a model that is not ready return HTTP 503 with
+`MODELS_NOT_READY` (an `[ERROR]` frame when streaming), chat answers with a message to that effect,
+and neither is cached. A document ingested in the meantime is marked `qvac_pending`. The study page
+polls this endpoint every 30 seconds and shows a different banner for loading, failed and
+unreachable, which clears when the models are ready.
+
 ---
 
 ### 18. Course isolation — ✅ Implemented

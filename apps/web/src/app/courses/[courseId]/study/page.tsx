@@ -19,7 +19,16 @@ import { BadgeDisplay } from '@/components/ui/BadgeDisplay';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Spinner } from '@/components/ui/Spinner';
 import { issueCertificate, type Certificate } from '@/lib/services/certificates';
-import { fetchHealthStatus } from '@/lib/services/health';
+import { fetchHealthStatus, type HealthStatus } from '@/lib/services/health';
+
+const QVAC_NOTICES: Partial<Record<HealthStatus['qvac'], string>> = {
+  loading:
+    'Modelli AI in caricamento: al primo avvio il download (circa 3 GB) può richiedere diversi minuti. Questo avviso scompare quando sono pronti.',
+  failed:
+    'Caricamento dei modelli AI non riuscito. Il servizio riprova da solo; se il problema resta, avvisa chi gestisce la piattaforma.',
+  unreachable:
+    'Servizio AI temporaneamente non disponibile — le risposte potrebbero essere incomplete.',
+};
 
 export default function StudyPage() {
   const params = useParams();
@@ -45,7 +54,7 @@ export default function StudyPage() {
     result: ApiStudyResponse;
     lesson: Lesson | null;
   } | null>(null);
-  const [qvacDown, setQvacDown] = useState(false);
+  const [qvacStatus, setQvacStatus] = useState<HealthStatus['qvac']>('unknown');
 
   const activeCitationDocIds = useMemo(() => {
     if (!lastActionResult) return new Set<string>();
@@ -60,15 +69,15 @@ export default function StudyPage() {
     setLastActionResult({ result, lesson });
   }, []);
 
-  // Poll /health every 30 s; show banner when QVAC is unreachable.
+  // Poll /health every 30 s; the banner follows the QVAC state and clears by itself.
   useEffect(() => {
     let cancelled = false;
     async function check() {
       try {
         const h = await fetchHealthStatus();
-        if (!cancelled) setQvacDown(h.qvac === 'unreachable');
+        if (!cancelled) setQvacStatus(h.qvac);
       } catch {
-        if (!cancelled) setQvacDown(true);
+        if (!cancelled) setQvacStatus('unreachable');
       }
     }
     check();
@@ -146,6 +155,8 @@ export default function StudyPage() {
     [courseId, accessToken]
   );
 
+  const qvacNotice = QVAC_NOTICES[qvacStatus];
+
   if (loading) {
     return (
       <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center">
@@ -156,18 +167,18 @@ export default function StudyPage() {
 
   return (
     <div className="flex flex-col h-[calc(100vh-3.5rem)]">
-      {/* QVAC unavailable banner */}
-      {qvacDown && (
+      {/* QVAC loading / unavailable banner */}
+      {qvacNotice && (
         <div
           className="flex-shrink-0 flex items-center gap-3 px-6 py-2 font-mono text-[11px]"
           style={{ background: '#a55a0015', borderBottom: '1px solid #a55a0040', color: '#a55a00' }}
-          role="alert"
+          role={qvacStatus === 'loading' ? 'status' : 'alert'}
         >
           <span
             className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
             style={{ background: '#a55a00' }}
           />
-          Servizio AI temporaneamente non disponibile — le risposte potrebbero essere incomplete.
+          {qvacNotice}
         </div>
       )}
 

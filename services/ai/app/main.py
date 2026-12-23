@@ -187,7 +187,7 @@ _REDIS_PING_SECONDS = 2
 
 @app.get("/health", tags=["Health"])
 async def health_check():
-    """Health check endpoint — tests DB, QVAC reachability, and cache mode."""
+    """Health check endpoint — tests DB, QVAC reachability and model state, and cache mode."""
     import httpx as _httpx
 
     health_status: dict = {
@@ -222,7 +222,11 @@ async def health_check():
         try:
             async with _httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.get(f"{url}/health")
-                return "connected" if resp.status_code < 400 else "unreachable"
+                if resp.status_code < 400:
+                    return "connected"
+                # The worker answers 503 with its state until its models are ready.
+                state: str = resp.json()["status"]
+                return state if state in ("loading", "failed") else "unreachable"
         except Exception:
             return "unreachable"
 
@@ -234,13 +238,14 @@ async def health_check():
         if server_url == local_url
         else await _check_qvac(server_url)
     )
-    health_status["qvac"] = (
-        "connected"
-        if health_status["qvac_local"] == "connected" and health_status["qvac_server"] == "connected"
-        else "unreachable"
+    # The worse of the two workers, in this order.
+    health_status["qvac"] = max(
+        health_status["qvac_local"],
+        health_status["qvac_server"],
+        key=["connected", "loading", "failed", "unreachable"].index,
     )
 
-    if health_status["qvac"] == "unreachable":
+    if health_status["qvac"] != "connected":
         health_status["status"] = "degraded"
 
     # ── Cache ─────────────────────────────────────────────────────

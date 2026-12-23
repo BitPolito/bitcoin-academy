@@ -70,7 +70,9 @@ services:
     healthcheck:
       # node:22-slim has no wget (the old alpine image had busybox's); the image
       # installs curl for this check. With wget the container never became
-      # healthy, so api and arq-worker, which wait on it, never started.
+      # healthy, so arq-worker, which waits on it, never started.
+      # /health answers from the first second, but with 503 until the models are
+      # ready, so "healthy" still means "can answer".
       test: ["CMD-SHELL", "curl -fsS http://localhost:3001/health || exit 1"]
       interval: 10s
       timeout: 5s
@@ -111,8 +113,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # Started, not healthy: the site must come up while the models download, so
+      # the study page can say they are loading. arq-worker does wait, which
+      # keeps its jobs queued in Redis until they can succeed.
       qvac:
-        condition: service_healthy
+        condition: service_started
       redis:
         condition: service_healthy
     # python:3.11-slim has no curl or wget, so the check is done in Python.
