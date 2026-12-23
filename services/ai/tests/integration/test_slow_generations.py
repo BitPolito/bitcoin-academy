@@ -14,7 +14,7 @@ import uvicorn
 
 from app.main import app
 from app.services import chat_service, qvac_router, qvac_structured, study_service
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 from tests.integration.test_study_api import _auth
 from tests.unit.test_study_service import _make_pack
 
@@ -120,6 +120,7 @@ def post_to(client, db):
     """Arguments of a request to a study or chat endpoint, past retrieval and cache."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     def _args(path: str) -> dict:
         question = "What is a block?"

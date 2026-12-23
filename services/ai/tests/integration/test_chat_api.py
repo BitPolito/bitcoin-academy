@@ -18,7 +18,7 @@ import pytest
 from app.api.chat_api import ChatRequest, chat_stream
 from app.core.config import create_access_token
 from app.services import cache_service
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 from tests.unit.test_streaming_dispatch import _FakeStreamContext, _sse
 from tests.unit.test_token_blacklist import FakeRedis
 
@@ -88,6 +88,7 @@ def test_chat_rejects_empty_bearer(client, db):
 def test_chat_rejects_empty_message(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/chat",
         json={"message": ""},
@@ -100,6 +101,7 @@ def test_chat_rejects_empty_message(client, db):
 def test_chat_rejects_missing_message(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/chat",
         json={},
@@ -117,6 +119,7 @@ def test_chat_empty_corpus_returns_200(client, db):
     """When QVAC finds nothing, the endpoint still returns 200."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = _mock_chat_client(chunks=[], answer="No content indexed yet.")
     with patch("app.services.chat_service._client", mock):
@@ -139,6 +142,7 @@ def test_chat_empty_corpus_answer_is_informative(client, db):
     """Empty-corpus answer must tell the student materials aren't available."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = _mock_chat_client(
         chunks=[],
@@ -163,6 +167,7 @@ def test_chat_empty_corpus_answer_is_informative(client, db):
 def test_chat_returns_citations_on_hit(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = _mock_chat_client(
         chunks=[_chunk_dict("c1", "A UTXO is an unspent transaction output.", 0.9)],
@@ -189,6 +194,7 @@ def test_chat_answer_comes_from_qvac_service(client, db):
     """The answer field must be exactly what the QVAC service returned."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     expected = "Proof-of-work is a consensus mechanism."
     mock = _mock_chat_client(
@@ -210,6 +216,7 @@ def test_chat_answer_comes_from_qvac_service(client, db):
 def test_chat_multiple_citations(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     chunks = [
         _chunk_dict(f"c{i}", f"Content about topic {i}.", round(0.9 - i * 0.05, 2))
@@ -232,6 +239,7 @@ def test_chat_citation_scores_are_preserved(client, db):
     """Score values from retrieval must appear unchanged in the response."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     chunks = [
         _chunk_dict("c1", "First chunk.", 0.92),
@@ -260,6 +268,7 @@ def test_chat_qvac_service_unavailable_returns_200(client, db):
     """When the QVAC service is down, the endpoint returns 200 with a non-empty answer."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = MagicMock()
     mock.post = AsyncMock(side_effect=httpx.HTTPError("connection refused"))
@@ -281,6 +290,7 @@ def test_chat_qvac_service_unavailable_returns_200(client, db):
 def test_chat_qvac_timeout_returns_200(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = MagicMock()
     mock.post = AsyncMock(side_effect=httpx.TimeoutException("read timeout"))
@@ -304,6 +314,7 @@ def test_chat_sends_course_id_as_workspace(client, db):
     """The /retrieve call must include workspace=course_id."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = _mock_chat_client()
     with patch("app.services.chat_service._client", mock):
@@ -321,6 +332,7 @@ def test_chat_sends_course_id_as_workspace(client, db):
 def test_chat_sends_question_in_payload(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = _mock_chat_client()
     with patch("app.services.chat_service._client", mock):
@@ -342,6 +354,7 @@ def test_chat_sends_question_in_payload(client, db):
 def test_chat_response_has_required_fields(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = _mock_chat_client(chunks=[], answer="No content found.")
     with patch("app.services.chat_service._client", mock):
@@ -364,6 +377,7 @@ def test_chat_citation_has_snippet_and_score_fields(client, db):
     """Each citation must include snippet and score fields."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock = _mock_chat_client(
         chunks=[_chunk_dict("c1", "Some Bitcoin content.", 0.88)],
@@ -413,14 +427,16 @@ def test_chat_refuses_an_unknown_course(client, db, monkeypatch, path, course_id
 
 def _stream(client, db, *, lines=None, connect_error=None, chunks=None, generate=None):
     """Ask through /chat/stream. Returns the data frames and the QVAC client."""
+    user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     qvac = _mock_chat_client(chunks=chunks or [_chunk_dict()], answer=generate or "Buffered.")
     qvac.stream = _FakeStreamContext(lines=lines, connect_error=connect_error)
     with patch("app.services.chat_service._client", qvac):
         resp = client.post(
             f"/api/courses/{course.id}/chat/stream",
             json={"message": "What is Bitcoin?"},
-            headers=_auth(make_user(db).id),
+            headers=_auth(user.id),
         )
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")

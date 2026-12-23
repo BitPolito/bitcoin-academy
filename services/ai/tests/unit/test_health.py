@@ -33,9 +33,9 @@ def test_get_course_by_id_not_found(client, db, auth_headers):
 
 @pytest.mark.unit
 def test_get_course_invalid_id_format(client, db, auth_headers):
-    """GET /api/courses/{non-uuid} returns 422."""
+    """GET /api/courses/{non-uuid} returns 404, like any unknown id."""
     response = client.get("/api/courses/not-a-uuid", headers=auth_headers)
-    assert response.status_code == 422
+    assert response.status_code == 404
 
 
 @pytest.mark.unit
@@ -48,9 +48,9 @@ def test_get_course_lessons_not_found(client, db, auth_headers):
 
 @pytest.mark.unit
 def test_get_course_lessons_invalid_id_format(client, db, auth_headers):
-    """GET /api/courses/{non-uuid}/lessons returns 422."""
+    """GET /api/courses/{non-uuid}/lessons returns 404, like any unknown id."""
     response = client.get("/api/courses/not-a-uuid/lessons", headers=auth_headers)
-    assert response.status_code == 422
+    assert response.status_code == 404
 
 
 @pytest.mark.unit
@@ -63,6 +63,6 @@ def test_get_lesson_by_id_not_found(client, db, auth_headers):
 
 @pytest.mark.unit
 def test_get_lesson_invalid_id_format(client, db, auth_headers):
-    """GET /api/lessons/{non-uuid} returns 422."""
+    """GET /api/lessons/{non-uuid} returns 404, like any unknown id."""
     response = client.get("/api/lessons/not-a-uuid", headers=auth_headers)
-    assert response.status_code == 422
+    assert response.status_code == 404

@@ -14,6 +14,7 @@ from app.api import content_api, documents_api, outline_api
 from app.core.config import create_access_token
 from app.db.models import (
     Chapter,
+    Course,
     CourseDocument,
     GenerationRun,
     Lesson,
@@ -28,7 +29,7 @@ from app.main import app
 from app.middleware.course_access import require_course_manager
 from app.services import document_service
 from app.workers import pipeline
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 pytestmark = pytest.mark.integration
 
@@ -211,7 +212,9 @@ def test_owner_sees_drafts_and_other_students_do_not(client, db, seed):
     assert {item["id"] for item in listed} == {ids.lesson_id, ids.draft_id}
     assert client.get(draft, headers=_headers(owner)).status_code == 200
 
-    other = _headers(make_user(db))
+    student = make_user(db)
+    enrol(db, student, db.get(Course, ids.course_id))
+    other = _headers(student)
     assert client.get(lessons, headers=other).json() == []
     assert client.get(draft, headers=other).status_code == 404
 

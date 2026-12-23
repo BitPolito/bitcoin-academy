@@ -11,7 +11,7 @@ from app.db.models import (
     Quiz,
     QuizScope,
 )
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 
 def _auth(user_id: str, role: str = "instructor") -> dict:
@@ -117,6 +117,7 @@ class TestGetChapterTest:
         lessons[0].status = "published"
         _seed_lesson_quiz(db, lessons[0].id, n_questions=2)
         db.commit()
+        enrol(db, user, course)
 
         client.post(f"/api/chapters/{chapter.id}/test/generate", headers=_auth(user.id))
 
@@ -164,6 +165,7 @@ class TestChapterTestSubmission:
         lessons[0].status = "published"
         _seed_lesson_quiz(db, lessons[0].id, n_questions=2)
         db.commit()
+        enrol(db, student, course)
 
         gen_resp = client.post(
             f"/api/chapters/{chapter.id}/test/generate", headers=_auth(instructor.id),
