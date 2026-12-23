@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from app.core.config import create_access_token
 from tests.conftest import make_course_with_lessons, make_user
 
+pytestmark = pytest.mark.usefixtures("documents_exist")
+
 
 @pytest.fixture(autouse=True)
 def isolate_query_expansion_and_dense_fallback(monkeypatch):

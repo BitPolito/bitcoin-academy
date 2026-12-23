@@ -12,6 +12,8 @@ from app.services import study_service
 from tests.conftest import make_course_with_lessons, make_user
 from tests.integration.test_study_api import _auth, _study_payload
 
+pytestmark = pytest.mark.usefixtures("documents_exist")
+
 
 @pytest.fixture(autouse=True)
 def isolated_retrieval(monkeypatch):
