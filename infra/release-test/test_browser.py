@@ -38,6 +38,8 @@ def test_a_user_studies_a_document_in_the_browser(page: Page, errors, tmp_path, 
     # Until the page has loaded its session, React may not listen to the clicks yet.
     page.goto(SITE, wait_until="networkidle")
     page.get_by_role("link", name="Create an account").click()
+    # The sign-in page has an "Email address" too, and stays until the next one is ready.
+    expect(page.get_by_role("heading", name="Create account")).to_be_visible()
     page.get_by_label("Email address").fill(f"release-{secrets.token_hex(6)}@example.com")
     page.get_by_label("Password", exact=True).fill(PASSWORD)
     page.get_by_label("Confirm password").fill(PASSWORD)

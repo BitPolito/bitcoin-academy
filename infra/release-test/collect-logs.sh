@@ -18,7 +18,7 @@ while IFS='=' read -r name value; do
     SECRET_KEY | NEXTAUTH_SECRET | POSTGRES_PASSWORD)
       value=${value#[\"\']} value=${value%[\"\']}
       # Through the environment: a secret can have characters that patterns use.
-      [ -z "$value" ] || name=$name value=$value perl -pi -e 's/\Q$ENV{value}\E/[$ENV{name}]/g' "$out"/*
+      [ -z "$value" ] || name=$name value=$value perl -pi -e 's/\Q$ENV{value}\E/[$ENV{name}]/g' "$out"/*.{log,txt}
       ;;
   esac
 done < infra/.env
