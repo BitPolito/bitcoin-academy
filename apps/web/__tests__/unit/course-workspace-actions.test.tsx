@@ -219,6 +219,16 @@ describe('documents', () => {
     await click(screen.getByText('Open viewer'));
     expect(push).toHaveBeenLastCalledWith('/courses/course-1/documents/alpha/preview');
   });
+
+  it('never shows the details of the document selected before', async () => {
+    let finishAlpha!: (detail: unknown) => void;
+    mockDetail.mockReturnValueOnce(new Promise((resolve) => (finishAlpha = resolve)));
+    await open();
+    await click(inList('beta.pdf')!);
+    await act(async () => finishAlpha({ id: 'alpha', pageCount: 'pages of alpha' }));
+    expect(screen.getByText('pages of beta')).toBeInTheDocument();
+    expect(screen.queryByText('pages of alpha')).not.toBeInTheDocument();
+  });
 });
 
 describe('processing', () => {
@@ -233,6 +243,15 @@ describe('processing', () => {
     expect(screen.queryByText('Parsing…')).not.toBeInTheDocument();
     await wait(60_000);
     expect(mockDocs).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes the details when the document moves on', async () => {
+    mockDetail.mockResolvedValueOnce({ id: 'alpha', status: 'processing', pageCount: null });
+    mockDocs.mockResolvedValueOnce(list(active('alpha'))).mockResolvedValue(list(row('alpha')));
+    await open();
+    expect(screen.queryByText('pages of alpha')).not.toBeInTheDocument();
+    await wait(5_000);
+    expect(screen.getByText('pages of alpha')).toBeInTheDocument();
   });
 
   it('pauses after fifteen minutes, and really resumes on request', async () => {

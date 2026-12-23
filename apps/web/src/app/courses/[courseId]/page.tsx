@@ -637,7 +637,9 @@ export default function CourseWorkspacePage() {
                   )}
 
                   <ErrorBoundary>
+                    {/* A new key drops the details of another document or an earlier stage. */}
                     <DocumentProcessingPanel
+                      key={`${selected.id}-${selected.processingStage}`}
                       documentId={selected.id}
                       accessToken={accessToken}
                       onViewPreview={() =>
