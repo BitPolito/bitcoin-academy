@@ -47,6 +47,11 @@ return `403` for students. Students keep read access to the material (document l
 preview, structure and original file), and the course workspace hides the upload panel, "Reindex
 all" and the per-document delete action from them.
 
+Deleting a document removes its original file, its extracted text, its BM25 entries and its QVAC
+vectors, and clears the cached answers of the course. If QVAC does not confirm, the deletion still
+succeeds and a warning is logged: retrieval drops any chunk whose document no longer exists. A text
+that two documents share is stored once in QVAC and stays until both are deleted.
+
 ---
 
 ### 3. Document parsing and normalization — ✅ Implemented
@@ -459,7 +464,8 @@ requirement 8.
 The system must avoid recomputing identical work, degrade gracefully, and collect quality signals.
 
 **Implementation.** A semantic cache keyed by query, action and course short-circuits near-identical
-requests. Background ingestion runs on a queue. Generation failures fall back to raw retrieval.
+requests. The cache of a course is cleared when a document is ingested, re-indexed or deleted.
+Background ingestion runs on a queue. Generation failures fall back to raw retrieval.
 Students can submit feedback on answer quality, persisted for later analysis.
 
 ---

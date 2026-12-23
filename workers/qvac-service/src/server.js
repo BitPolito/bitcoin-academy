@@ -1,10 +1,13 @@
 import { createServer } from "http";
 import { initModels, shutdownModels } from "./models.js";
-import { ingestFromJsonl } from "./ingest.js";
+import { ingestFromJsonl, deleteDocument } from "./ingest.js";
 import { queryRag, retrieveChunks, generateFromContext, streamFromContext } from "./query.js";
 import { generateJson, LlmDisabledError, JsonGenerationError } from "./generate-json.js";
 
 const PORT = parseInt(process.env.QVAC_PORT ?? "3001", 10);
+
+// Workspace and document ids become file names and SDK storage paths.
+const SAFE_ID = /^[\w-]+$/;
 
 // Reads the full request body and parses it as JSON.
 function readBody(req) {
@@ -32,6 +35,18 @@ const server = createServer(async (req, res) => {
       const { jsonlPath, workspace, rebuild = false } = await readBody(req);
       await ingestFromJsonl(jsonlPath, workspace, rebuild);
       return send(res, 200, { ok: true });
+    }
+
+    // DELETE /documents/{doc_id}?workspace={workspace}
+    // Removes one document's vectors and citation metadata. Returns { ok, deleted }.
+    if (req.method === "DELETE" && req.url.startsWith("/documents/")) {
+      const { pathname, searchParams } = new URL(req.url, "http://localhost");
+      const docId = pathname.slice("/documents/".length);
+      const workspace = searchParams.get("workspace") ?? "";
+      if (!SAFE_ID.test(docId) || !SAFE_ID.test(workspace)) {
+        return send(res, 400, { error: "invalid document id or workspace" });
+      }
+      return send(res, 200, { ok: true, deleted: await deleteDocument(docId, workspace) });
     }
 
     // POST /query  { question: string, workspace: string, topK?: number, topKGenerate?: number }

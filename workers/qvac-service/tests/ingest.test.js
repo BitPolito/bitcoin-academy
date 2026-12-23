@@ -32,6 +32,7 @@ const mockRagIngest = mock.fn(async () => ({
 }));
 const mockRagDeleteWorkspace = mock.fn(async () => {});
 const mockRagCloseWorkspace = mock.fn(async () => {});
+const mockRagDeleteEmbeddings = mock.fn(async () => {});
 const mockRagListWorkspaces = mock.fn(async () => [{ name: "WS1", open: false }]);
 
 await mock.module("@qvac/sdk", {
@@ -39,6 +40,7 @@ await mock.module("@qvac/sdk", {
     ragIngest: mockRagIngest,
     ragDeleteWorkspace: mockRagDeleteWorkspace,
     ragCloseWorkspace: mockRagCloseWorkspace,
+    ragDeleteEmbeddings: mockRagDeleteEmbeddings,
     ragListWorkspaces: mockRagListWorkspaces,
     ragSearch: mock.fn(),
     completion: mock.fn(),
@@ -66,7 +68,7 @@ await mock.module(import.meta.resolve("../src/models.js"), {
   },
 });
 
-const { ingestFromJsonl } = await import("../src/ingest.js");
+const { ingestFromJsonl, deleteDocument } = await import("../src/ingest.js");
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -336,5 +338,104 @@ describe("ingestFromJsonl", () => {
     const path = writeJsonl("ok.jsonl", [PARA]);
     await ingestFromJsonl(path, "WS1");
     assert.equal(mockReloadEmbeddingModel.mock.calls.length, 0);
+  });
+});
+
+describe("deleteDocument", () => {
+  let vectors; // id -> text, as stored by the SDK
+  let nextId;
+
+  beforeEach(() => {
+    vectors = new Map();
+    nextId = 0;
+    mockRagDeleteEmbeddings.mock.resetCalls();
+    mockRagDeleteEmbeddings.mock.mockImplementation(async ({ ids }) => ids.forEach((id) => vectors.delete(id)));
+    // Same rules as the SDK: a text is stored once, and the results list texts
+    // repeated in the batch, then texts already stored, then new ones.
+    mockRagIngest.mock.mockImplementation(async ({ documents }) => {
+      const repeated = [], stored = [], added = [];
+      const batch = new Map();
+      for (const text of documents) {
+        if (batch.has(text)) { repeated.push({ status: "rejected", id: batch.get(text) }); continue; }
+        const existing = [...vectors].find(([, t]) => t === text)?.[0];
+        const id = existing ?? `v${nextId++}`;
+        batch.set(text, id);
+        if (existing) stored.push({ status: "rejected", id });
+        else added.push({ status: "fulfilled", id, text });
+      }
+      for (const { id, text } of added) vectors.set(id, text);
+      return { processed: [...repeated, ...stored, ...added], droppedIndices: [] };
+    });
+  });
+
+  const ingestDoc = (docId, texts, workspace) =>
+    ingestFromJsonl(
+      writeJsonl(`${docId}.jsonl`, texts.map((text, i) => (
+        { chunk_type: "paragraph", text, id: `${docId}_c${i}`, doc_id: docId, citation_page: i + 1 }))),
+      workspace,
+    );
+  // text -> chunk_id cited for it
+  const citations = (workspace) => {
+    const meta = readMeta(workspace);
+    return Object.fromEntries([...vectors].map(([id, text]) => [text, meta[id]?.chunk_id]));
+  };
+
+  it("removes only the vectors and metadata of the document", async () => {
+    await ingestDoc("a", ["one", "two"], "DEL1");
+    await ingestDoc("b", ["three"], "DEL1");
+
+    assert.equal(await deleteDocument("a", "DEL1"), 2);
+
+    assert.deepEqual(mockRagDeleteEmbeddings.mock.calls[0].arguments[0], { workspace: "DEL1", ids: ["v0", "v1"] });
+    assert.deepEqual(citations("DEL1"), { three: "b_c0" });
+    assert.deepEqual(Object.keys(readMeta("DEL1")), ["v2"]);
+  });
+
+  it("keeps a text shared with another document and cites that document", async () => {
+    await ingestDoc("a", ["shared", "only a"], "DEL2");
+    await ingestDoc("b", ["only b", "shared"], "DEL2");
+    assert.deepEqual(citations("DEL2"), { shared: "a_c0", "only a": "a_c1", "only b": "b_c0" });
+
+    await deleteDocument("a", "DEL2");
+    assert.deepEqual(citations("DEL2"), { shared: "b_c1", "only b": "b_c0" });
+
+    await deleteDocument("b", "DEL2");
+    assert.equal(vectors.size, 0);
+    assert.deepEqual(readMeta("DEL2"), {});
+  });
+
+  it("forgets a deleted document that only shared the texts of another", async () => {
+    await ingestDoc("a", ["shared"], "DEL3");
+    await ingestDoc("b", ["shared"], "DEL3");
+    await deleteDocument("b", "DEL3");
+    assert.deepEqual(citations("DEL3"), { shared: "a_c0" });
+    await deleteDocument("a", "DEL3");
+    assert.equal(vectors.size, 0);
+  });
+
+  it("cites the right chunk when a text is repeated in the document", async () => {
+    await ingestDoc("a", ["one", "one", "two"], "DEL4");
+    assert.deepEqual(citations("DEL4"), { one: "a_c0", two: "a_c2" });
+  });
+
+  it("does not call the SDK for an unknown document", async () => {
+    assert.equal(await deleteDocument("missing", "DEL_EMPTY"), 0);
+    assert.equal(mockRagDeleteEmbeddings.mock.calls.length, 0);
+  });
+
+  it("waits for a running ingest of the same document", async () => {
+    const ingest = ingestDoc("a", ["one"], "DEL5");
+    const removal = deleteDocument("a", "DEL5");
+    await ingest;
+    assert.equal(await removal, 1);
+    assert.equal(vectors.size, 0);
+  });
+
+  it("keeps the metadata and accepts new work when the SDK fails", async () => {
+    await ingestDoc("a", ["one"], "DEL6");
+    mockRagDeleteEmbeddings.mock.mockImplementationOnce(async () => { throw new Error("disk failure"); });
+    await assert.rejects(deleteDocument("a", "DEL6"), /disk failure/);
+    assert.deepEqual(citations("DEL6"), { one: "a_c0" });
+    assert.equal(await deleteDocument("a", "DEL6"), 1);
   });
 });

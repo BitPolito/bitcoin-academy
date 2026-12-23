@@ -120,6 +120,22 @@ def _qvac_dict_to_chunk(d: dict) -> EvidenceChunk:
     )
 
 
+def _drop_deleted_documents(chunks: list[EvidenceChunk]) -> list[EvidenceChunk]:
+    """Drop chunks of deleted documents that an index still holds, e.g. because
+    QVAC was down during the deletion. Chunks without a doc_id cannot be checked."""
+    from app.db.session import get_db_context  # noqa: PLC0415
+    from app.repositories import document_repo  # noqa: PLC0415
+
+    doc_ids = {c.anchor.doc_id for c in chunks if c.anchor.doc_id}
+    if not doc_ids:
+        return chunks
+    with get_db_context() as db:
+        deleted = doc_ids - document_repo.existing_ids(db, doc_ids)
+    if deleted:
+        logger.warning("Index still holds chunks of deleted documents: %s", sorted(deleted))
+    return [c for c in chunks if c.anchor.doc_id not in deleted]
+
+
 async def unified_retrieval(
     question: str,
     course_id: str,
@@ -163,11 +179,13 @@ async def unified_retrieval(
         index_data = hybrid_search.load_bm25_index(course_id)
         corpus = index_data[2] if index_data else {}
         merged = hybrid_search.normalized_hybrid_fuse(
-            dense_chunks, bm25_hits, corpus, top_k=_TOP_K_RETRIEVE
+            dense_chunks, bm25_hits, corpus, top_k=len(dense_chunks) + len(bm25_hits)
         )
     else:
         logger.debug("BM25 index absent for course '%s' — dense-only retrieval", course_id)
-        merged = dense_chunks[:_TOP_K_RETRIEVE]
+        merged = dense_chunks
+    # Before the cut, so that leftovers do not take the place of valid chunks.
+    merged = _drop_deleted_documents(merged)[:_TOP_K_RETRIEVE]
 
     # ── Rerank + MMR diversity + parent context expansion ────────────────────
     reranked_all = reranker.rerank(question, merged)
