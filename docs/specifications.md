@@ -135,9 +135,9 @@ side, and each side gets half of the evidence budget.
 
 QVAC keeps the vectors in a TurboVec index (`workers/qvac-service/qvac.config.json`), which gives the
 same results every time the same documents are ingested. The index `@qvac/rag` uses without this
-setting searches 3 groups of vectors out of 16, formed from a random start. The first ingest
-after the change deletes the old index of the course, so keyword search works alone for its other
-documents until "Reindex all".
+setting searches 3 groups of vectors out of 16, formed from a random start. The old index
+of a course is not used after the change and is deleted at the first ingest or deletion, so keyword
+search works alone until "Reindex all".
 
 The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
 change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new

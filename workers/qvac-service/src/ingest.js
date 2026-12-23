@@ -77,6 +77,8 @@ export function deleteDocument(docId, workspace) {
 }
 
 async function removeDocument(docId, workspace) {
+  // An index made before TurboVec: nothing can cite it, and it still has the text to delete.
+  if (!existsSync(metaPath(workspace))) await dropWorkspace(workspace);
   const meta = loadMeta(workspace);
   const ids = [];
   for (const [id, { shared_with = [], ...owner }] of Object.entries(meta)) {

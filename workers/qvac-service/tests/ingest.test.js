@@ -462,6 +462,14 @@ describe("deleteDocument", () => {
     assert.equal(vectors.size, 0);
   });
 
+  it("deletes an index made before TurboVec together with the document", async () => {
+    vectors.set("old", "one");
+    mockRagListWorkspaces.mock.mockImplementation(async () => [{ name: "BEFORE2", open: false }]);
+    mockRagDeleteWorkspace.mock.mockImplementationOnce(async () => vectors.clear());
+    await deleteDocument("a", "BEFORE2");
+    assert.equal(vectors.size, 0);
+  });
+
   it("replaces an index made before TurboVec", async () => {
     vectors.set("old", "one"); // from a document deleted before the change
     mockRagListWorkspaces.mock.mockImplementation(async () => [{ name: "BEFORE", open: false }]);
