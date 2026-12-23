@@ -87,10 +87,10 @@ def _has_extracted_text(pages: list[dict], ext: str) -> bool:
             return True
     return False
 
-from app.db.models import CourseDocument, DocumentProcessingStage, DocumentStatus  # noqa: E402
+from app.db.models import ChunkParent, CourseDocument, DocumentProcessingStage, DocumentStatus  # noqa: E402
 from app.db.session import get_db_context                                           # noqa: E402
 from app.repositories import document_repo                                          # noqa: E402
-from app.services import qvac_router                                                # noqa: E402
+from app.services import cache_service, qvac_router                                 # noqa: E402
 
 # ---------------------------------------------------------------------------
 # sys.modules aliasing — dual-import guard
@@ -971,54 +971,65 @@ def _enrich_with_context(
 # ---------------------------------------------------------------------------
 
 def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> None:
-    """Aggiorna il corpus BM25 per il workspace e ricostruisce l'indice su disco.
+    """Replace one document's entries in the workspace's BM25 files.
 
-    Il corpus (corpus.json) accumula i child chunk di tutti i documenti del corso.
-    Su re-ingest dello stesso doc_id, i vecchi entry vengono prima rimossi.
+    corpus.json holds the child chunks of every document in the course. An empty
+    child_chunks removes the document; the files go away with the last one.
     """
     try:
         from rank_bm25 import BM25Okapi
     except ImportError:
         logger.warning("rank_bm25 non installato — BM25 index non costruito")
         return
+    from filelock import FileLock  # noqa: PLC0415
 
     corpus_path = QVAC_INGEST_DIR / f"{workspace}_corpus.json"
     bm25_path = QVAC_INGEST_DIR / f"{workspace}_bm25.pkl"
+    if not child_chunks and not corpus_path.exists():
+        return
 
-    corpus: dict[str, dict] = {}
-    if corpus_path.exists():
-        try:
-            with corpus_path.open(encoding="utf-8") as f:
-                corpus = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            corpus = {}
+    # API workers and the ARQ worker rewrite these files: without the lock, one
+    # update can overwrite another and lose or restore a document.
+    with FileLock(QVAC_INGEST_DIR / f"{workspace}_bm25.lock"):
+        corpus: dict[str, dict] = {}
+        if corpus_path.exists():
+            try:
+                with corpus_path.open(encoding="utf-8") as f:
+                    corpus = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                corpus = {}
 
-    # Rimuovi entry stale per questo doc_id (gestione re-ingest)
-    corpus = {cid: info for cid, info in corpus.items() if info.get("doc_id") != doc_id}
+        # Rimuovi entry stale per questo doc_id (gestione re-ingest)
+        corpus = {cid: info for cid, info in corpus.items() if info.get("doc_id") != doc_id}
 
-    # Aggiungi nuovi child chunk
-    for c in child_chunks:
-        corpus[c["id"]] = {
-            "text": c["text"],
-            "label": c["citation_label"],
-            "page": c["citation_page"],
-            "slide": c.get("citation_slide", 0),
-            "section": c["citation_section"],
-            "doc_id": c["doc_id"],
-            "parent_id": c.get("parent_id", ""),
-        }
+        # Aggiungi nuovi child chunk
+        for c in child_chunks:
+            corpus[c["id"]] = {
+                "text": c["text"],
+                "label": c["citation_label"],
+                "page": c["citation_page"],
+                "slide": c.get("citation_slide", 0),
+                "section": c["citation_section"],
+                "doc_id": c["doc_id"],
+                "parent_id": c.get("parent_id", ""),
+            }
 
-    with corpus_path.open("w", encoding="utf-8") as f:
-        json.dump(corpus, f, ensure_ascii=False)
+        if not corpus:  # BM25Okapi cannot index an empty corpus
+            bm25_path.unlink(missing_ok=True)
+            corpus_path.unlink(missing_ok=True)
+            return
 
-    from app.services.hybrid_search import _tokenize  # noqa: PLC0415
-    ids = list(corpus.keys())
-    tokenized = [_tokenize(corpus[i]["text"]) for i in ids]
-    bm25 = BM25Okapi(tokenized)
+        with corpus_path.open("w", encoding="utf-8") as f:
+            json.dump(corpus, f, ensure_ascii=False)
 
-    import pickle
-    with bm25_path.open("wb") as f:
-        pickle.dump({"ids": ids, "bm25": bm25}, f)
+        from app.services.hybrid_search import _tokenize  # noqa: PLC0415
+        ids = list(corpus.keys())
+        tokenized = [_tokenize(corpus[i]["text"]) for i in ids]
+        bm25 = BM25Okapi(tokenized)
+
+        import pickle
+        with bm25_path.open("wb") as f:
+            pickle.dump({"ids": ids, "bm25": bm25}, f)
 
     logger.info("BM25 index aggiornato per workspace '%s': %d chunk totali", workspace, len(ids))
 
@@ -1029,8 +1040,6 @@ def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> 
 
 def _save_parents_to_db(parents: list[dict], course_id: str, db) -> None:
     """Salva i parent chunk nella tabella ChunkParent (upsert per id)."""
-    from app.db.models import ChunkParent  # noqa: PLC0415
-
     for p in parents:
         existing = db.query(ChunkParent).filter_by(id=p["id"]).first()
         if existing:
@@ -1294,6 +1303,8 @@ def run(
             from app.services.outline_staleness_service import mark_overlapping_new_source
             mark_overlapping_new_source(db, document_id)
             db.commit()
+            # Cached answers do not know the new material.
+            cache_service.invalidate_course(course_id)
 
             logger.info(
                 "Pipeline done for %s — %d chunks, parser=%s, indexing_status=%s",
@@ -1304,6 +1315,16 @@ def run(
             # document_service.delete_document removes it when the document is deleted.
 
         except Exception as exc:
+            db.rollback()
+            if document_repo.get_by_id(db, document_id) is None:
+                # Deleted while this ingest was running: a commit above failed on
+                # the missing row. Remove what was written after the deletion.
+                logger.info("Document %s was deleted during its ingest", document_id)
+                db.query(ChunkParent).filter(ChunkParent.doc_id == document_id).delete()
+                db.commit()
+                from app.services.document_service import remove_document_artifacts  # noqa: PLC0415
+                remove_document_artifacts(course_id, document_id)
+                return
             logger.exception("Pipeline failed for %s: %s", document_id, exc)
             _mark_error(doc, str(exc), db)
 
@@ -1325,6 +1346,9 @@ def reindex_qvac(document_id: str, course_id: str) -> None:
             logger.error("Document %s not found — aborting reindex", document_id)
             return
 
-        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=True)
+        # The workspace holds the whole course: rebuilding it from one document
+        # would drop the vectors of every other document.
+        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=False)
         db.commit()
+        cache_service.invalidate_course(course_id)
         logger.info("Reindex QVAC for %s: indexing_status=%s", document_id, doc.indexing_status)

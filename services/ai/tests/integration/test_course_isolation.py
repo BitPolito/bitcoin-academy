@@ -22,6 +22,8 @@ from app.schemas.study_schemas import StudyAction
 from app.services import evidence_pack_service, study_service
 from tests.conftest import make_course_with_lessons, make_user
 
+pytestmark = pytest.mark.usefixtures("documents_exist")
+
 COURSE_A = "11111111-1111-1111-1111-111111111111"
 COURSE_B = "22222222-2222-2222-2222-222222222222"
 

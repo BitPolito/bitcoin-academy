@@ -127,10 +127,10 @@ def set_cached(query: str, course_id: str, answer: Any) -> None:
 
 
 def invalidate_course(course_id: str) -> int:
-    """Delete every cached entry for a course. Used by course deletion.
+    """Delete every cached entry for a course. Used when its material changes.
 
     Returns the number of keys removed (0 if Redis is unavailable/disabled —
-    never raises, since a stale cache entry is harmless, unlike a failed delete).
+    never raises: the change to the course already happened, and entries expire).
     """
     if not _ENABLED:
         return 0
