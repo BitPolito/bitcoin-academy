@@ -16,7 +16,11 @@ await mock.module("@qvac/sdk", {
     unloadModel: mock.fn(),
     close: mock.fn(),
     embed: mock.fn(async () => ({ embedding: [0.1] })),
-    completion: mock.fn(() => ({ text: Promise.resolve("Hi!") })),
+    completion: mock.fn(() => ({
+      text: Promise.resolve("Hi!"), // read by the warmup
+      tokenStream: (async function* () { yield "Hi!"; })(),
+      final: Promise.resolve({}),
+    })),
     ragSearch: mock.fn(async () => []),
     ragIngest: mock.fn(),
     ragDeleteWorkspace: mock.fn(),

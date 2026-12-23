@@ -287,6 +287,16 @@ and neither is cached. A document ingested in the meantime is marked `qvac_pendi
 polls this endpoint every 30 seconds and shows a different banner for loading, failed and
 unreachable, which clears when the models are ready.
 
+A generation has no overall time limit. The QVAC service alone decides that the model hangs, after
+`QVAC_STALL_TIMEOUT` seconds (600) without a token: it cancels the run and answers with an error
+(HTTP 504, or an `[ERROR]` frame when streaming). Until then a waiting or running request gets a
+sign of life every 15 seconds: an SSE comment on `/stream`, and `102 Processing` on the JSON routes
+for callers that send `X-Wait-For-Model`. The API gives up after 60 seconds of silence, which means
+that the service itself is gone.
+
+When the caller of a generation route disconnects, the service cancels that run, or drops it if it
+is still queued, so the model is free for the next request.
+
 ---
 
 ### 18. Course isolation — ✅ Implemented
