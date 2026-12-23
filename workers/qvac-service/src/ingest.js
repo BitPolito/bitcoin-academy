@@ -149,12 +149,21 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
 
   let result;
   try {
-    result = await ragIngest({
-      modelId,
-      workspace,
-      documents: indexableChunks.map((c) => c.text),
-      chunk: false,
-    });
+    const params = { modelId, workspace, documents: indexableChunks.map((c) => c.text), chunk: false };
+    result = await ragIngest(params);
+    // Stored texts that nothing can cite, from an ingest that stopped before saving the
+    // metadata or was made before text_hash: store them again.
+    const meta = loadMeta(workspace);
+    const unknown = result.processed
+      .filter((p) => p.error === "Document already exists in database" && !meta[p.id]?.text_hash)
+      .map((p) => p.id);
+    if (unknown.length > 0) {
+      const added = result.processed.filter((p) => p.status === "fulfilled").map((p) => p.id);
+      await ragDeleteEmbeddings({ workspace, ids: [...unknown, ...added] });
+      for (const id of unknown) delete meta[id];
+      saveMeta(workspace, meta);
+      result = await ragIngest(params);
+    }
   } catch (err) {
     console.error(`[ingest] embedding failed for '${workspace}':`, err.message);
     // A failed batch leaves the SDK adapter unusable ("Adapter not initialized")
