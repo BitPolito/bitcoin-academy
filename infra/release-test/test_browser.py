@@ -36,9 +36,9 @@ def errors(context: BrowserContext) -> list[str]:
     return found
 
 
-def _sign_up(page: Page) -> None:
+def _sign_up(page: Page, address: str = SITE) -> None:
     # Until the page has loaded its session, React may not listen to the clicks yet.
-    page.goto(SITE, wait_until="networkidle")
+    page.goto(address, wait_until="networkidle")
     page.get_by_role("link", name="Create an account").click()
     # The sign-in page has an "Email address" too, and stays until the next one is ready.
     expect(page.get_by_role("heading", name="Create account")).to_be_visible()
@@ -162,12 +162,20 @@ def test_a_teacher_builds_and_publishes_a_course_in_the_browser(page: Page, erro
     with page.expect_response(re.compile("/outline$")):
         page.get_by_role("button", name="Publish course").click()
     expect(page.get_by_text("Published 1 chapter(s), 1 lesson(s).")).to_be_visible()
+    expect(page.get_by_title("Open the chapter test")).to_be_visible()
 
-    # The teacher also sees drafts, another user only what is published.
+    page.get_by_role("button", name="← Back").click()
+    page.get_by_role("button", name="Students", exact=True).click()
+    # Not check(): the choice changes only when the server has answered.
+    page.get_by_role("radio", name="With the link").click()
+    invitation = page.get_by_label("Link of the course", exact=True).input_value()
+    page.get_by_role("button", name="Close", exact=True).click()
+
+    # The teacher also sees drafts, a student only what is published.
     _sign_out(page)
     page.wait_for_load_state("networkidle")
-    _sign_up(page)
-    page.get_by_role("link", name=title).click()
+    _sign_up(page, invitation)
+    page.get_by_role("button", name="Enrol", exact=True).click()
     page.get_by_role("button", name="Study →").click()
     expect(page.get_by_role("heading", name=lesson_title, level=3)).to_be_visible()
     expect(page.get_by_text(addition)).to_be_visible()
