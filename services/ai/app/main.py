@@ -1,4 +1,5 @@
 """FastAPI application entry point."""
+import asyncio
 import os
 import logging
 from contextlib import asynccontextmanager
@@ -52,8 +53,6 @@ async def lifespan(app: FastAPI):
         logger.critical("Database initialisation failed — cannot start", exc_info=True)
         raise
 
-    import asyncio  # noqa: PLC0415
-
     from app.services import qvac_router  # noqa: PLC0415
     # detect_tier() can shell out synchronously (e.g. nvidia-smi) — offload so
     # a cold-start probe doesn't block the event loop during startup.
@@ -63,7 +62,7 @@ async def lifespan(app: FastAPI):
     if redis_url:
         from arq.connections import create_pool, RedisSettings
         app.state.arq_pool = await create_pool(RedisSettings.from_dsn(redis_url))
-        logger.info("ARQ pool connected to %s", redis_url)
+        logger.info("ARQ pool connected to %s", redis_url.rsplit("@")[-1])  # no password
     else:
         app.state.arq_pool = None
         logger.warning("REDIS_URL not set — document ingestion runs as BackgroundTask (no ARQ)")
@@ -183,6 +182,9 @@ def root():
     }
 
 
+_REDIS_PING_SECONDS = 2
+
+
 @app.get("/health", tags=["Health"])
 async def health_check():
     """Health check endpoint — tests DB, QVAC reachability, and cache mode."""
@@ -242,6 +244,17 @@ async def health_check():
         health_status["status"] = "degraded"
 
     # ── Cache ─────────────────────────────────────────────────────
-    health_status["cache"] = "redis" if os.getenv("REDIS_URL") else "in-memory"
+    # The queue connection exists exactly when REDIS_URL is set (see lifespan).
+    pool = getattr(app.state, "arq_pool", None)
+    if pool is None:
+        health_status["cache"] = "in-memory"
+    else:
+        try:
+            await asyncio.wait_for(pool.ping(), _REDIS_PING_SECONDS)
+            health_status["cache"] = "redis"
+        except Exception as e:
+            logger.error("Redis health check failed: %r", e)
+            health_status["cache"] = "unreachable"
+            health_status["status"] = "degraded"
 
     return health_status

@@ -84,34 +84,3 @@ class UserRepository:
         self.db.commit()
         self.db.refresh(user)
         return user
-
-    def update(self, user: User) -> User:
-        """
-        Update an existing user in the database.
-
-        Args:
-            user: The User object with updated fields.
-
-        Returns:
-            The updated User.
-        """
-        self.db.commit()
-        self.db.refresh(user)
-        return user
-
-    def delete(self, user_id: str) -> bool:
-        """
-        Delete a user from the database.
-
-        Args:
-            user_id: The user's unique identifier.
-
-        Returns:
-            True if the user was deleted, False if not found.
-        """
-        user = self.get_by_id(user_id)
-        if user:
-            self.db.delete(user)
-            self.db.commit()
-            return True
-        return False

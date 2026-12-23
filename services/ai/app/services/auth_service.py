@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import (
@@ -68,12 +69,20 @@ class AuthService:
         hashed_password = get_password_hash(request.password)
 
         # Create the user
-        user = self.user_repo.create(
-            email=request.email,
-            hashed_password=hashed_password,
-            display_name=request.display_name,
-            role=UserRole.STUDENT,
-        )
+        try:
+            user = self.user_repo.create(
+                email=request.email,
+                hashed_password=hashed_password,
+                display_name=request.display_name,
+                role=UserRole.STUDENT,
+            )
+        except IntegrityError as exc:
+            # A simultaneous registration took the email after the check above.
+            self.db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A user with this email already exists",
+            ) from exc
 
         # Generate tokens
         tokens = self._create_tokens(user)
@@ -150,7 +159,8 @@ class AuthService:
         # Validate the refresh token
         payload = validate_refresh_token(refresh_token)
 
-        if payload is None:
+        # Without a jti the token cannot be told apart from other sessions.
+        if payload is None or not payload.jti:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired refresh token",
@@ -161,9 +171,7 @@ class AuthService:
         # only by get_current_user (access tokens), so a refresh token invalidated
         # at logout kept minting new access tokens until it expired naturally —
         # meaning a stolen refresh token could not be revoked at all.
-        # The jti fallback mirrors the logout handler so tokens issued before the
-        # jti field existed are still matched.
-        token_id = payload.jti or refresh_token[:32]
+        token_id = payload.jti
         family_id = payload.family_id or token_id
         if is_token_family_revoked(family_id):
             raise HTTPException(
