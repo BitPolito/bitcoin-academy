@@ -13,6 +13,11 @@ SEQUENTIAL_PATTERNS = [
 ]
 
 
+def plain_text(value: str) -> str:
+    """Undo the escaping of bleach. Dropping < and > keeps the result free of tags."""
+    return value.replace("&lt;", "").replace("&gt;", "").replace("&amp;", "&")
+
+
 def sanitize_string(value: str, max_length: int = 1000) -> str:
     """
     Sanitize a string input to prevent XSS and injection attacks.
@@ -28,8 +33,8 @@ def sanitize_string(value: str, max_length: int = 1000) -> str:
         return value
     # Truncate to max length
     value = value[:max_length]
-    # Remove HTML tags and dangerous characters
-    value = bleach.clean(value, tags=[], strip=True)
+    # Remove HTML tags. bleach also escapes the rest, but the pages that show it do that.
+    value = plain_text(bleach.clean(value, tags=[], strip=True))
     # Remove null bytes and other control characters
     value = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', value)
     return value.strip()
@@ -168,6 +173,12 @@ class UserResponse(BaseModel):
     email: str = Field(..., description="User email")
     display_name: Optional[str] = Field(None, description="User display name")
     role: str = Field(..., description="User role")
+
+    @field_validator("display_name")
+    @classmethod
+    def show_plain_display_name(cls, v: Optional[str]) -> Optional[str]:
+        """Names stored by earlier versions are HTML-escaped."""
+        return plain_text(v) if v else v
 
     class Config:
         from_attributes = True
