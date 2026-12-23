@@ -15,6 +15,7 @@ import logging
 import uuid
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -333,7 +334,10 @@ def _persist_outline(
         .all()
     ])
 
-    for ch_idx, ch_data in enumerate(outline.get("chapters", [])):
+    last_kept = db.query(func.max(Chapter.order_index)).filter(Chapter.course_id == course_id).scalar()
+    first_index = 0 if last_kept is None else last_kept + 1
+
+    for ch_idx, ch_data in enumerate(outline.get("chapters", []), start=first_index):
         chapter = Chapter(
             id=str(uuid.uuid4()),
             course_id=course_id,

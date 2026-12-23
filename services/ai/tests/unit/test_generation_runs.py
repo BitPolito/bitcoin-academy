@@ -95,6 +95,16 @@ BEFORE = [(0, "Live"), (1, "Draft")]
 # Outline
 # ---------------------------------------------------------------------------
 
+async def test_new_outline_replaces_drafts_and_follows_published_chapters(db, course):
+    db.add(ChapterTest(chapter_id="draft", title="Test"))
+    db.commit()
+
+    run = await _generate_outline(db, _topic("A"), _topic("B"), _outline("First", "Second"))
+
+    assert (run.status, run.error_message) == (GenerationRunStatus.DONE, None)
+    assert _chapters(db) == [(0, "Live"), (1, "First"), (2, "Second")]
+
+
 async def test_one_unreadable_section_does_not_lose_the_others(db, course):
     run = await _generate_outline(
         db, StructuredGenerationError("bad JSON"), _topic("B"), _outline("Only"))
@@ -151,6 +161,12 @@ async def test_a_retried_run_drops_the_error_of_the_first_attempt(db, course):
     run = await _generate_outline(db, _topic("A"), _topic("B"), _outline("New"))
 
     assert (run.status, run.error_message) == (GenerationRunStatus.DONE, None)
+
+
+async def test_a_second_run_replaces_the_first_instead_of_adding_to_it(db, course):
+    await _generate_outline(db, _topic("A"), _topic("B"), _outline("First"))
+    await _generate_outline(db, _topic("A"), _topic("B"), _outline("Second"))
+    assert _chapters(db) == [(0, "Live"), (1, "Second")]
 
 
 # ---------------------------------------------------------------------------
