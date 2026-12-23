@@ -1,5 +1,5 @@
 # Reverse proxy for Bitcoin Academy.
-# Routes /api/* to the FastAPI backend and everything else to Next.js.
+# Routes /api/* to the FastAPI backend, except NextAuth, and everything else to Next.js.
 #
 # For production with automatic TLS, replace ":80" with your domain:
 #   academy.example.com {
@@ -8,7 +8,11 @@
 # Caddy will obtain and renew Let's Encrypt certificates automatically.
 
 :80 {
-    @api path /api/*
+    @api {
+        path /api/*
+        # These belong to NextAuth, in the web app: sign-in fails if the API gets them.
+        not path /api/auth/signin /api/auth/signin/* /api/auth/callback/* /api/auth/signout /api/auth/session /api/auth/csrf /api/auth/providers /api/auth/error /api/auth/verify-request /api/auth/_log
+    }
     reverse_proxy @api api:8000
 
     reverse_proxy web:3000

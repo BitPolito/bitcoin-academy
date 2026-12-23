@@ -215,6 +215,9 @@ jobs:
       - name: Validate compose configuration (development merge)
         run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml config --quiet
 
+      - name: Check the routes of the reverse proxy
+        run: infra/test-caddy.sh
+
       - name: Build backend image
         run: docker build -t bitcoin-academy-api:ci ./services/ai
 
