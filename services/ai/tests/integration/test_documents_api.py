@@ -16,8 +16,9 @@ from unittest.mock import patch
 
 import pytest
 
+from app.api import documents_api
 from app.core.config import create_access_token
-from app.db.models import UserRole
+from app.db.models import CourseDocument, UserRole
 from tests.conftest import make_course_with_lessons, make_user
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -40,6 +41,28 @@ def _skip_if_missing(path: Path):
 def auth_headers(db) -> dict:
     """Document writes are instructor/admin only; reads accept any authenticated user."""
     return _auth(make_user(db, UserRole.INSTRUCTOR).id, "instructor")
+
+
+@pytest.fixture
+def uploads(tmp_path, monkeypatch) -> Path:
+    folder = tmp_path / "uploads"
+    folder.mkdir()
+    monkeypatch.setattr(documents_api, "UPLOADS_DIR", folder)
+    return folder
+
+
+def _upload(client, headers, course_id: str, filename: str = "a.pdf", content_type="application/pdf"):
+    """Send the file name byte for byte: a test client would escape it."""
+    body = (
+        f'--b\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\ncontent\r\n--b--\r\n"
+    ).encode()
+    with patch("app.workers.pipeline.run"):
+        return client.post(
+            f"/api/courses/{course_id}/documents",
+            content=body,
+            headers={**headers, "Content-Type": "multipart/form-data; boundary=b"},
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +242,36 @@ def test_upload_rejects_unsupported_formats_with_415(client, db, auth_headers, f
     assert "MD, TXT" in resp.json()["error"]["message"]
     mock_run.assert_not_called()
 
+
+@pytest.mark.integration
+@pytest.mark.parametrize("course_id", ["%2e%2e", "no-such-course"])
+def test_upload_to_an_unknown_course_stores_nothing(client, db, auth_headers, uploads, course_id):
+    """The id is a folder name: ".." would write outside the uploads folder."""
+    resp = _upload(client, auth_headers, course_id)
+
+    assert resp.status_code == 404
+    assert db.query(CourseDocument).count() == 0
+    assert [p for p in uploads.parent.rglob("*") if p.is_file()] == []
+
+
+@pytest.mark.integration
+def test_upload_over_the_size_limit_is_refused(client, db, auth_headers, uploads, monkeypatch):
+    monkeypatch.setattr(documents_api, "_MAX_UPLOAD_BYTES", 6)
+    course, _ = make_course_with_lessons(db)
+
+    assert _upload(client, auth_headers, course.id).status_code == 413
+    assert db.query(CourseDocument).count() == 0
+
+
+@pytest.mark.integration
+def test_upload_leaves_no_record_when_the_file_cannot_be_saved(client, db, auth_headers, uploads):
+    """A record without its file would stay "processing" forever."""
+    course, _ = make_course_with_lessons(db)
+    with patch.object(Path, "write_bytes", side_effect=OSError("disk full")):
+        resp = _upload(client, auth_headers, course.id)
+
+    assert resp.status_code == 500
+    assert db.query(CourseDocument).count() == 0
 
 # ---------------------------------------------------------------------------
 # Status endpoint

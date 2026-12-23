@@ -32,6 +32,7 @@ from app.schemas.document_schemas import (
 from app.core.errors import NotFoundError
 from app.core.errors import ValidationError_
 from app.core.rate_limit import limiter
+from app.services import course_service
 from app.schemas.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, CursorPage, decode_cursor
 
 router = APIRouter(prefix="/api", tags=["Documents"])
@@ -99,6 +100,10 @@ async def upload_document(
             status_code=415,
             detail="Unsupported file type. Allowed: PDF, PPTX, DOCX, MD, TXT.",
         )
+
+    # The id is also a folder name.
+    if course_service.get_course(db, course_id) is None:
+        raise NotFoundError(resource="Course", identifier=course_id)
 
     content = await file.read(_MAX_UPLOAD_BYTES + 1)
     if len(content) > _MAX_UPLOAD_BYTES:
