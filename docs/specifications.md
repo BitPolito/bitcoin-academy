@@ -458,8 +458,7 @@ requirement 8.
 
 The system must avoid recomputing identical work, degrade gracefully, and collect quality signals.
 
-**Implementation.** A semantic cache keyed by query, action and course short-circuits near-identical
-requests. Background ingestion runs on a queue. Generation failures fall back to raw retrieval.
+**Implementation.** A cache keyed by query, action and course short-circuits identical requests. Background ingestion runs on a queue. Generation failures fall back to raw retrieval.
 Students can submit feedback on answer quality, persisted for later analysis.
 
 ---

@@ -1,4 +1,4 @@
-"""Reranker and semantic cache — the two components that degrade silently.
+"""Reranker and answer cache — the two components that degrade silently.
 
 Both are optional infrastructure: the reranker needs a model that may not be
 installed, the cache needs Redis that may not be running. Neither may take a
@@ -229,103 +229,81 @@ def test_mmr_falls_back_to_top_k_when_embedding_inference_fails():
 
 
 # ---------------------------------------------------------------------------
-# Semantic cache — similarity maths
+# Answer cache
 # ---------------------------------------------------------------------------
 
-def test_cosine_of_identical_vectors_is_one():
-    assert cache_service._cosine([1.0, 0.0, 1.0], [1.0, 0.0, 1.0]) == pytest.approx(1.0)
+class _FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def set(self, key, value, ex):
+        assert ex > 0
+        self.values[key] = value
+
+    def keys(self, pattern):
+        return [key for key in self.values if key.startswith(pattern.rstrip("*"))]
+
+    def delete(self, *keys):
+        for key in keys:
+            del self.values[key]
 
 
-def test_cosine_of_orthogonal_vectors_is_zero():
-    assert cache_service._cosine([1.0, 0.0], [0.0, 1.0]) == pytest.approx(0.0)
-
-
-def test_cosine_of_a_zero_vector_is_zero_not_a_division_error():
-    """A degenerate embedding must not crash the cache lookup."""
-    assert cache_service._cosine([0.0, 0.0], [1.0, 1.0]) == 0.0
-
-
-def test_cosine_of_mismatched_lengths_is_handled():
-    result = cache_service._cosine([1.0, 0.0], [1.0, 0.0, 0.0])
-    assert isinstance(result, float)
-
-
-def test_cache_key_is_scoped_by_course():
-    """Two courses must never share a cache entry — this is the isolation
-    guarantee asserted end to end in test_course_isolation.py."""
-    vec = [0.1, 0.2, 0.3]
-    assert cache_service._cache_key("course-a", vec) != cache_service._cache_key("course-b", vec)
-
-
-def test_cache_key_is_deterministic():
-    vec = [0.1, 0.2, 0.3]
-    assert cache_service._cache_key("course-a", vec) == cache_service._cache_key("course-a", vec)
-
-
-# ---------------------------------------------------------------------------
-# Semantic cache — degradation
-# ---------------------------------------------------------------------------
-
-def test_lookup_returns_none_when_the_cache_is_disabled(monkeypatch):
-    monkeypatch.setattr(cache_service, "_ENABLED", False)
-    assert cache_service.get_cached("a question", "course-1") is None
-
-
-def test_store_is_a_noop_when_the_cache_is_disabled(monkeypatch):
-    monkeypatch.setattr(cache_service, "_ENABLED", False)
-    cache_service.set_cached("a question", "course-1", {"answer": "x"})  # must not raise
-
-
-def test_lookup_returns_none_without_an_embedding_model(monkeypatch):
+@pytest.fixture
+def cache(monkeypatch):
+    client = _FakeRedis()
     monkeypatch.setattr(cache_service, "_ENABLED", True)
-    with patch.object(cache_service, "_embed", return_value=None):
-        assert cache_service.get_cached("a question", "course-1") is None
+    monkeypatch.setattr(cache_service, "_redis_client", lambda: client)
+    return cache_service
 
 
-def test_lookup_returns_none_when_redis_is_unavailable(monkeypatch):
+def test_the_same_question_gets_the_stored_answer(cache):
+    cache.set_cached("Cos'è una chiave?", "course-1", {"answer": "è un numero"})
+    assert cache.get_cached("Cos'è una chiave?", "course-1") == {"answer": "è un numero"}
+
+
+@pytest.mark.parametrize(
+    ("asked", "other"),
+    [
+        ("Why can a transaction be reversed?", "Why can't a transaction be reversed?"),
+        ("Riassumi il capitolo 3", "Riassumi il capitolo 5"),
+        ("What is a key? [action:explain]", "What is a key? [action:quiz]"),
+    ],
+)
+def test_a_similar_question_does_not_get_the_answer_of_another(cache, asked, other):
+    cache.set_cached(asked, "course-1", {"answer": "stored"})
+    assert cache.get_cached(other, "course-1") is None
+
+
+def test_courses_do_not_share_answers_and_are_invalidated_alone(cache):
+    cache.set_cached("q", "course-a", {"answer": "a"})
+    cache.set_cached("q", "course-b", {"answer": "b"})
+    assert cache.get_cached("q", "course-a") == {"answer": "a"}
+
+    assert cache.invalidate_course("course-a") == 1
+    assert cache.get_cached("q", "course-a") is None
+    assert cache.get_cached("q", "course-b") == {"answer": "b"}
+
+
+def test_a_disabled_cache_stores_and_returns_nothing(cache, monkeypatch):
+    cache.set_cached("q", "course-1", {"answer": "x"})
+    monkeypatch.setattr(cache_service, "_ENABLED", False)
+    assert cache.get_cached("q", "course-1") is None
+    cache.set_cached("other", "course-1", {"answer": "x"})
+    monkeypatch.setattr(cache_service, "_ENABLED", True)
+    assert cache.get_cached("other", "course-1") is None
+
+
+@pytest.mark.parametrize("client", [None, MagicMock(get=MagicMock(side_effect=RuntimeError),
+                                                    set=MagicMock(side_effect=RuntimeError))])
+def test_a_redis_outage_is_a_cache_miss_not_an_error(monkeypatch, client):
     """Redis down means cache miss, never an error surfaced to the student."""
     monkeypatch.setattr(cache_service, "_ENABLED", True)
-    with patch.object(cache_service, "_embed", return_value=[0.1, 0.2]), \
-         patch.object(cache_service, "_redis_client", return_value=None):
-        assert cache_service.get_cached("a question", "course-1") is None
-
-
-def test_store_swallows_redis_errors(monkeypatch):
-    monkeypatch.setattr(cache_service, "_ENABLED", True)
-    failing_redis = MagicMock()
-    failing_redis.setex.side_effect = RuntimeError("connection lost")
-
-    with patch.object(cache_service, "_embed", return_value=[0.1, 0.2]), \
-         patch.object(cache_service, "_redis_client", return_value=failing_redis):
-        cache_service.set_cached("a question", "course-1", {"answer": "x"})  # must not raise
-
-
-def test_embed_returns_none_when_no_model_is_loaded():
-    """_get_emb swallows its own load errors and returns None; _embed must
-    handle that rather than calling embed() on None."""
-    with patch.object(cache_service, "_get_emb", return_value=None):
-        assert cache_service._embed("some text") is None
-
-
-def test_embed_returns_none_when_inference_fails():
-    """A model that loads but fails at inference must degrade to a cache miss."""
-    failing_model = MagicMock()
-    failing_model.embed.side_effect = RuntimeError("inference failed")
-
-    with patch.object(cache_service, "_get_emb", return_value=failing_model):
-        assert cache_service._embed("some text") is None
-
-
-def test_model_load_failure_is_swallowed_and_memoised(monkeypatch):
-    """fastembed missing is a supported configuration — it disables the cache
-    rather than breaking startup, and is not retried on every query."""
-    monkeypatch.setattr(cache_service, "_emb_model", None)
-    monkeypatch.setattr(cache_service, "_emb_attempted", False)
-
-    with patch.dict("sys.modules", {"fastembed": None}):
-        assert cache_service._get_emb() is None
-
-    assert cache_service._emb_attempted is True
+    monkeypatch.setattr(cache_service, "_redis_client", lambda: client)
+    cache_service.set_cached("q", "course-1", {"answer": "x"})
+    assert cache_service.get_cached("q", "course-1") is None
 
 
 # ---------------------------------------------------------------------------

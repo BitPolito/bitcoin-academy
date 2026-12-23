@@ -112,7 +112,7 @@ workers/qvac-service  Node + @qvac/sdk               — local embeddings and LL
 | **Worker** | ARQ | Background ingestion pipeline |
 | **RAG engine** | Node, `@qvac/sdk` | GTE-Large FP16 embeddings, Qwen3-4B generation, dense search over course workspaces |
 | **Database** | SQLite (dev) / PostgreSQL (prod), Alembic | Users, courses, documents, chunks, progress, assessment |
-| **Cache/queue** | Redis | Semantic cache, background jobs, token blacklist, account lockout |
+| **Cache/queue** | Redis | Answer cache, background jobs, token blacklist, account lockout |
 | **Proxy** | Caddy | TLS termination and routing in production |
 
 Internally the API follows a layered design: controllers (`app/api`) → services (`app/services`) →
@@ -139,7 +139,7 @@ candidate chunks, which are deduplicated, boosted, reranked, token-budgeted, exp
 context, and compressed into an evidence pack. Generation consumes the evidence pack's numbered
 context block and emits `[ref_N]` markers that are parsed back into citations.
 
-A semantic cache short-circuits repeated or near-identical queries. Every dispatch emits a
+An answer cache short-circuits repeated queries; similar questions are answered separately. Every dispatch emits a
 structured trace (retrieval ran, chunks found, generation ran, fallback used, duration) for
 observability and debugging.
 
