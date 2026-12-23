@@ -22,9 +22,9 @@ def seed_test_users(engine):
     WARNING: This function should ONLY be called in development environment.
     Test users have known passwords and should never exist in production.
     """
-    # Security check: refuse to seed in production
-    if settings.ENVIRONMENT == "production":
-        print("⚠️  Skipping user seeding in production environment")
+    # Security check: the passwords are public
+    if settings.ENVIRONMENT != "development":
+        print(f"⚠️  Skipping user seeding in {settings.ENVIRONMENT} environment")
         print("   Create users through secure registration process instead.")
         return
 

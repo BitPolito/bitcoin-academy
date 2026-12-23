@@ -8,15 +8,20 @@ Follows the conventions in test_auth_api.py: module-level client, per-test
 in-memory schema, rate limiting disabled so the lockout logic is what is under
 test rather than the IP rate limiter.
 """
+from unittest.mock import MagicMock
+
+import jwt
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 from sqlalchemy.orm import Session
 
 from app.core.rate_limit import limiter
-from app.core.config import settings
+from app.core.config import decode_token, settings
 from app.core.token_blacklist import token_blacklist
 from app.main import app
 from app.middleware.security import lockout_manager
+from app.repositories.user_repo import UserRepository
 
 client = TestClient(app)
 
@@ -53,8 +58,10 @@ def _register(email: str, password: str = VALID_PASSWORD) -> dict:
     return response.json()
 
 
-def _login(email: str, password: str):
-    return client.post("/api/auth/login", json={"email": email, "password": password})
+def _login(email: str, password: str, headers: dict | None = None):
+    return client.post(
+        "/api/auth/login", json={"email": email, "password": password}, headers=headers
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -140,8 +147,9 @@ class TestCredentialDisclosure:
         """Differing responses let an attacker enumerate registered emails."""
         _register("locktest@example.com")
 
-        wrong_password = _login("locktest@example.com", "WrongP@ssword1!")
-        unknown_account = _login("nosuchuser@example.com", "WrongP@ssword1!")
+        same_id = {"X-Request-ID": "same"}
+        wrong_password = _login("locktest@example.com", "WrongP@ssword1!", same_id)
+        unknown_account = _login("nosuchuser@example.com", "WrongP@ssword1!", same_id)
 
         assert wrong_password.status_code == unknown_account.status_code, (
             f"Status differs for existing vs unknown account "
@@ -325,13 +333,14 @@ class TestRegistrationValidation:
 
 class TestDevelopmentSeeding:
 
-    def test_seeding_is_refused_in_production(self, monkeypatch, engine):
+    @pytest.mark.parametrize("environment", ["production", "staging"])
+    def test_seeding_is_refused_outside_development(self, monkeypatch, engine, environment):
         """The dev accounts have published passwords (they are in the README).
         Seeding them into a production database would be a critical hole."""
         from app.core import config as config_module
         from app.db import init_db as init_db_module
 
-        monkeypatch.setattr(config_module.settings, "ENVIRONMENT", "production", raising=False)
+        monkeypatch.setattr(config_module.settings, "ENVIRONMENT", environment, raising=False)
 
         created = init_db_module.seed_test_users(engine)
 
@@ -349,7 +358,7 @@ class TestDevelopmentSeeding:
 
         assert seeded == [], (
             "Development accounts with known passwords were seeded while "
-            f"ENVIRONMENT=production: {[u.email for u in seeded]}"
+            f"ENVIRONMENT={environment}: {[u.email for u in seeded]}"
         )
         assert created is None
 
