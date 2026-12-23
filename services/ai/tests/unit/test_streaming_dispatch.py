@@ -507,16 +507,15 @@ async def test_chat_stream_treats_an_error_token_as_a_stream_failure():
                        new=AsyncMock(return_value=([{"label": "d", "text": "t"}], []))), \
          patch.object(chat_service, "_client") as mock_client:
         mock_client.stream = _FakeStreamContext(
-            lines=[_sse("partial "), _sse("[ERROR] model busy"), "data: [DONE]"]
+            lines=[_sse("[ERROR] model busy"), "data: [DONE]"]
         )
         mock_client.post = AsyncMock(
             return_value=_qvac_json_response({"answer": "buffered after error token"})
         )
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
-    # The partial pre-error token is not yielded to the client — a half answer
-    # followed by a full fallback answer would be confusing.
-    assert "buffered after error token" in chunks
+    # An error after the first token is covered in tests/integration/test_chat_api.py.
+    assert chunks[0] == "buffered after error token"
 
 
 @pytest.mark.asyncio

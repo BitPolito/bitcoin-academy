@@ -329,6 +329,14 @@ family revocation, the API stops the request and returns HTTP 503 with
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
 
+Requests without a valid token are rate-limited by client address. Sign-up, login and token
+refresh each allow 120 requests a minute per address, so that a class behind one public address
+can sign in together. In Docker the API accepts `X-Forwarded-For` only from Caddy and the web
+server, which have fixed addresses in the Compose network; for any other sender it counts the
+address of the connection. Do not publish the port of `web` in production: its clients could
+then choose the address that the API counts. With a CDN or load balancer in front of Caddy, set
+Caddy's `trusted_proxies`, or all users count as one.
+
 The authenticated top bar offers Sign out using the existing NextAuth session flow.
 Login distinguishes account lockout from general request throttling without promising
 a retry in seconds; server diagnostics are not shown in the login error.
