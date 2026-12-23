@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.db.models import UserRole
 from app.db.session import get_db
 from app.core.config import TokenPayload
+from app.core.errors import ConflictError
 from app.middleware.auth import CurrentUser, get_current_user
 from app.services import progress_service
 
@@ -52,16 +53,26 @@ def _make_verify_hash(user_id: str, course_id: str, code: str) -> str:
 
 
 def _find_certificate(db: Session, user_id: str, course_id: str) -> Optional[dict]:
-    """The student's valid certificate for the course, if any."""
+    """The student's valid certificate for the course, if any.
+
+    Raises ConflictError when the only certificate was revoked: issuing a new
+    one would undo the revocation.
+    """
     from app.db.models import Certificate, Course
 
     existing = (
         db.query(Certificate)
-        .filter_by(user_id=user_id, course_id=course_id, revoked=False)
+        .filter_by(user_id=user_id, course_id=course_id)
+        .order_by(Certificate.revoked)
         .first()
     )
     if existing is None:
         return None
+    if existing.revoked:
+        raise ConflictError(
+            "Your certificate for this course was revoked. Contact an administrator.",
+            code="CERTIFICATE_REVOKED",
+        )
     course = db.get(Course, course_id)
     return _to_dict(existing, course.title if course else course_id)
 

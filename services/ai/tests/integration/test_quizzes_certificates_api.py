@@ -9,15 +9,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.core.config import create_access_token
-from app.db.models import Certificate, Lesson, Quiz, QuizScope
+from app.db.models import Certificate, Lesson, Quiz, QuizScope, UserRole
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk, EvidencePack
 from app.services.quiz_generation import persist_quiz
 from app.services.study_service import DispatchResult, SourceChunk
 from tests.conftest import make_course_with_lessons, make_user
 
 
-def _auth(user_id: str) -> dict:
-    token = create_access_token(user_id, "u@test.com", "student")
+def _auth(user_id: str, role: str = "student") -> dict:
+    token = create_access_token(user_id, "u@test.com", role)
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -517,3 +517,26 @@ class TestIssueCertificate:
         assert (again.status_code, again.json()["code"]) == (201, code)
         assert client.get(f"/api/certificates/verify/{code}").json()["valid"] is True
         assert db.query(Certificate).count() == 1
+
+
+class TestRevokedCertificate:
+    @pytest.mark.integration
+    def test_student_cannot_undo_a_revocation(self, client, db):
+        user, admin = make_user(db), make_user(db, role=UserRole.ADMIN)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+        cert = _issue(client, user, course).json()
+        url = f"/api/admin/certificates/{cert['id']}/revoke"
+
+        assert client.post(url, headers=_auth(user.id)).status_code == 403
+        assert client.post(url, headers=_auth(admin.id, "admin")).status_code == 200
+        resp = _issue(client, user, course)
+
+        assert resp.status_code == 409
+        assert resp.json()["error"]["code"] == "CERTIFICATE_REVOKED"
+        assert "revoked" in resp.json()["error"]["message"]
+        assert db.query(Certificate).count() == 1
+        mine = client.get("/api/users/me/certificates", headers=_auth(user.id)).json()["items"]
+        assert mine == []
+        verified = client.get(f"/api/certificates/verify/{cert['code']}").json()
+        assert (verified["valid"], verified["revoked"]) == (False, True)
