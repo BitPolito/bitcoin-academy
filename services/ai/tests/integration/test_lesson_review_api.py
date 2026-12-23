@@ -283,9 +283,9 @@ class TestRegenerateSpecificLessons:
         assert body["draft_lessons"] == 1
 
         mock_bg.assert_called_once()
-        args = mock_bg.call_args.args
-        assert args[0] == course.id
-        assert args[2] == [ls1.id]
+        kwargs = mock_bg.call_args.kwargs
+        assert kwargs["course_id"] == course.id
+        assert kwargs["lesson_ids"] == [ls1.id]
 
     def test_generate_with_lesson_ids_422_when_none_belong_to_course(self, client, db_session):
         course = _seed_course(db_session)
