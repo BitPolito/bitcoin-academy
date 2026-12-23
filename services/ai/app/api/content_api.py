@@ -30,7 +30,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
-from app.services import course_service
+from app.services import course_service, generation_run_service
 from app.services import lesson_service
 
 router = APIRouter(prefix="/api", tags=["Content"])
@@ -214,17 +214,15 @@ async def generate_content(
         status=GenerationRunStatus.QUEUED,
         prompt_version=lesson_service.CONTENT_PROMPT_VERSION,
     )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
     arq_pool = getattr(request.app.state, "arq_pool", None)
+    await generation_run_service.start_run(db, run, arq_pool)
     if arq_pool is not None:
         await arq_pool.enqueue_job(
             "generate_course_content",
             course_id=course_id,
             run_id=run.id,
             lesson_ids=body.lesson_ids,
+            _job_id=run.id,
         )
     else:
         background_tasks.add_task(_run_content_bg, course_id, run.id, body.lesson_ids)

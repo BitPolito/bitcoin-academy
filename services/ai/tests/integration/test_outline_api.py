@@ -13,6 +13,7 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from arq.jobs import JobStatus
 
 from app.db.models import (
     Chapter,
@@ -484,6 +485,86 @@ def test_get_generation_run_running_has_stage(client, db, auth_headers):
     resp = client.get(f"/api/generation-runs/{run.id}", headers=auth_headers)
     assert resp.status_code == 200
     assert resp.json()["stage"] == "map_1/2"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["generation-runs/{run}", "courses/{course}/outline"])
+def test_reading_a_run_whose_worker_died_shows_it_ended(client, db, auth_headers, monkeypatch, path):
+    """Nobody has to restart anything: the review page polls until the run ends."""
+    course, _ = make_course_with_lessons(db)
+    run = _make_run(db, course.id, status=GenerationRunStatus.RUNNING)
+    monkeypatch.setattr("app.services.generation_run_service.SECOND_LOOK_SECONDS", 0)
+    monkeypatch.setattr("app.services.generation_run_service.Job.status",
+                        AsyncMock(return_value=JobStatus.not_found))
+    monkeypatch.setattr(client.app.state, "arq_pool", object(), raising=False)
+
+    body = client.get(f"/api/{path.format(run=run.id, course=course.id)}", headers=auth_headers).json()
+
+    shown = body.get("generation_run", body)
+    assert shown["status"] == GenerationRunStatus.ERROR
+    assert "Start it again" in shown["error_message"]
+
+
+@pytest.fixture
+def start(client, db, auth_headers, monkeypatch):
+    """Ask for a generation of a course that has a ready document and a draft lesson."""
+    monkeypatch.setattr("app.api.outline_api._run_outline_bg", AsyncMock())
+    monkeypatch.setattr("app.api.content_api._run_content_bg", AsyncMock())
+
+    def _start(course, kind="outline"):
+        return client.post(f"/api/courses/{course.id}/{kind}/generate", headers=auth_headers, json={})
+
+    return _start
+
+
+@pytest.fixture
+def generable_course(db):
+    course, _ = make_course_with_lessons(db)
+    _make_ready_doc(db, course.id)
+    _make_draft_chapter(db, course.id)
+    return course
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("first", ["outline", "content"])
+@pytest.mark.parametrize("second", ["outline", "content"])
+def test_a_second_run_on_a_course_is_refused(db, start, generable_course, first, second):
+    assert start(generable_course, first).status_code == 202
+
+    refused = start(generable_course, second)
+
+    assert refused.status_code == 409
+    assert "already running" in refused.json()["error"]["message"]
+    assert db.query(GenerationRun).count() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("ended", [GenerationRunStatus.DONE, GenerationRunStatus.ERROR])
+def test_a_finished_run_or_another_course_does_not_block_a_new_run(db, start, generable_course, ended):
+    other, _ = make_course_with_lessons(db)
+    _make_run(db, other.id, status=GenerationRunStatus.RUNNING)
+    _make_run(db, generable_course.id, status=ended)
+
+    assert start(generable_course).status_code == 202
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind", ["outline", "content"])
+def test_a_run_whose_worker_died_does_not_block_the_course(client, db, start, generable_course, monkeypatch, kind):
+    dead = _make_run(db, generable_course.id, status=GenerationRunStatus.RUNNING)
+    queue = AsyncMock()
+    monkeypatch.setattr("app.services.generation_run_service.SECOND_LOOK_SECONDS", 0)
+    monkeypatch.setattr("app.services.generation_run_service.Job.status",
+                        AsyncMock(return_value=JobStatus.queued))
+    monkeypatch.setattr(client.app.state, "arq_pool", queue, raising=False)
+
+    response = start(generable_course, kind)
+
+    assert response.status_code == 202
+    db.expire_all()
+    assert db.get(GenerationRun, dead.id).status == GenerationRunStatus.ERROR
+    # The run is recognised in the queue by its id.
+    assert queue.enqueue_job.await_args.kwargs["_job_id"] == response.json()["run_id"]
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from arq.jobs import JobStatus
+from arq.worker import Worker
 from fastapi import FastAPI
 from sqlalchemy.orm import Session
 
@@ -27,9 +29,10 @@ from app.db.models import (
     Section,
 )
 from app.schemas.outline_schemas import OutlineActionBody
-from app.services import lesson_service, outline_service
+from app.services import generation_run_service, lesson_service, outline_service
 from app.services.outline_edit_service import apply_action
 from app.services.qvac_structured import LlmDisabledError, StructuredGenerationError
+from app.workers import arq_worker
 
 pytestmark = pytest.mark.usefixtures("enforce_foreign_keys")
 
@@ -228,6 +231,109 @@ async def test_restarting_the_api_closes_the_runs_it_was_executing(db, course, m
 
     db.expire_all()
     assert {run.id: run.status for run in db.query(GenerationRun)} == statuses
+
+
+@pytest.fixture
+def queue(monkeypatch):
+    """What the job queue answers about the job "run", one entry per look."""
+    answers: list = []
+
+    class FakeJob:
+        def __init__(self, job_id, _queue):
+            assert job_id == "run"
+
+        async def status(self):
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(generation_run_service, "Job", FakeJob)
+    monkeypatch.setattr(generation_run_service, "SECOND_LOOK_SECONDS", 0)
+    return answers
+
+
+@pytest.mark.parametrize("status, answers, closed", [
+    pytest.param("running", [JobStatus.in_progress], False, id="worker busy"),
+    pytest.param("running", [JobStatus.queued], True, id="worker died, queue wants to retry"),
+    pytest.param("running", [JobStatus.complete], True, id="queue gave up on the job"),
+    pytest.param("running", [JobStatus.not_found], True, id="queue lost the job while running"),
+    pytest.param("queued", [JobStatus.queued], False, id="waiting for a worker"),
+    pytest.param("queued", [JobStatus.in_progress], False, id="just picked up"),
+    pytest.param("queued", [JobStatus.not_found], True, id="never reached the queue"),
+    pytest.param("queued", [JobStatus.not_found, JobStatus.queued], False, id="saved just before it is queued"),
+    pytest.param("running", [ConnectionError("redis down")], False, id="queue unreachable"),
+    pytest.param("done", [JobStatus.complete], False, id="already finished"),
+])
+async def test_only_runs_without_a_live_job_are_closed(db, course, queue, status, answers, closed):
+    db.get(GenerationRun, "run").status = status
+    db.commit()
+    queue.extend(answers)
+
+    await generation_run_service.close_lost_runs(db, object())
+
+    db.expire_all()
+    run = db.get(GenerationRun, "run")
+    assert run.status == ("error" if closed else status)
+    assert bool(run.error_message and run.finished_at) is closed
+
+
+async def test_a_run_that_finishes_during_the_check_keeps_its_result(db, course, monkeypatch):
+    monkeypatch.setattr(generation_run_service, "SECOND_LOOK_SECONDS", 0)
+    db.get(GenerationRun, "run").status = "running"
+    db.commit()
+
+    class FinishingJob:
+        def __init__(self, *_args):
+            pass
+
+        async def status(self):
+            generation_run_service.update_run(db.get(GenerationRun, "run"), db, GenerationRunStatus.DONE)
+            return JobStatus.complete
+
+    monkeypatch.setattr(generation_run_service, "Job", FinishingJob)
+    await generation_run_service.close_lost_runs(db, object())
+
+    assert db.get(GenerationRun, "run").status == GenerationRunStatus.DONE
+
+
+async def test_the_queue_sees_a_job_as_running_only_while_its_worker_lives(monkeypatch):
+    """The mark must be short-lived, renewed during the job, and stop with it."""
+    monkeypatch.setattr(arq_worker, "HEARTBEAT_SECONDS", 0.01)
+    redis = AsyncMock()
+    redis.psetex.side_effect = [ConnectionError("blip"), *[None] * 1000]  # one failure must not end it
+    ctx = {"redis": redis, "job_id": "run"}
+
+    await arq_worker.WorkerSettings.on_job_start(ctx)
+    await asyncio.sleep(0.1)
+    await arq_worker.WorkerSettings.on_job_end(ctx)
+    beats = redis.psetex.await_count
+    await asyncio.sleep(0.05)
+
+    assert beats > 2
+    assert redis.psetex.await_count == beats
+    key, milliseconds, _ = redis.psetex.await_args.args
+    assert key == "arq:in-progress:run"
+    assert milliseconds <= 120_000
+
+
+@pytest.fixture
+def worker() -> Worker:
+    return Worker(functions=arq_worker.WorkerSettings.functions, job_timeout=arq_worker.WorkerSettings.job_timeout,
+                  redis_pool=AsyncMock(), handle_signals=False)
+
+
+def test_a_whole_course_fits_in_the_time_limit(worker):
+    """On a CPU a lesson takes minutes; one model call alone may wait for five."""
+    sixty_lessons = 60 * 15 * 60
+    assert worker.functions["generate_course_content"].timeout_s > sixty_lessons
+    assert worker.functions["generate_course_outline"].timeout_s > sixty_lessons
+
+
+def test_the_queue_does_not_restart_a_closed_run(worker):
+    """The reviewer may already have started another one."""
+    assert worker.functions["generate_course_outline"].max_tries == 1
+    assert worker.functions["generate_course_content"].max_tries == 1
 
 
 # ---------------------------------------------------------------------------
