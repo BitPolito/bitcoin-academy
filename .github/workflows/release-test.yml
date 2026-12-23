@@ -15,7 +15,8 @@ permissions:
 
 concurrency:
   group: release-test-${{ github.ref }}
-  cancel-in-progress: true
+  # A run takes hours: a new push waits for it instead of throwing it away.
+  cancel-in-progress: false
 
 jobs:
   release-test:
