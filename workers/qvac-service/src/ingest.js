@@ -38,7 +38,7 @@ function enqueue(task) {
 
 /**
  * Reads a JSONL file from the Python ingestion pipeline and indexes
- * paragraph-level chunks into a QVAC HyperDB workspace.
+ * paragraph-level chunks into a QVAC workspace.
  *
  * Only PARAGRAPH chunks are indexed — SECTION and MICRO chunks exist for
  * context expansion in the Python side but are not retrieval units here.

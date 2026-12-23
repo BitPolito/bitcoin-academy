@@ -132,6 +132,11 @@ compression and the context token budget stay in the chat layer. For `compare` a
 question that names two sides ("A vs B", "difference between A and B") gives one search for each
 side, and each side gets half of the evidence budget.
 
+QVAC keeps the vectors in a TurboVec index (`workers/qvac-service/qvac.config.json`), which gives the
+same results every time the same documents are ingested. The index `@qvac/rag` uses without this
+setting searches 3 groups of vectors out of 16, formed from a random start. A course ingested before
+the change has no vectors in the new index, so keyword search works alone until "Reindex all".
+
 The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
 change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
 one, so courses need no reindex.

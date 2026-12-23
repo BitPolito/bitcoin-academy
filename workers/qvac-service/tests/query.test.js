@@ -8,6 +8,7 @@
  */
 import { describe, it, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 // ---------------------------------------------------------------------------
 // SDK mock
@@ -178,11 +179,6 @@ describe("retrieveChunks", () => {
     assert.equal(arg.topK, 10);
   });
 
-  it("searches all 16 groups of the vector index", async () => {
-    await retrieveChunks("UTXO question", "BTC_WS");
-    assert.equal(mockRagSearch.mock.calls[0].arguments[0].n, 16);
-  });
-
   it("returns { chunks } array", async () => {
     const result = await retrieveChunks("What is Bitcoin?", "WS1");
     assert.ok("chunks" in result, "result must have chunks field");
@@ -320,4 +316,9 @@ describe("queryRag — LLM-enabled path contract", () => {
     // The assertion is enforced by the token-stream test above.
     assert.ok(true, "LLM path tested via token-stream concatenation test");
   });
+});
+
+it("the vectors are in the index that gives the same results at every ingestion", () => {
+  const config = readFileSync(new URL("../qvac.config.json", import.meta.url), "utf-8");
+  assert.equal(JSON.parse(config).ragTurbovec, true);
 });

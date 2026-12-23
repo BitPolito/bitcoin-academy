@@ -1199,7 +1199,7 @@ def _write_jsonl(chunks: list[dict], document_id: str) -> Path:
 # ---------------------------------------------------------------------------
 
 def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str:
-    """POST the JSONL path to QVAC for embedding + HyperDB indexing.
+    """POST the JSONL path to QVAC for embedding + indexing.
 
     Returns the document's indexing_status: "indexed" on success,
     "qvac_pending" when QVAC is unreachable or its models are not ready
