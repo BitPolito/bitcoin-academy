@@ -465,8 +465,9 @@ def test_document_waits_in_the_queue_until_a_worker_starts(api, qvac, monkeypatc
     jobs = []
 
     class Queue:
-        async def enqueue_job(self, name, **kwargs):
+        async def enqueue_job(self, name, _job_id=None, **kwargs):
             jobs.append((name, kwargs))
+            return _job_id or name  # like arq: None would mean the write is uncertain
 
     monkeypatch.setattr(api.client.app.state, "arq_pool", Queue(), raising=False)
     doc_id = api.upload(NOTES.filename, NOTES.read())
