@@ -76,13 +76,22 @@ def test_unchanged_quality_passes(run):
     assert "PASS" in out
 
 
-def test_noise_within_the_threshold_passes(gate, run):
-    # One of 20 queries losing everything is a mean drop of 0.05 in one of two
-    # runs: 0.025 overall, inside the threshold.
+def test_noise_within_the_threshold_passes(run):
+    # One of 20 queries loses everything in one run of three: 0.017 on the mean.
     noisy = report(q3=result("q3", [False] * 10))
-    code, _ = run([report()], [report(), noisy])
-    assert 0.025 < gate.MAX_DROP
+    code, _ = run([report()], [report(), report(), noisy])
     assert code == 0
+
+
+def test_one_question_of_the_technical_set_can_never_fail_the_gate_alone(gate):
+    questions = len(json.loads(gate.BASELINE.read_text(encoding="utf-8"))["relevance"])
+    assert 1 / questions < gate.MAX_DROP
+
+
+def test_a_small_drop_spread_over_the_questions_fails(run):
+    # Losing only the last of ten relevant passages costs about 0.06 per question.
+    code, _ = run([report()], [report([True] * 9 + [False])] * 3)
+    assert code == 1
 
 
 def test_an_aggregate_drop_beyond_the_threshold_fails(run):

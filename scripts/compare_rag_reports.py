@@ -23,9 +23,9 @@ from statistics import mean, stdev
 
 BASELINE = Path(__file__).resolve().parents[1] / "services/ai/tests/data/rag_baseline_technical.json"
 
-# Three standard errors of a three-run mean, from five unchanged runs
-# (standard deviation 0.025). See docs/rag-quality-gate.md before changing it.
-MAX_DROP = 0.045
+# Above three standard errors of a three-run mean (0.021, from five unchanged
+# runs) and above the weight of one question (1/41). See docs/rag-quality-gate.md.
+MAX_DROP = 0.025
 TOP_K = 10
 SHOWN_QUERIES = 10
 
