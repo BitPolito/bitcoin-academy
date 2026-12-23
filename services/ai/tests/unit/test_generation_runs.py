@@ -346,8 +346,8 @@ _PASS = {"faithful": True, "issues": []}
 _NO_QUIZ = {"questions": [], "trace": {}}
 
 
-async def _generate_content(db, *answers, quiz=_NO_QUIZ, lesson_ids=None) -> GenerationRun:
-    with patch("app.services.lesson_service.generate_json", AsyncMock(side_effect=answers)), \
+async def _generate_content(db, *answers, side_effect=None, quiz=_NO_QUIZ, lesson_ids=None) -> GenerationRun:
+    with patch("app.services.lesson_service.generate_json", AsyncMock(side_effect=side_effect or answers)), \
          patch("app.services.quiz_generation.quiz_harness.run", AsyncMock(return_value=quiz)):
         await lesson_service.generate_course_content(course_id="c", db=db, run_id="run", lesson_ids=lesson_ids)
     db.expire_all()
@@ -449,3 +449,69 @@ async def test_an_edit_saved_while_the_lesson_is_written_wins(db, course):
 
     db.expire_all()
     assert db.get(Lesson, "l1").content == "By hand"
+
+
+def _reviewer(db) -> Session:
+    """The session of another request, as in the API."""
+    return Session(db.get_bind(), autoflush=False)
+
+
+async def test_an_edit_and_a_rename_before_the_lesson_is_reached_are_kept(db, course):
+    def edit_next_lesson(*_args, **_kwargs):
+        with _reviewer(db) as session:
+            session.get(Lesson, "l2").content = "By hand"
+            session.commit()
+            apply_action(session, "c", OutlineActionBody(action="rename_lesson", lesson_id="l2", title="New"))
+        return _CONTENT
+
+    answers = iter([edit_next_lesson, lambda *a, **k: _PASS, lambda *a, **k: _CONTENT, lambda *a, **k: _PASS])
+    await _generate_content(db, side_effect=lambda *a, **k: next(answers)(*a, **k))
+
+    assert db.get(Lesson, "l2").content == "By hand"
+
+
+async def test_a_lesson_approved_while_the_model_fails_stays_approved(db, course):
+    def approve_then_fail(*_args, **_kwargs):
+        with _reviewer(db) as session:
+            lesson = session.get(Lesson, "l1")
+            lesson.content, lesson.status = "By hand", "published"
+            session.commit()
+        raise StructuredGenerationError("not JSON")
+
+    await _generate_content(db, side_effect=approve_then_fail, lesson_ids=["l1"])
+
+    lesson = db.get(Lesson, "l1")
+    assert (lesson.content, lesson.status) == ("By hand", "published")
+
+
+@pytest.mark.parametrize("deleted_during", ["content", "quiz"])
+async def test_the_lesson_being_written_can_be_deleted(db, course, deleted_during):
+    def delete_current():
+        with _reviewer(db) as session:
+            if session.get(Lesson, "l1"):
+                apply_action(session, "c", OutlineActionBody(action="delete_lesson", lesson_id="l1"))
+
+    calls = 0
+
+    def answer(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1 and deleted_during == "content":
+            delete_current()
+            raise StructuredGenerationError("not JSON")
+        is_content = calls % 2 == (0 if deleted_during == "content" else 1)
+        return _CONTENT if is_content else _PASS
+
+    async def quiz(*_args, **_kwargs):
+        delete_current()
+        return {"questions": [{"prompt": "Q?", "correct_key": "A", "options": [
+            {"key": "A", "text": "x"}, {"key": "B", "text": "y"}]}], "trace": {}}
+
+    with patch("app.services.lesson_service.generate_json", AsyncMock(side_effect=answer)), \
+         patch("app.services.quiz_generation.quiz_harness.run",
+               quiz if deleted_during == "quiz" else AsyncMock(return_value=_NO_QUIZ)):
+        await lesson_service.generate_course_content(course_id="c", db=db, run_id="run")
+
+    db.expire_all()
+    assert db.get(GenerationRun, "run").status == GenerationRunStatus.DONE
+    assert "Blocks hold transactions" in db.get(Lesson, "l2").content

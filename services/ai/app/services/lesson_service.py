@@ -276,13 +276,23 @@ def _persist_quiz(lesson: Lesson, quiz_data: Dict[str, Any], db: Session) -> Opt
 # Single-lesson orchestrator
 # ---------------------------------------------------------------------------
 
-async def process_lesson(lesson_id: str, db: Session) -> str:
+def _changed_since(initial_content: Optional[str], lesson_id: str, db: Session) -> bool:
+    """Whether someone wrote or deleted the lesson during a model call, which takes minutes."""
+    stored = db.query(Lesson.content).filter(Lesson.id == lesson_id).first()
+    if stored is not None and stored.content == initial_content:
+        return False
+    logger.info("lesson %s: changed during generation — keeping the stored version", lesson_id)
+    return True
+
+
+async def process_lesson(lesson_id: str, db: Session, replace_edited: bool = False) -> str:
     """Generate content, run groundedness judge, generate quiz for one lesson.
 
     Returns the final lesson status: "published", "needs_review", or "skipped".
     The lesson is skipped if:
       - it no longer exists
       - its content_hash is unchanged (already generated from the same sources)
+      - its content was edited by hand, unless *replace_edited* is set
     """
     lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
     if lesson is None:
@@ -290,6 +300,10 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
         return "skipped"
 
     initial_content = lesson.content
+    title = lesson.title  # the row may be gone at the end
+    if lesson.is_human_modified and initial_content and not replace_edited:
+        logger.info("lesson %s: edited by hand — skipping", lesson_id)
+        return "skipped"
 
     # ---- Cache check ----
     current_hash = compute_content_hash(lesson)
@@ -312,6 +326,8 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
         raise
     except StructuredGenerationError as exc:
         logger.warning("lesson %s: content generation failed: %s", lesson_id, exc)
+        if _changed_since(initial_content, lesson_id, db):
+            return "skipped"
         lesson.status = "needs_review"
         db.commit()
         return "needs_review"
@@ -322,6 +338,8 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     self_check = result.get("self_check", [])
 
     if not content.strip():
+        if _changed_since(initial_content, lesson_id, db):
+            return "skipped"
         lesson.status = "needs_review"
         db.commit()
         return "needs_review"
@@ -364,10 +382,7 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     faithful = faithful and not issues
     final_status = "published" if faithful else "needs_review"
 
-    # The model takes minutes: someone may have written or deleted the lesson meanwhile.
-    stored = db.query(Lesson.content).filter(Lesson.id == lesson_id).first()
-    if stored is None or stored.content != initial_content:
-        logger.info("lesson %s: changed during generation — keeping the stored version", lesson_id)
+    if _changed_since(initial_content, lesson_id, db):
         return "skipped"
 
     # ---- Persist content ----
@@ -398,7 +413,7 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     logger.info(
         "lesson %s (%s): status=%s faithful=%s",
         lesson_id,
-        lesson.title[:40],
+        title[:40],
         final_status,
         faithful,
     )
@@ -447,7 +462,8 @@ async def generate_course_content(
         db.commit()
     else:
         # Content edited by hand is replaced only when its lesson is named explicitly
-        # (the API asks for confirmation then).
+        # (the API asks for confirmation then). process_lesson checks it again, for the
+        # edits made during the run.
         lessons = [
             lesson for lesson in query.filter(Chapter.status == "draft").all()
             if not (lesson.is_human_modified and lesson.content)
@@ -470,7 +486,7 @@ async def generate_course_content(
     for idx, lesson_id in enumerate(pending_ids):
         _update_run(run, db, GenerationRunStatus.RUNNING, f"lesson_{idx + 1}/{total}")
         try:
-            result = await process_lesson(lesson_id, db)
+            result = await process_lesson(lesson_id, db, replace_edited=bool(lesson_ids))
             if result == "published":
                 published += 1
             elif result == "needs_review":
