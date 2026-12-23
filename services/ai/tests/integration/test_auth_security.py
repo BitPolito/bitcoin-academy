@@ -173,6 +173,17 @@ class TestCredentialDisclosure:
         assert "password_hash" not in body
         assert VALID_PASSWORD not in body
 
+    def test_two_simultaneous_registrations_report_a_conflict(self, monkeypatch):
+        """Both requests pass the existence check; the unique index stops the second."""
+        _register("race@example.com")
+        monkeypatch.setattr(UserRepository, "email_exists", lambda self, email: False)
+
+        response = client.post(
+            "/api/auth/register", json={"email": "race@example.com", "password": VALID_PASSWORD}
+        )
+
+        assert response.status_code == 409, response.text
+
     def test_registering_a_duplicate_email_is_rejected(self):
         _register("locktest@example.com")
         duplicate = client.post(

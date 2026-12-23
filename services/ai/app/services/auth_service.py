@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import (
@@ -68,12 +69,20 @@ class AuthService:
         hashed_password = get_password_hash(request.password)
 
         # Create the user
-        user = self.user_repo.create(
-            email=request.email,
-            hashed_password=hashed_password,
-            display_name=request.display_name,
-            role=UserRole.STUDENT,
-        )
+        try:
+            user = self.user_repo.create(
+                email=request.email,
+                hashed_password=hashed_password,
+                display_name=request.display_name,
+                role=UserRole.STUDENT,
+            )
+        except IntegrityError as exc:
+            # A simultaneous registration took the email after the check above.
+            self.db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A user with this email already exists",
+            ) from exc
 
         # Generate tokens
         tokens = self._create_tokens(user)
