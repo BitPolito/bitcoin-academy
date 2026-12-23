@@ -55,7 +55,7 @@ beforeEach(async () => {
   (getCourse as jest.Mock).mockResolvedValue({ id: 'course-1', title: 'Course' });
   api.getOutline.mockResolvedValue({
     course_id: 'course-1',
-    chapters: [{ id: 'chapter-1', title: 'Chapter', lessons: [inOutline('A'), inOutline('B')] }],
+    chapters: [{ id: 'chapter-1', title: 'Chapter', status: 'draft', lessons: [inOutline('A'), inOutline('B')] }],
   } as unknown as courseBuilder.OutlineResponse);
   api.getLessonContent.mockImplementation(async (id) => content(id));
   render(<CourseReviewPage />);
@@ -150,6 +150,27 @@ it('keeps unsaved text when a generation ends, and does not approve the text it 
   expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
 });
 
+it('shows the text that a generation wrote before it failed', async () => {
+  open('A');
+  await screen.findByDisplayValue('Text of A');
+  api.getLessonContent.mockResolvedValue(content('A', 'Generated text'));
+
+  await runGeneration('Generate content', 'error');
+
+  expect(editor()).toHaveValue('Generated text');
+});
+
+it('keeps unsaved text after the regeneration of this lesson and then of all', async () => {
+  open('A');
+  await screen.findByDisplayValue('Text of A');
+  await runGeneration('↺ Regenerate', 'done');
+  type('My notes');
+
+  await runGeneration('Generate content', 'done');
+
+  expect(editor()).toHaveValue('My notes');
+});
+
 describe('regenerating a lesson with unsaved text', () => {
   beforeEach(async () => {
     open('A');
@@ -169,6 +190,12 @@ describe('regenerating a lesson with unsaved text', () => {
     jest.spyOn(window, 'confirm').mockReturnValue(true);
     await runGeneration('↺ Regenerate', 'done');
     expect(editor()).toHaveValue('Generated text');
+  });
+
+  it('keeps what is typed while it runs', async () => {
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+    await runGeneration('↺ Regenerate', 'done', () => type('Typed meanwhile'));
+    expect(editor()).toHaveValue('Typed meanwhile');
   });
 
   it('keeps the unsaved text when it fails', async () => {
