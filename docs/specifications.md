@@ -422,14 +422,15 @@ asks to confirm; a visitor who is not signed in signs in or signs up first and c
 wrong link, a replaced one and the one of a private course get the same `404`, and a user can try 20
 links per minute. The link keeps working while the course is open.
 
-Who manages the course sees the name and email address of the enrolled students, as the page tells
-them before they enrol, and can remove one or replace the link. Changing the setting or the link
-keeps the students already enrolled. A removed student can enrol again while the course is open, or
+Who manages the course sees the name and email address of the enrolled students, and can remove one
+or replace the link. The page tells students this before they enrol; those enrolled by the migration
+were not told. Changing the setting or the link keeps the students already enrolled. Making a course
+private discards its link. A removed student can enrol again while the course is open, or
 with a link that still works: replace the link to prevent it. Only who manages the course receives
 the link from the API.
 
 Migration `0012` makes every existing course private and enrols the students who already have
-progress, attempts or a certificate in it.
+progress, attempts or a certificate in it. Instructors and admins are not enrolled.
 
 Reading uses `require_course_reader` and `check_course_reader` in
 `app/middleware/course_access.py`. `tests/integration/test_course_access.py` takes the endpoints from

@@ -21,7 +21,7 @@ from app.core.config import create_access_token
 from app.core.errors import register_exception_handlers
 from app.db.models import Course, CourseDocument, Section, UserRole
 from app.db.session import get_db
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 
 @pytest.fixture
@@ -222,6 +222,24 @@ def test_pipeline_health_reports_index_and_upload_state(debug_client):
     response = debug_client.get("/api/debug/pipeline/health")
     assert response.status_code == 200
     assert isinstance(response.json(), dict)
+
+
+def test_pipeline_health_names_only_the_courses_the_caller_can_read(
+    debug_client, db, tmp_path, monkeypatch
+):
+    mine, other = make_course_with_lessons(db)[0], make_course_with_lessons(db)[0]
+    student = make_user(db)
+    enrol(db, student, mine)
+    for course in (mine, other):
+        (tmp_path / f"{course.id}_bm25.pkl").touch()
+    monkeypatch.setattr("app.services.hybrid_search._QVAC_INGEST_DIR", tmp_path)
+    token = create_access_token(student.id, student.email, "student")
+
+    response = debug_client.get(
+        "/api/debug/pipeline/health", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert response.json()["bm25_indexes"] == [mine.id]
 
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,8 @@ def get_settings(db: Session, course: Course) -> EnrolmentSettingsSchema:
 
 def set_access(db: Session, course: Course, access: CourseAccess) -> None:
     course.access = access
+    if access == "private":
+        course.join_code = None  # a shared link must not work again when the course reopens
     if access == "link" and course.join_code is None:
         course.join_code = _new_code()
     db.commit()

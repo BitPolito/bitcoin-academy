@@ -212,11 +212,20 @@ def test_a_student_who_does_not_exist_is_not_enrolled_silently(db, course):
         enrolment_repo.add_student(db, course.id, "nobody")
 
 
+def test_a_link_stops_working_for_good_when_the_course_becomes_private(set_access):
+    old = set_access("link")["join_code"]
+    assert set_access("private")["join_code"] is None
+    assert set_access("link")["join_code"] not in (None, old)
+
+
 def test_guessing_links_is_limited(call, db):
     student = make_user(db)
     limiter.reset()
     try:
-        answers = [call("POST", f"/join/guess-{i}", student).status_code for i in range(21)]
+        answers = [
+            call(method, f"/join/guess-{i}", student).status_code
+            for i, method in enumerate(["GET", "POST"] * 10 + ["GET"])
+        ]
     finally:
         limiter.reset()
     assert answers == [404] * 20 + [429]

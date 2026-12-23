@@ -13,6 +13,7 @@ import { useToast } from '@/components/ui/Toast';
 import { EditCourseModal } from '@/components/courses/EditCourseModal';
 import { EnrolmentModal } from '@/components/courses/EnrolmentModal';
 import { ApiError } from '@/lib/api';
+import { COURSE_NOT_FOUND } from '@/lib/services/enrolment';
 import { canEditCourse } from '@/lib/auth/roles';
 
 type DocFilter = 'all' | 'ready' | 'processing' | 'error';
@@ -263,7 +264,7 @@ export default function CourseWorkspacePage() {
       } catch (err) {
         setError(
           err instanceof ApiError && err.status === 404
-            ? 'This course does not exist, or you are not enrolled in it. Ask its owner for the link.'
+            ? COURSE_NOT_FOUND
             : err instanceof Error
               ? err.message
               : 'Failed to load course'

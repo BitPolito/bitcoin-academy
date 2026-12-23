@@ -35,6 +35,7 @@ COURSE_IDS = {"course_id", "document_id", "chapter_id", "lesson_id", "quiz_id", 
 # Other names for them.
 ALIASES = {
     "doc_ids": "document_id",
+    "id": "chapter_id",  # in the body of an outline, a chapter or a lesson
     "lesson_ids": "lesson_id",
     "ordered_ids": "chapter_id",
     "target_chapter_id": "chapter_id",
@@ -82,13 +83,24 @@ def _body_fields(operation: dict) -> tuple[dict[str, dict], list[str]]:
     return schema.get("properties", {}), schema.get("required", [])
 
 
+def _field_names(schema: dict, seen: frozenset[str] = frozenset()) -> set[str]:
+    """The fields of a body, also inside its objects and lists."""
+    if "$ref" in schema:
+        if schema["$ref"] in seen:
+            return set()
+        return _field_names(_resolve(schema), seen | {schema["$ref"]})
+    names = set(schema.get("properties", {}))
+    parts = [*schema.get("properties", {}).values(), schema.get("items"),
+             schema.get("additionalProperties"),
+             *(part for key in ("anyOf", "oneOf", "allOf") for part in schema.get(key, []))]
+    return names.union(*(_field_names(part, seen) for part in parts if isinstance(part, dict)))
+
+
 def _id_names(operation: dict) -> set[str]:
-    names = {
-        *_parameters(operation, "path"),
-        *_parameters(operation, "query"),
-        *_body_fields(operation)[0],
-    }
-    return {name for name in names if re.search(r"_ids?$", name)}
+    names = {*_parameters(operation, "path"), *_parameters(operation, "query")}
+    for body in operation.get("requestBody", {}).get("content", {}).values():
+        names |= _field_names(body["schema"])
+    return {name for name in names if re.search(r"(^|_)ids?$", name)}
 
 
 OPERATIONS = {

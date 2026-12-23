@@ -170,6 +170,8 @@ def test_students_who_already_used_a_course_are_enrolled_in_it(migrated):
                      "lesson-quiz", "chapter-test", "twice", "new"):
             run("INSERT INTO app_user (id, email, role) "
                 f"VALUES ('{user}', '{user}@example.com', 'student')")
+        run("INSERT INTO app_user (id, email, role) VALUES "
+            "('teacher', 'teacher@example.com', 'instructor'), ('boss', 'boss@example.com', 'admin')")
         for course, active, owner in (("c", 1, "'owner'"), ("deleted", 0, "'owner'"),
                                       ("ownerless", 1, "NULL"), ("unused", 1, "'owner'")):
             run("INSERT INTO course (id, section_id, title, is_active, owner_id) "
@@ -184,7 +186,8 @@ def test_students_who_already_used_a_course_are_enrolled_in_it(migrated):
         run("INSERT INTO chapter_test_quiz (chapter_test_id, quiz_id) VALUES ('t', 'qt')")
 
         run("INSERT INTO user_course_progress (user_id, course_id) VALUES ('course', 'c'), "
-            "('twice', 'c'), ('owner', 'c'), ('new', 'deleted'), ('course', 'ownerless')")
+            "('twice', 'c'), ('owner', 'c'), ('new', 'deleted'), ('course', 'ownerless'), "
+            "('teacher', 'c'), ('boss', 'c')")
         run("INSERT INTO user_chapter_progress (user_id, chapter_id) VALUES ('chapter', 'h')")
         run("INSERT INTO user_lesson_progress (user_id, lesson_id) "
             "VALUES ('lesson', 'l'), ('twice', 'l')")

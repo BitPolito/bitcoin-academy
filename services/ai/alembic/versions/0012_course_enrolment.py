@@ -2,8 +2,8 @@
 
 Students who already have progress, attempts or a certificate in a course are
 enrolled in it, so that they can still read it. Deleted courses are left out,
-and so are owners, who read their course without an enrolment. Existing courses
-start as private.
+and so are owners, instructors and admins, who read a course without an
+enrolment. Existing courses start as private.
 
 Revision ID: 0012
 Revises: 0011
@@ -43,7 +43,8 @@ FROM (
 ) AS seen
 JOIN app_user ON app_user.id = seen.user_id
 JOIN course ON course.id = seen.course_id
-WHERE course.is_active AND (course.owner_id IS NULL OR course.owner_id <> seen.user_id)
+WHERE course.is_active AND app_user.role NOT IN ('instructor', 'admin')
+    AND (course.owner_id IS NULL OR course.owner_id <> seen.user_id)
 """
 
 

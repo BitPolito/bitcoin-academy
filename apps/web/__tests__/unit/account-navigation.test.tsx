@@ -27,8 +27,12 @@ it('does not offer sign out without a session', () => {
   expect(screen.queryByRole('button', { name: /sign out/i })).not.toBeInTheDocument();
 });
 
-it('ends the browser session when refresh is rejected', () => {
+it.each([
+  ['/join/abc', '/login?callbackUrl=%2Fjoin%2Fabc'],
+  ['/login?callbackUrl=%2Fcourses', '/login?callbackUrl=%2Fcourses'],
+])('ends a session that cannot be renewed on %s and comes back to it', (page, callbackUrl) => {
+  window.history.replaceState(null, '', page);
   (useSession as jest.Mock).mockReturnValue({ data: { error: 'RefreshAccessTokenError' } });
   render(<SessionErrorGuard />);
-  expect(signOut).toHaveBeenCalledWith({ callbackUrl: '/login' });
+  expect(signOut).toHaveBeenCalledWith({ callbackUrl });
 });

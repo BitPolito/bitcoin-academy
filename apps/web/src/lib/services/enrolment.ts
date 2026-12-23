@@ -1,6 +1,9 @@
 import { apiFetch } from '@/lib/api';
 import type { Course } from '@/lib/services/courses';
 
+export const COURSE_NOT_FOUND =
+  'This course does not exist, or you are not enrolled in it. Ask its owner for the link.';
+
 export type CourseAccess = 'private' | 'link' | 'open';
 
 export interface EnrolledStudent {
