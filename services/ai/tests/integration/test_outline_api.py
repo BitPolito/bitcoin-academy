@@ -126,7 +126,9 @@ def student_headers(db) -> dict:
 
 @pytest.mark.integration
 def test_get_outline_empty(client, db, auth_headers):
-    course, _ = make_course_with_lessons(db)
+    course, _ = make_course_with_lessons(db, n_lessons=0)
+    db.query(Chapter).delete()
+    db.commit()
 
     resp = client.get(f"/api/courses/{course.id}/outline", headers=auth_headers)
     assert resp.status_code == 200
@@ -136,22 +138,22 @@ def test_get_outline_empty(client, db, auth_headers):
 
 
 # ---------------------------------------------------------------------------
-# GET /api/courses/{id}/outline — with draft chapters
+# GET /api/courses/{id}/outline — with chapters
 # ---------------------------------------------------------------------------
 
 @pytest.mark.integration
-def test_get_outline_returns_draft_chapters(client, db, auth_headers):
+def test_get_outline_returns_draft_and_published_chapters(client, db, auth_headers):
+    """After publishing, the review page still builds the chapter tests and corrects the lessons."""
     course, _ = make_course_with_lessons(db)
-    chapter, lesson = _make_draft_chapter(db, course.id)
+    _make_draft_chapter(db, course.id, order_index=1)
 
     resp = client.get(f"/api/courses/{course.id}/outline", headers=auth_headers)
     assert resp.status_code == 200
-    body = resp.json()
-    assert len(body["chapters"]) == 1
-    assert body["chapters"][0]["title"] == "Draft Chapter"
-    assert body["chapters"][0]["status"] == "draft"
-    assert len(body["chapters"][0]["lessons"]) == 1
-    assert body["chapters"][0]["lessons"][0]["source_refs"] == ["chunk1"]
+    published, draft = resp.json()["chapters"]
+    assert (published["title"], published["status"]) == ("Test Chapter", "published")
+    assert (draft["title"], draft["status"]) == ("Draft Chapter", "draft")
+    assert len(draft["lessons"]) == 1
+    assert draft["lessons"][0]["source_refs"] == ["chunk1"]
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +281,7 @@ def test_generate_outline_rejects_doc_ids_from_another_course(client, db, auth_h
 @pytest.mark.integration
 def test_patch_outline_renames_chapter(client, db, auth_headers):
     course, _ = make_course_with_lessons(db)
-    chapter, lesson = _make_draft_chapter(db, course.id)
+    chapter, lesson = _make_draft_chapter(db, course.id, order_index=1)
 
     resp = client.patch(
         f"/api/courses/{course.id}/outline",
@@ -298,8 +300,8 @@ def test_patch_outline_renames_chapter(client, db, auth_headers):
     )
     assert resp.status_code == 200
     body = resp.json()
-    assert body["chapters"][0]["title"] == "Renamed Chapter"
-    assert body["chapters"][0]["lessons"][0]["title"] == "Renamed Lesson"
+    assert body["chapters"][1]["title"] == "Renamed Chapter"
+    assert body["chapters"][1]["lessons"][0]["title"] == "Renamed Lesson"
 
 
 # ---------------------------------------------------------------------------
@@ -411,7 +413,7 @@ def test_patch_outline_deletes_chapter(client, db, auth_headers):
         json={"chapters": [{"id": chapter.id, "delete": True, "lessons": []}]},
     )
     assert resp.status_code == 200
-    assert resp.json()["chapters"] == []
+    assert [ch["title"] for ch in resp.json()["chapters"]] == ["Test Chapter"]
 
     assert db.query(Chapter).filter(Chapter.id == chapter.id).first() is None
     assert db.query(Lesson).filter(Lesson.id == lesson.id).first() is None

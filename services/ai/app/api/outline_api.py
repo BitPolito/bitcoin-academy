@@ -18,6 +18,7 @@ from app.core.errors import NotFoundError, ValidationError_
 from app.core.rate_limit import limiter
 from app.db.models import (
     Chapter,
+    Course,
     CourseDocument,
     DocumentStatus,
     GenerationRun,
@@ -104,6 +105,24 @@ def _latest_run(course_id: str, db: Session) -> GenerationRunSchema | None:
     if run is None:
         return None
     return GenerationRunSchema.model_validate(run)
+
+
+def _outline(course: Course, db: Session) -> OutlineResponse:
+    """The whole outline: published chapters are reviewed, corrected and given a test here too."""
+    chapters = (
+        db.query(Chapter)
+        .filter(Chapter.course_id == course.id)
+        .order_by(Chapter.order_index)
+        .all()
+    )
+    return OutlineResponse(
+        course_id=course.id,
+        run_id=_latest_run_id(course.id, db),
+        chapters=[_chapter_to_schema(ch, db) for ch in chapters],
+        is_stale=course.outline_stale,
+        stale_reason=course.outline_stale_reason,
+        generation_run=_latest_run(course.id, db),
+    )
 
 
 async def _run_outline_bg(course_id: str, doc_ids: list, run_id: str) -> None:
@@ -215,7 +234,7 @@ async def generate_outline(
 @router.get(
     "/courses/{course_id}/outline",
     response_model=OutlineResponse,
-    summary="Get the draft course outline (chapters + lessons)",
+    summary="Get the course outline: draft and published chapters with their lessons",
 )
 def get_outline(
     course_id: str = Path(..., min_length=1, max_length=36),
@@ -227,24 +246,7 @@ def get_outline(
     if course is None:
         raise NotFoundError("Course", course_id)
 
-    chapters = (
-        db.query(Chapter)
-        .filter(
-            Chapter.course_id == course_id,
-            (Chapter.status == "draft") | (Chapter.is_stale == True),
-        )
-        .order_by(Chapter.order_index)
-        .all()
-    )
-
-    return OutlineResponse(
-        course_id=course_id,
-        run_id=_latest_run_id(course_id, db),
-        chapters=[_chapter_to_schema(ch, db) for ch in chapters],
-        is_stale=course.outline_stale,
-        stale_reason=course.outline_stale_reason,
-        generation_run=_latest_run(course_id, db),
-    )
+    return _outline(course, db)
 
 
 # ---------------------------------------------------------------------------
@@ -314,21 +316,7 @@ def patch_outline(
 
     db.commit()
 
-    # Return updated outline
-    chapters = (
-        db.query(Chapter)
-        .filter(Chapter.course_id == course_id, Chapter.status == "draft")
-        .order_by(Chapter.order_index)
-        .all()
-    )
-    return OutlineResponse(
-        course_id=course_id,
-        run_id=_latest_run_id(course_id, db),
-        chapters=[_chapter_to_schema(ch, db) for ch in chapters],
-        is_stale=course.outline_stale,
-        stale_reason=course.outline_stale_reason,
-        generation_run=_latest_run(course_id, db),
-    )
+    return _outline(course, db)
 
 
 @router.post(
@@ -349,20 +337,7 @@ def edit_outline(
     from app.services.outline_edit_service import apply_action
 
     apply_action(db, course_id, body)
-    chapters = (
-        db.query(Chapter)
-        .filter(Chapter.course_id == course_id)
-        .order_by(Chapter.order_index)
-        .all()
-    )
-    return OutlineResponse(
-        course_id=course_id,
-        run_id=_latest_run_id(course_id, db),
-        chapters=[_chapter_to_schema(ch, db) for ch in chapters],
-        is_stale=course.outline_stale,
-        stale_reason=course.outline_stale_reason,
-        generation_run=_latest_run(course_id, db),
-    )
+    return _outline(course, db)
 
 
 # ---------------------------------------------------------------------------
