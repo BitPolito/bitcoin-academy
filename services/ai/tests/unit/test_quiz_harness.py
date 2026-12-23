@@ -142,12 +142,14 @@ async def test_generate_one_includes_feedback_in_prompt_when_repairing():
 
 
 @pytest.mark.asyncio
-async def test_generate_one_returns_none_on_structured_generation_error():
+async def test_generate_one_logs_why_the_model_gave_no_question(caplog):
     with patch("app.services.quiz_harness.generate_json", new_callable=AsyncMock) as mock_gj:
-        mock_gj.side_effect = StructuredGenerationError("bad schema")
+        mock_gj.side_effect = StructuredGenerationError("bad schema", errors=["$.options: 3 items"])
         question = await _generate_one(_TARGET, _CONTEXT)
 
     assert question is None
+    assert "bad schema" in caplog.text
+    assert "$.options: 3 items" in caplog.text
 
 
 @pytest.mark.asyncio

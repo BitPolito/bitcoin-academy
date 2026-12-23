@@ -194,12 +194,15 @@ async def _generate_one(
             generation_params={"temp": 0.3},
             task_type="content_gen",
         )
-    except (StructuredGenerationError, httpx.HTTPError):
+    except (StructuredGenerationError, httpx.HTTPError) as exc:
+        logger.warning("Quiz question not generated: %s %s", exc, getattr(exc, "errors", ""))
         return None
 
     # The JSON schema cannot require distinct letters: with a repeated one the
     # question would show two correct answers, or none.
-    if len({option["key"] for option in result["options"]}) != len(result["options"]):
+    keys = [option["key"] for option in result["options"]]
+    if len(set(keys)) != len(keys):
+        logger.warning("Quiz question dropped: option letters %s repeat", keys)
         return None
 
     return {**result, "chunk_id": target["chunk_id"]}
