@@ -136,7 +136,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 1g
           cpus: '2'
 
   arq-worker:
