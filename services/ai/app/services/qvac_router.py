@@ -23,6 +23,22 @@ from app.services.hardware_tier import detect_tier
 
 logger = logging.getLogger(__name__)
 
+# While a generation is queued or running, the worker sends a sign of life every
+# 15 s (HEARTBEAT_MS in server.js) and decides itself when the model hangs. The
+# read timeout is therefore only for a dead worker, and must exceed 15 s.
+GENERATION_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=5.0)
+
+
+def generation_client(base_url: str) -> httpx.AsyncClient:
+    """A client that waits for as long as the model is working.
+
+    The header asks for signs of life on the JSON routes too. Callers with a
+    short limit of their own, such as query expansion, do not send it.
+    """
+    return httpx.AsyncClient(
+        base_url=base_url, timeout=GENERATION_TIMEOUT, headers={"X-Wait-For-Model": "true"}
+    )
+
 # hardware tier -> model used for "local" task_types. Tier D has no usable
 # local model (thin client): local task_types fall back to the server.
 TIER_MODEL: Dict[str, str] = {

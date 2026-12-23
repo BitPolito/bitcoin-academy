@@ -52,12 +52,8 @@ _qvac_client = httpx.AsyncClient(
 )
 _routed_retrieval_clients: Dict[str, httpx.AsyncClient] = {}
 
-# Generation client: 120 s read covers Qwen3-4B Q4 on CPU-only hardware for long
-# derivations/comparisons. Kept separate so retrieval timeouts remain tight.
-_qvac_gen_client = httpx.AsyncClient(
-    base_url=_DEFAULT_QVAC_URL,
-    timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
-)
+# Generation client, kept separate so retrieval timeouts remain tight.
+_qvac_gen_client = qvac_router.generation_client(_DEFAULT_QVAC_URL)
 _routed_gen_clients: Dict[str, httpx.AsyncClient] = {}
 
 # StudyAction -> inference ladder task_type. QUIZ is tagged separately
@@ -86,10 +82,7 @@ def _gen_client_for(base_url: str) -> httpx.AsyncClient:
         return _qvac_gen_client
     client = _routed_gen_clients.get(base_url)
     if client is None:
-        client = httpx.AsyncClient(
-            base_url=base_url,
-            timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
-        )
+        client = qvac_router.generation_client(base_url)
         _routed_gen_clients[base_url] = client
     return client
 
@@ -575,9 +568,10 @@ async def _stream_generate(
                 raise httpx.RemoteProtocolError("QVAC stream ended without [DONE]")
     except httpx.HTTPError as exc:
         logger.warning("QVAC /stream failed for action '%s': %s", action.value, exc)
-        if tokens_yielded:
-            # Partial stream: propagate so the caller streams what it has but
-            # does NOT persist a truncated answer to the shared semantic cache.
+        if tokens_yielded or not isinstance(exc, (httpx.ConnectError, httpx.HTTPStatusError)):
+            # The generation was running: propagate, so the caller reports it once
+            # instead of repeating the wait with /generate, and does NOT persist a
+            # truncated answer to the shared semantic cache.
             raise
         return
 

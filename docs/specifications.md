@@ -166,8 +166,10 @@ ending without its completion marker or reporting an error is also a failure.
 Partial answers are not cached or reported as completed action results. The UI
 marks the partial output interrupted and offers Retry for the same action and
 question. A browser connection ending without `[DONE]` also triggers this retry
-path instead of silently accepting the truncated answer. Failure before any
-upstream output retains the existing buffered/evidence fallback. During Quiz and
+path instead of silently accepting the truncated answer. A generation that hangs or
+breaks before its first token is reported the same way, without a second attempt.
+A QVAC service that refuses the stream retains the existing buffered/evidence
+fallback. During Quiz and
 Oral generation, the UI shows a progress message and displays the practice cards
 on completion. Interrupted Quiz and Oral streams display the interruption and
 retry option without exposing unfinished questions or answers.
