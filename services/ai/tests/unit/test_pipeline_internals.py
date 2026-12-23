@@ -9,6 +9,7 @@ Parser entry points that require real PDF/PPTX/DOCX libraries are covered in
 tests/integration/test_pipeline_e2e.py; this file covers the pure functions.
 """
 import json
+import time
 
 import pytest
 
@@ -70,6 +71,20 @@ def test_clean_page_removes_detected_boilerplate():
 def test_clean_page_collapses_excess_blank_lines():
     cleaned = pipeline.clean_page("a\n\n\n\n\nb", set())
     assert "\n\n\n" not in cleaned
+
+
+def test_clean_page_removes_a_running_header_after_blank_lines():
+    assert pipeline.clean_page("a\n\n\n  8 | Chapter 1: Introduction\nb", set()) == "a\n\nb"
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("a" + "\n" * 100_000 + "b", id="blank lines"),
+    pytest.param("www." * 25_000, id="addresses"),
+])
+def test_clean_page_takes_a_time_proportional_to_the_text(text):
+    start = time.perf_counter()
+    pipeline.clean_page(text, set())
+    assert time.perf_counter() - start < 3
 
 
 def test_clean_page_without_boilerplate_preserves_content():

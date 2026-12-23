@@ -9,7 +9,7 @@ import re
 import zipfile
 from collections import Counter
 from pathlib import Path
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import IO, Any
 import httpx
 
@@ -29,6 +29,7 @@ SUPPORTED_EXTENSIONS = (".pdf", ".pptx", ".docx", ".md", ".txt")
 MAX_OFFICE_XML_BYTES = 10 * 1024 * 1024
 # Images are compressed already, so a file at the upload limit of 50 MB stays below this.
 MAX_OFFICE_BYTES = 100 * 1024 * 1024
+_DOCX_MAX_COLUMNS = 63  # of a table in Word
 NO_TEXT_ERROR = (
     "No searchable text was extracted from this document. Image-only or scanned PDFs "
     "are not supported (no OCR). Upload a PDF with selectable text."
@@ -225,13 +226,13 @@ def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str
     return [seg for seg in segments if seg]
 
 
-_FIGURE_CAPTION_RE = re.compile(r'_Figure\s+[\d][\d.-]*[^_]*_', re.IGNORECASE)
+_FIGURE_CAPTION_RE = re.compile(r'_Figure\s+\d[^_]*_', re.IGNORECASE)
 
 # Patterns da rimuovere da ogni pagina
 _STRIP_PATTERNS = [
-    re.compile(r'www\.\S+\.ir\b[^\S\n]*', re.IGNORECASE),       # watermark EBooksWorld e simili
-    re.compile(r'www\.\S+\.com/?\s*\n', re.IGNORECASE),          # altri watermark URL inline
-    re.compile(r'^\s*\d+\s*\|\s*Chapter[^\n]*', re.MULTILINE),   # "8 | Chapter 1: Introduction"
+    re.compile(r'www\.\S{1,253}\.ir\b[^\S\n]*', re.IGNORECASE),       # watermark EBooksWorld e simili
+    re.compile(r'www\.\S{1,253}\.com/?\s*\n', re.IGNORECASE),          # altri watermark URL inline
+    re.compile(r'^[^\S\n]*\d+\s*\|\s*Chapter[^\n]*', re.MULTILINE),   # "8 | Chapter 1: Introduction"
     re.compile(r'[­​‌‍﻿]'),                                         # unicode invisibili (soft-hyphen, ZWS, ecc.)
     # PDF running-header artifacts produced by pymupdf4llm for LaTeX books:
     # "## 32"  — even-page running header (just a page number formatted as heading)
@@ -363,10 +364,10 @@ def office_file_fits(source: str | IO[bytes]) -> bool:
     return True
 
 
-def _table_rows(table: Any) -> list[str]:
-    """Markdown rows of a python-pptx or python-docx table, keeping empty cells aligned."""
-    rows = ([" ".join(cell.text.split()) for cell in row.cells] for row in table.rows)
-    return ["| " + " | ".join(cells) + " |" for cells in rows if any(cells)]
+def _table_rows(rows: Iterable[Iterable[str]]) -> list[str]:
+    """Markdown rows of a table, keeping empty cells aligned."""
+    texts = ([" ".join(cell.split()) for cell in row] for row in rows)
+    return ["| " + " | ".join(cells) + " |" for cells in texts if any(cells)]
 
 
 def _extract_pptx_shape_text(
@@ -391,7 +392,7 @@ def _extract_pptx_shape_text(
             if text:
                 parts.append(text)
         elif shape.has_table:
-            parts.extend(_table_rows(shape.table))
+            parts.extend(_table_rows([cell.text for cell in row.cells] for row in shape.table.rows))
         elif hasattr(shape, "shapes"):
             parts.extend(_extract_pptx_shape_text(shape.shapes, skip_shape_id=skip_shape_id))
     return parts
@@ -431,6 +432,31 @@ def parse_pptx_pages(file_path: str) -> tuple[list[dict], int]:
     return slides, len(prs.slides)
 
 
+def _docx_cell_texts(cell: Any) -> Iterator[str]:
+    """Texts of the paragraphs of a cell, and of the tables inside it."""
+    from docx.text.paragraph import Paragraph
+
+    for item in cell.iter_inner_content():
+        if isinstance(item, Paragraph):
+            yield item.text
+        else:
+            for row in item.rows:
+                yield from _docx_row_texts(row)
+
+
+def _docx_row_texts(row: Any) -> Iterator[str]:
+    """Return one text per column. A merged cell has its text in the first one only.
+
+    `row.cells` would repeat the text in every row and column that the cell covers.
+    """
+    from docx.table import _Cell
+
+    for tc in row._tr.tc_lst:
+        is_covered = tc.vMerge == "continue"
+        yield "" if is_covered else " ".join(_docx_cell_texts(_Cell(tc, row.table)))
+        yield from [""] * (min(tc.grid_span, _DOCX_MAX_COLUMNS) - 1)
+
+
 def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
     """python-docx → singola entry [{page=1, text}] (nessun page count affidabile)."""
     from docx import Document
@@ -445,7 +471,7 @@ def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
     lines = []
     for para in doc.iter_inner_content():
         if isinstance(para, Table):
-            rows = _table_rows(para)
+            rows = _table_rows(map(_docx_row_texts, para.rows))
             if rows:
                 lines.append("\n".join(rows))
             continue
@@ -453,10 +479,9 @@ def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
             continue
         style_name = style_names.get(para._p.style, default_name) or ""
         if style_name.startswith("Heading"):
-            try:
-                level = int(style_name.split()[-1])
-            except ValueError:
-                level = 2
+            number = style_name.split()[-1]
+            # Word has nine levels.
+            level = int(number) if len(number) == 1 and number.isdecimal() else 2
             lines.append(f"{'#' * level} {para.text.strip()}")
         else:
             lines.append(para.text.strip())
