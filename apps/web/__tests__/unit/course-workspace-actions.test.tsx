@@ -174,6 +174,14 @@ describe('documents', () => {
     expect(screen.getByText('Open viewer')).toBeDisabled();
   });
 
+  it('does not claim the course is empty when the list cannot be read', async () => {
+    mockDocs.mockRejectedValueOnce(new Error('down'));
+    await open();
+    expect(screen.queryByText('Nessun documento ancora')).not.toBeInTheDocument();
+    await click(within(screen.getByRole('alert')).getByRole('button'));
+    expect(inList('alpha.pdf')).toBeInTheDocument();
+  });
+
   it('appends the next page, and keeps the first when it fails', async () => {
     mockDocs
       .mockResolvedValueOnce({ items: [row('alpha')], next_cursor: 'next' })
@@ -252,6 +260,28 @@ describe('processing', () => {
     expect(screen.queryByText('pages of alpha')).not.toBeInTheDocument();
     await wait(5_000);
     expect(screen.getByText('pages of alpha')).toBeInTheDocument();
+  });
+
+  it('keeps the list on screen during a refresh', async () => {
+    mockDocs.mockResolvedValueOnce(list(active('alpha'))).mockReturnValue(new Promise(() => {}));
+    await open();
+    await wait(5_000);
+    expect(mockDocs).toHaveBeenCalledTimes(2);
+    expect(inList('alpha.pdf')).toBeInTheDocument();
+  });
+
+  it('keeps the list and tries again after a failed refresh', async () => {
+    mockDocs
+      .mockResolvedValueOnce(list(active('alpha')))
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValue(list(row('alpha')));
+    await open();
+    await wait(5_000);
+    expect(inList('alpha.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load the documents.');
+    await wait(5_000);
+    expect(mockDocs).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('pauses after fifteen minutes, and really resumes on request', async () => {

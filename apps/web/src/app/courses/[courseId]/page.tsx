@@ -188,6 +188,7 @@ export default function CourseWorkspacePage() {
   const [docs, setDocs] = useState<DocumentListRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [docsLoading, setDocsLoading] = useState(true);
+  const [docsError, setDocsError] = useState(false);
   const [docsNextCursor, setDocsNextCursor] = useState<string | null>(null);
   const [docsLoadingMore, setDocsLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -267,10 +268,10 @@ export default function CourseWorkspacePage() {
   useEffect(() => {
     async function loadDocs() {
       try {
-        setDocsLoading(true);
         const page = await getDocumentListPage(courseId, accessToken);
         setDocs(page.items);
         setDocsNextCursor(page.next_cursor);
+        setDocsError(false);
         // Functional update: auto-select the first row only when nothing is
         // selected, without making selectedId a dependency (that would refetch
         // the list on every row click).
@@ -278,7 +279,8 @@ export default function CourseWorkspacePage() {
           setSelectedId((current) => current ?? page.items[0].id);
         }
       } catch {
-        setDocs([]);
+        // Keep the list: the next poll or the retry below replaces it.
+        setDocsError(true);
       } finally {
         setDocsLoading(false);
       }
@@ -525,13 +527,21 @@ export default function CourseWorkspacePage() {
               <div />
             </div>
 
+            {docsError && (
+              <div role="alert" className="p-4 flex items-center gap-3 font-mono text-[11px]">
+                <span className="opacity-60">Could not load the documents.</span>
+                <button className="btn-ghost" onClick={refreshDocuments}>
+                  Retry
+                </button>
+              </div>
+            )}
             {docsLoading ? (
               <div className="p-6 space-y-3">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="animate-pulse h-12 bg-blue-dark/5 rounded" />
                 ))}
               </div>
-            ) : filtered.length === 0 ? (
+            ) : docsError && docs.length === 0 ? null : filtered.length === 0 ? (
               filter === 'all' ? (
                 <div className="p-10 text-center">
                   <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
