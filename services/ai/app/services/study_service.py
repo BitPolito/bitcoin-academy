@@ -397,6 +397,8 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
         )
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         logger.warning("Study retrieval failed: %s", exc)
+        if qvac_router.models_not_ready(exc):
+            raise _models_not_ready_error() from exc
         if isinstance(exc, httpx.TimeoutException):
             message = "The course search service took too long to respond. Please try again."
             code = "RETRIEVAL_TIMEOUT"
@@ -413,6 +415,13 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
 
     pack = evidence_pack_service.build_from_chunks(question, action.value, context_chunks)
     return "", pack
+
+
+def _models_not_ready_error() -> ExternalServiceError:
+    return ExternalServiceError(
+        message="The AI models are not ready yet. Please try again in a few minutes.",
+        code="MODELS_NOT_READY",
+    )
 
 
 _AND_SPLIT = re.compile(
@@ -515,6 +524,9 @@ async def _generate(action: StudyAction, question: str, context: str) -> Optiona
         return answer or None
     except httpx.HTTPError as exc:
         logger.warning("QVAC /generate failed for action '%s': %s", action.value, exc)
+        if qvac_router.models_not_ready(exc):
+            # Not the fallback below: it would be cached as the answer.
+            raise _models_not_ready_error() from exc
         return None
 
 

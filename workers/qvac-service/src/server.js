@@ -1,10 +1,31 @@
 import { createServer } from "http";
-import { initModels, shutdownModels } from "./models.js";
+import { initModels, shutdownModels, getModelStatus } from "./models.js";
 import { ingestFromJsonl } from "./ingest.js";
 import { queryRag, retrieveChunks, generateFromContext, streamFromContext } from "./query.js";
 import { generateJson, LlmDisabledError, JsonGenerationError } from "./generate-json.js";
 
 const PORT = parseInt(process.env.QVAC_PORT ?? "3001", 10);
+
+// Models each route needs before it can answer.
+const REQUIRED_MODELS = {
+  "/ingest": ["embedding"],
+  "/retrieve": ["embedding"],
+  "/query": ["embedding", "llm"],
+  "/generate": ["llm"],
+  "/stream": ["llm"],
+  "/generate_json": ["llm"],
+};
+
+// Error for a route whose model is loading or failed to load, or null when it
+// can run. A disabled LLM passes: those routes have their own answer for it.
+function notReadyError(url) {
+  const { models } = getModelStatus();
+  const name = REQUIRED_MODELS[url]?.find((m) => ["loading", "failed"].includes(models[m]));
+  if (!name) return null;
+  const label = name === "llm" ? "language" : name;
+  const reason = models[name] === "failed" ? "failed to load, see the QVAC service log" : "is still loading";
+  return { error: `The ${label} model ${reason}. Try again in a few minutes.`, code: "MODELS_NOT_READY" };
+}
 
 // Reads the full request body and parses it as JSON.
 function readBody(req) {
@@ -24,8 +45,11 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-const server = createServer(async (req, res) => {
+export const server = createServer(async (req, res) => {
   try {
+    const notReady = notReadyError(req.url);
+    if (notReady) return send(res, 503, notReady);
+
     // POST /ingest  { jsonlPath: string, workspace: string, rebuild?: boolean }
     // Called by FastAPI after the Python ingestion pipeline writes a JSONL file.
     if (req.method === "POST" && req.url === "/ingest") {
@@ -111,9 +135,12 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    // GET /health — used by FastAPI to detect whether the service is up.
+    // GET /health — { status: "loading" | "ready" | "failed", models: { embedding, llm } }.
+    // 200 only when every enabled model is ready: container health checks use the
+    // HTTP status, FastAPI reads the body to tell loading from failed.
     if (req.method === "GET" && req.url === "/health") {
-      return send(res, 200, { status: "ok" });
+      const health = getModelStatus();
+      return send(res, health.status === "ready" ? 200 : 503, health);
     }
 
     send(res, 404, { error: "not found" });
@@ -130,8 +157,8 @@ process.on("SIGTERM", async () => {
   server.close(() => process.exit(0));
 });
 
-await initModels();
-
 server.listen(PORT, () => {
-  console.log(`[qvac-service] listening on http://localhost:${PORT}`);
+  console.log(`[qvac-service] listening on http://localhost:${PORT}, models loading`);
 });
+
+initModels().then(() => console.log("[qvac-service] all models ready"));

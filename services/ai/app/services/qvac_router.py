@@ -16,6 +16,8 @@ import logging
 from dataclasses import dataclass
 from typing import Dict, Tuple
 
+import httpx
+
 from app.core.config import settings
 from app.services.hardware_tier import detect_tier
 
@@ -93,6 +95,14 @@ async def resolve_async(task_type: str) -> Route:
     in-flight requests.
     """
     return await asyncio.to_thread(resolve, task_type)
+
+
+def models_not_ready(exc: Exception) -> bool:
+    """True when the worker answered but its models are loading or failed to load.
+
+    server.js returns 503 for that until the model a route needs is ready.
+    """
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 503
 
 
 def log_startup_routes() -> None:

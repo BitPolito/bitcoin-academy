@@ -49,6 +49,10 @@ _MAX_CONTEXT_TOKENS = int(os.getenv("RAG_MAX_CONTEXT_TOKENS", "6000"))
 # opening a second connection pool. See app.services.qvac_structured for the
 # same pattern.
 _DEFAULT_QVAC_URL = settings.QVAC_SERVICE_URL
+
+_RETRIEVAL_DOWN_ANSWER = "Il servizio di ricerca non è disponibile. Riprova tra qualche istante."
+_MODELS_NOT_READY_ANSWER = "I modelli AI non sono ancora pronti. Riprova tra qualche minuto."
+
 _client = httpx.AsyncClient(base_url=_DEFAULT_QVAC_URL, timeout=60.0)
 _routed_clients: Dict[str, httpx.AsyncClient] = {}
 
@@ -172,7 +176,7 @@ async def answer(
     except httpx.HTTPError as exc:
         logger.warning("QVAC /retrieve unavailable (%s)", exc)
         return ChatResult(
-            answer="Il servizio di ricerca non è disponibile. Riprova tra qualche istante.",
+            answer=_MODELS_NOT_READY_ANSWER if qvac_router.models_not_ready(exc) else _RETRIEVAL_DOWN_ANSWER,
             citations=[],
             retrieval_used=False,
         )
@@ -199,6 +203,8 @@ async def answer(
         answer_text = _clean_answer(gen_resp.json().get("answer", ""))
     except httpx.HTTPError as exc:
         logger.warning("QVAC /generate failed (%s) — returning truncated context snippet", exc)
+        if qvac_router.models_not_ready(exc):
+            return ChatResult(answer=_MODELS_NOT_READY_ANSWER, citations=[], retrieval_used=False)
         if context_blocks:
             raw = context_blocks[0]["text"]
             snippet = raw[:600].rstrip() + ("…" if len(raw) > 600 else "")
@@ -248,7 +254,7 @@ async def stream_answer(
         context_blocks, citations = await _retrieve_and_rank(question, course_id, retrieval_query)
     except httpx.HTTPError as exc:
         logger.warning("QVAC /retrieve unavailable (%s)", exc)
-        yield "Il servizio di ricerca non è disponibile. Riprova tra qualche istante."
+        yield _MODELS_NOT_READY_ANSWER if qvac_router.models_not_ready(exc) else _RETRIEVAL_DOWN_ANSWER
         return
 
     if history:
@@ -318,6 +324,9 @@ async def stream_answer(
             accumulated.append(token)
         except httpx.HTTPError as exc2:
             logger.warning("QVAC /generate also failed (%s)", exc2)
+            if qvac_router.models_not_ready(exc2):
+                yield _MODELS_NOT_READY_ANSWER
+                return
             if context_blocks:
                 raw = context_blocks[0]["text"]
                 snippet = raw[:600].rstrip() + ("…" if len(raw) > 600 else "")
