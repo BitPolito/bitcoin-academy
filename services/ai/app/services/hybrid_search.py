@@ -21,6 +21,7 @@ _QVAC_INGEST_DIR = Path(os.getenv("QVAC_INGEST_DIR", str(_SERVICES_AI / "qvac_in
 _RRF_K = 60  # kept for rrf_fuse (legacy)
 _DENSE_WEIGHT = 0.6   # weight for dense QVAC score in normalized fusion
 _SPARSE_WEIGHT = 0.4  # weight for BM25 score in normalized fusion
+_MIN_IDF = 0.01       # far below the weights of a normal course, so ranking there is unchanged
 _SAFE_COURSE_ID = re.compile(r'^[A-Za-z0-9_-]+$')
 
 _BITCOIN_SYNONYMS: dict[str, list[str]] = {
@@ -128,7 +129,13 @@ def bm25_search(query: str, course_id: str, top_k: int) -> List[Tuple[str, float
     if result is None:
         return []
     bm25, ids, _ = result
-    scores = bm25.get_scores(_tokenize(query))
+    tokens = _tokenize(query)
+    # BM25Okapi gives no weight to a word found in half of the chunks, or in
+    # more when the course is tiny: one small deck would never match.
+    for token in tokens:
+        if token in bm25.idf:
+            bm25.idf[token] = max(bm25.idf[token], _MIN_IDF)
+    scores = bm25.get_scores(tokens)
     ranked = sorted(zip(ids, scores.tolist()), key=lambda x: x[1], reverse=True)
     return [(cid, float(s)) for cid, s in ranked[:top_k] if s > 0.0]
 

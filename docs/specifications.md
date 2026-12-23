@@ -56,7 +56,7 @@ extracted text, page/slide segmentation, document hierarchy, source anchors, and
 for downstream chunking, retrieval, and source-grounded UI.
 
 **Implementation.** `pymupdf4llm` (PDF, page-chunked), `python-pptx` (per slide) and DOCX parsers
-feed a normalisation stage. Parser-specific artefacts (LaTeX running headers, typesetting noise,
+feed a normalisation stage. Tables in all three formats are kept in document order as Markdown rows. Parser-specific artefacts (LaTeX running headers, typesetting noise,
 OCR noise) are cleaned. Docling is available as an opt-in parser — see requirement 25.
 
 ---
@@ -79,7 +79,9 @@ section, page/slide, chunk identifier, chunk type.
 **Implementation.** Parent-child hierarchical chunking with configurable overlap. Child chunks are
 used for retrieval precision; parents provide context at generation time via parent expansion. All
 required metadata fields are carried, plus dedicated chunk types (including formula/code blocks and
-`past_exam`).
+`past_exam`). Paragraph chunks under 25 words are dropped as layout fragments. A slide is kept from 3 words
+besides its title, so short slides stay searchable under their own number; slides with only a title,
+and repeated date, footer and slide number fields, are not indexed.
 
 ---
 

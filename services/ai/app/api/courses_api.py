@@ -6,6 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.background_jobs import enqueue_or_run
 from app.db.session import get_db
 from app.db.models import UserRole
 from app.middleware.auth import CurrentUser, get_current_user, require_instructor
@@ -179,7 +180,6 @@ async def reindex_course(
         )
 
     documents = document_service.list_documents(db, course_id)
-    arq_pool = getattr(request.app.state, "arq_pool", None)
     enqueued = 0
     skipped = 0
 
@@ -189,24 +189,17 @@ async def reindex_course(
             skipped += 1
             continue
         document_service.reset_status(db, doc.id)
-        if arq_pool is not None:
-            await arq_pool.enqueue_job(
-                "ingest_document",
-                document_id=doc.id,
-                course_id=course_id,
-                filename=doc.filename,
-                file_path=str(file_path),
-                material_type=doc.document_type,
-            )
-        else:
-            background_tasks.add_task(
-                pipeline.run,
-                document_id=doc.id,
-                course_id=course_id,
-                filename=doc.filename,
-                file_path=str(file_path),
-                material_type=doc.document_type,
-            )
+        await enqueue_or_run(
+            request,
+            background_tasks,
+            "ingest_document",
+            pipeline.run,
+            document_id=doc.id,
+            course_id=course_id,
+            filename=doc.filename,
+            file_path=str(file_path),
+            material_type=doc.document_type,
+        )
         enqueued += 1
 
     return ReindexResponse(enqueued=enqueued, skipped=skipped)

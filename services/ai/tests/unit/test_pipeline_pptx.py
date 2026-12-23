@@ -1,4 +1,7 @@
 """Unit tests for PPTX text extraction and file-type-aware empty-text errors (Issue #297)."""
+from copy import deepcopy
+from pathlib import Path
+
 import pytest
 from pptx import Presentation
 from pptx.util import Inches
@@ -109,30 +112,70 @@ def test_pptx_table_only_slide_survives_chunk_filtering(tmp_path):
     assert "| Metric | Value |" in chunks[0]["text"]
 
 
+def _slide_chunks(path) -> list[dict]:
+    pages, _ = parse_pptx_pages(str(path))
+    _, children, _ = build_parent_child_chunks(pages, "deck", is_slides=True)
+    return filter_chunks(children, is_slides=True)
+
+
+@pytest.mark.unit
+def test_every_short_slide_of_a_real_deck_is_indexed_under_its_own_number():
+    deck = Path(__file__).resolve().parents[4] / "docs/src/bitcoin_creative_commons_en.pptx"
+
+    chunks = _slide_chunks(deck)
+
+    assert [(c["citation_page"], c["citation_section"]) for c in chunks] == [
+        (1, "Bitcoin — Course Introduction"),
+        (2, "What is Bitcoin?"),
+        (3, "The Double-Spending Problem"),
+        (4, "Proof of Work"),
+        (5, "Summary"),
+    ]
+    assert "peer-to-peer electronic cash" in chunks[1]["text"]
+    assert "wallets and key management" in chunks[4]["text"]
+
+
+@pytest.mark.unit
+def test_slides_with_only_a_title_or_a_footer_are_not_indexed(tmp_path):
+    prs = Presentation()
+    layout = prs.slide_layouts[1]
+    for title, body in [
+        ("A long section title that says nothing else", ""),
+        ("Thank you", "Questions?"),
+        ("Supply cap", "21 million BTC"),
+    ]:
+        slide = prs.slides.add_slide(layout)
+        slide.shapes.title.text = title
+        slide.placeholders[1].text = body
+        for footer in list(layout.placeholders)[2:]:  # date, footer, slide number
+            slide.shapes._spTree.append(deepcopy(footer._element))
+            slide.shapes[-1].text_frame.text = "BitPolito Academy Bitcoin course"
+    path = tmp_path / "deck.pptx"
+    prs.save(path)
+
+    [chunk] = _slide_chunks(path)
+
+    assert chunk["citation_page"] == 3
+    assert chunk["text"] == "## Supply cap\n\n21 million BTC"
+
+
 @pytest.mark.unit
 def test_short_pptx_slides_distinguished_from_empty_presentation(tmp_path):
-    """Short slides dropped by _MIN_WORDS trigger an insufficient-text error, while blank slides report no text."""
-    # Deck with short (~19-word) text boxes on each slide
+    """Slides with too little text trigger an insufficient-text error, while blank slides report no text."""
     short_prs = Presentation()
     for _ in range(3):
         slide = short_prs.slides.add_slide(short_prs.slide_layouts[6])
         tb = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(1))
-        tb.text_frame.text = (
-            "Bitcoin proof of work secures blocks across decentralized nodes "
-            "without requiring any central authority or trusted third party intermediary."
-        )
+        tb.text_frame.text = "Any questions?"
     short_path = tmp_path / "short_slides.pptx"
     short_prs.save(short_path)
 
     short_pages, _ = parse_pptx_pages(str(short_path))
-    _, raw_children, _ = build_parent_child_chunks(short_pages, "doc-short")
-    chunks = filter_chunks(raw_children)
-
-    assert chunks == []
-    filtered_out = bool(raw_children) or _has_extracted_text(short_pages, ".pptx")
-    assert filtered_out is True
-    short_err = _no_text_error_for_ext(".pptx", filtered_out=filtered_out)
+    assert _slide_chunks(short_path) == []
+    assert _has_extracted_text(short_pages, ".pptx") is True
+    short_err = _no_text_error_for_ext(".pptx", filtered_out=True)
     assert "too little text" in short_err.lower()
+    assert "minimum 3 words" in short_err
     assert "no selectable text" not in short_err.lower()
 
     # Truly blank / image-only presentation (only synthetic ## Slide N headings)

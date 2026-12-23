@@ -131,6 +131,25 @@ def test_bm25_search_excludes_zero_scores(tmp_path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("texts", [
+    ["mining secures blocks"],
+    ["mining secures blocks", "wallets hold keys"],
+    ["mining secures blocks", "mining needs energy", "wallets hold keys"],
+])
+def test_bm25_search_finds_words_in_a_very_small_course(tmp_path, texts):
+    """BM25Okapi weighs a word at zero or below when half of the chunks or more contain it."""
+    pytest.importorskip("rank_bm25")
+    _write_bm25_index(tmp_path, [f"c{i}" for i in range(len(texts))], [t.split() for t in texts])
+
+    with patch("app.services.hybrid_search._QVAC_INGEST_DIR", tmp_path):
+        found = {cid for cid, _ in bm25_search("mining", "COURSE1", top_k=5)}
+        unrelated = bm25_search("lightning", "COURSE1", top_k=5)
+
+    assert found == {f"c{i}" for i, text in enumerate(texts) if "mining" in text}
+    assert unrelated == []
+
+
+@pytest.mark.unit
 def test_bm25_search_respects_top_k(tmp_path):
     pytest.importorskip("rank_bm25")
     ids = [f"c{i}" for i in range(10)]
