@@ -8,7 +8,12 @@
  */
 import { describe, it, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Read when query.js is loaded.
+process.env.QVAC_INGEST_DIR = mkdtempSync(join(tmpdir(), "qvac-query-test-"));
 
 // ---------------------------------------------------------------------------
 // SDK mock
@@ -209,6 +214,17 @@ describe("retrieveChunks", () => {
   it("chunk content matches ragSearch result content", async () => {
     const { chunks } = await retrieveChunks("What is Bitcoin?", "WS1");
     assert.equal(chunks[0].content, FAKE_RESULTS[0].content);
+  });
+
+  it("names the other documents that have the same text", async () => {
+    const shared_with = [{ doc_id: "b", chunk_id: "b_c0" }];
+    writeFileSync(
+      join(process.env.QVAC_INGEST_DIR, "SHARED_turbovec.json"),
+      JSON.stringify({ v1: { doc_id: "a", chunk_id: "a_c0", shared_with }, v2: { doc_id: "a" } }),
+    );
+    mockRagSearch.mock.mockImplementationOnce(async () => [{ id: "v1" }, { id: "v2" }]);
+    const { chunks } = await retrieveChunks("What is Bitcoin?", "SHARED");
+    assert.deepEqual(chunks.map((c) => c.shared_with), [shared_with, []]);
   });
 
   it("throws when embedding model is not loaded", async () => {
