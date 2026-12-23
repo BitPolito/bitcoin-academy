@@ -177,7 +177,7 @@ def normalized_hybrid_fuse(
     max_bm25 = max((s for _, s in bm25_hits), default=1.0) or 1.0
     bm25_norm = {cid: s / max_bm25 for cid, s in bm25_hits}
 
-    all_ids = set(dense_score) | set(bm25_norm)
+    all_ids = dict.fromkeys([*dense_score, *bm25_norm])  # not a set: ties need a fixed order
     hybrid: dict[str, float] = {
         cid: _DENSE_WEIGHT * dense_score.get(cid, 0.0) + _SPARSE_WEIGHT * bm25_norm.get(cid, 0.0)
         for cid in all_ids
@@ -210,7 +210,7 @@ def rrf_fuse(
     bm25_rank = {cid: i + 1 for i, (cid, _) in enumerate(bm25_hits)}
     dense_map = {c.chunk_id: c for c in dense_chunks}
 
-    all_ids = set(dense_rank) | set(bm25_rank)
+    all_ids = dict.fromkeys([*dense_rank, *bm25_rank])  # not a set: ties need a fixed order
     rrf: dict[str, float] = {
         cid: (1.0 / (_RRF_K + dense_rank[cid]) if cid in dense_rank else 0.0)
            + (1.0 / (_RRF_K + bm25_rank[cid]) if cid in bm25_rank else 0.0)
