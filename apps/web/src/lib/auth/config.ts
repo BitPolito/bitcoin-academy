@@ -1,17 +1,28 @@
 import type { AuthOptions } from 'next-auth';
 import type { JWT } from 'next-auth/jwt';
 import CredentialsProvider from 'next-auth/providers/credentials';
+import { headers } from 'next/headers';
 
 import { API_BASE_URL } from '@/lib/api';
 const ACCESS_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 min — must match backend ACCESS_TOKEN_EXPIRE_MINUTES
 const REFRESH_BUFFER_MS = 60 * 1000; // refresh 1 min before expiry
 const refreshFlights = new Map<string, Promise<JWT>>();
 
+/** The client address reported by the proxy: the API limits each client, not this server. */
+async function forwardedFor(): Promise<Record<string, string>> {
+  try {
+    const address = (await headers()).get('x-forwarded-for');
+    return address ? { 'X-Forwarded-For': address } : {};
+  } catch {
+    return {}; // without it the API counts the request against this server
+  }
+}
+
 async function refreshAccessToken(token: JWT): Promise<JWT> {
   try {
     const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await forwardedFor()) },
       body: JSON.stringify({ refresh_token: token.refreshToken }),
     });
 
@@ -61,7 +72,7 @@ export const authOptions: AuthOptions = {
         try {
           const res = await fetch(`${API_BASE_URL}/auth/login`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...(await forwardedFor()) },
             body: JSON.stringify({
               email: credentials.email,
               password: credentials.password,

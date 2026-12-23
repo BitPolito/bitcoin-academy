@@ -102,6 +102,9 @@ services:
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
       # localhost is the health check below, api is the web container.
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost},localhost,api
+      # uvicorn takes the client address, which the rate limits count, from the
+      # X-Forwarded-For of these senders only: caddy and web. Never use "*".
+      - FORWARDED_ALLOW_IPS=10.203.17.250,10.203.17.251
       - QVAC_SERVICE_URL=http://qvac:3001
       - QVAC_INGEST_DIR=/qvac_ingest
       - REDIS_URL=redis://redis:6379/0
@@ -192,6 +195,9 @@ services:
       - API_BASE_URL=http://api:8000/api
       - NEXTAUTH_URL=${NEXTAUTH_URL:-http://localhost:3000}
       - NEXTAUTH_SECRET=${NEXTAUTH_SECRET:-CHANGE-ME-INSECURE-DEFAULT}
+    networks:
+      default:
+        ipv4_address: 10.203.17.251
     depends_on:
       api:
         condition: service_healthy
@@ -208,6 +214,9 @@ services:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"
       - "${HTTPS_PORT:-443}:443/udp"
+    networks:
+      default:
+        ipv4_address: 10.203.17.250
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -222,6 +231,14 @@ services:
         limits:
           memory: 64m
           cpus: '0.5'
+
+# A fixed subnet, so that the API can recognise caddy and web by address.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.203.17.0/24
+          gateway: 10.203.17.1
 
 volumes:
   postgres_data:
