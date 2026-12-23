@@ -1,4 +1,4 @@
-import { apiFetch, API_BASE_URL } from '@/lib/api';
+import { apiFetch, API_BASE_URL, handleResponse } from '@/lib/api';
 
 export interface Citation {
   snippet: string;
@@ -43,9 +43,8 @@ export async function sendChatMessageStream(
     body: JSON.stringify({ message, history: history ?? [] }),
   });
 
-  if (!response.ok || !response.body) {
-    throw new Error(`Stream request failed (${response.status})`);
-  }
+  if (!response.ok) await handleResponse(response);
+  if (!response.body) throw new Error('Stream response body is null');
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -53,7 +52,7 @@ export async function sendChatMessageStream(
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) throw new Error('Answer interrupted. Please retry.');
     buffer += decoder.decode(value, { stream: true });
 
     const lines = buffer.split('\n');
