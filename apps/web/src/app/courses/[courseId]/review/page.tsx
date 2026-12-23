@@ -40,6 +40,8 @@ const STATUS_LABEL: Record<string, string> = {
   draft: 'Draft',
 };
 
+const PROGRESS_WARNING = 'Students also lose their progress on it. ';
+
 /** The API explains a refused run (409: another one is active); other errors use *fallback*. */
 function startErrorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiError && err.status === 409 ? err.message : fallback;
@@ -191,7 +193,8 @@ export default function CourseReviewPage() {
   async function handleGenerateOutline() {
     const hasHumanEdits = outline?.chapters.some(
       (chapter) =>
-        chapter.is_human_modified || chapter.lessons.some((item) => item.is_human_modified)
+        chapter.status === 'draft' &&
+        (chapter.is_human_modified || chapter.lessons.some((item) => item.is_human_modified))
     );
     if (hasHumanEdits && !window.confirm('Regenerate the full outline and replace manual edits?'))
       return;
@@ -220,14 +223,16 @@ export default function CourseReviewPage() {
 
   async function handleRegenerateLesson() {
     if (!selectedLessonId) return;
-    const selected = outline?.chapters
-      .flatMap((chapter) => chapter.lessons)
-      .find((item) => item.id === selectedLessonId);
-    if (
-      (selected?.is_human_modified || hasUnsavedText) &&
-      !window.confirm('Replace the manual edits to this lesson?')
-    )
-      return;
+    const chapter = outline?.chapters.find((item) =>
+      item.lessons.some(({ id }) => id === selectedLessonId)
+    );
+    const selected = chapter?.lessons.find((item) => item.id === selectedLessonId);
+    const warnings = [
+      (selected?.is_human_modified || hasUnsavedText) && 'Replace the manual edits to this lesson?',
+      chapter?.status === 'published' &&
+        'Students cannot read this lesson if the new text needs a review, until you approve it. Continue?',
+    ].filter(Boolean);
+    if (warnings.length && !window.confirm(warnings.join('\n\n'))) return;
     try {
       const { run_id } = await generateContent(
         courseId,
@@ -332,6 +337,7 @@ export default function CourseReviewPage() {
   }
 
   const hasChapters = (outline?.chapters.length ?? 0) > 0;
+  const hasDrafts = !!outline?.chapters.some((chapter) => chapter.status === 'draft');
   const isOutlineRunning = outlinePoll.run && !['done', 'error'].includes(outlinePoll.run.status);
   const isContentRunning = contentPoll.run && !['done', 'error'].includes(contentPoll.run.status);
 
@@ -367,7 +373,7 @@ export default function CourseReviewPage() {
           <button
             className="btn-ghost"
             onClick={handleGenerateContent}
-            disabled={!hasChapters || !!isContentRunning}
+            disabled={!hasDrafts || !!isContentRunning}
           >
             {isContentRunning
               ? `Generating content… (${contentPoll.run?.stage || 'init'})`
@@ -491,8 +497,10 @@ function OutlineTree({
     try {
       onOutlineChange(await editOutline(courseId, action, accessToken));
       showToast('Outline saved.', 'ok');
-    } catch {
-      showToast('Could not update outline.', 'err');
+    } catch (err) {
+      // The API explains an edit that it refuses.
+      const refused = err instanceof ApiError && err.status === 422;
+      showToast(refused ? err.message : 'Could not update outline.', 'err');
     } finally {
       setEditing(false);
     }
@@ -611,7 +619,7 @@ function OutlineTree({
               onClick={() => {
                 if (
                   window.confirm(
-                    `Delete “${chapter.title}” and all its lessons and generated content? This cannot be undone.`
+                    `Delete “${chapter.title}” and all its lessons and generated content? ${chapter.status === 'published' ? PROGRESS_WARNING : ''}This cannot be undone.`
                   )
                 )
                   apply({
@@ -762,7 +770,7 @@ function OutlineTree({
                   onClick={() => {
                     if (
                       window.confirm(
-                        `Delete “${lsn.title}”, including its content and quiz? This cannot be undone.`
+                        `Delete “${lsn.title}”, including its content and quiz? ${chapter.status === 'published' ? PROGRESS_WARNING : ''}This cannot be undone.`
                       )
                     )
                       apply({ action: 'delete_lesson', lesson_id: lsn.id });

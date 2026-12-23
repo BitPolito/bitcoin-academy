@@ -195,9 +195,11 @@ async def generate_outline(
         )
 
     if not body.confirm_human_overwrite and (
-        db.query(Chapter).filter(Chapter.course_id == course_id, Chapter.is_human_modified == True).first()
+        db.query(Chapter).filter(
+            Chapter.course_id == course_id, Chapter.status == "draft", Chapter.is_human_modified == True
+        ).first()
         or db.query(Lesson).join(Chapter).filter(
-            Chapter.course_id == course_id, Lesson.is_human_modified == True
+            Chapter.course_id == course_id, Chapter.status == "draft", Lesson.is_human_modified == True
         ).first()
     ):
         raise ValidationError_("Regeneration would replace human edits; explicit confirmation is required.")

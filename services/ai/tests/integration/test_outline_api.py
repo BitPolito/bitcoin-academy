@@ -809,3 +809,49 @@ def test_delete_chapter_with_lessons_requires_explicit_choice(client, db, review
     assert confirmed.status_code == 200
     assert db.query(Lesson).filter_by(id=lesson_id).first() is None
     assert db.query(Quiz).filter_by(id=quiz_id).first() is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("published_first", [True, False])
+@pytest.mark.parametrize("action", ["move_lesson", "merge_chapters", "delete_chapter"])
+def test_lessons_do_not_pass_between_published_and_draft_chapters(
+    client, db, reviewer_headers, action, published_first
+):
+    """Students would lose lessons, or see unpublished ones, without the teacher noticing."""
+    course, lessons = make_course_with_lessons(db)
+    published = lessons[0].chapter
+    draft, draft_lesson = _make_draft_chapter(db, course.id, order_index=1)
+    source, target = (published, draft) if published_first else (draft, published)
+    body = {"action": action, "chapter_id": source.id, "target_chapter_id": target.id,
+            "lesson_id": lessons[0].id if published_first else draft_lesson.id}
+
+    response = client.post(
+        f"/api/courses/{course.id}/outline/actions", headers=reviewer_headers, json=body)
+
+    assert response.status_code == 422
+    assert "Publish the draft one first" in response.json()["error"]["message"]
+    db.expire_all()
+    assert (len(published.lessons), len(draft.lessons)) == (2, 1)
+
+
+@pytest.mark.integration
+def test_splitting_a_published_chapter_keeps_its_lessons_online(client, db, reviewer_headers):
+    course, lessons = make_course_with_lessons(db)
+
+    response = client.post(
+        f"/api/courses/{course.id}/outline/actions", headers=reviewer_headers,
+        json={"action": "split_chapter", "chapter_id": lessons[0].chapter_id,
+              "lesson_ids": [lessons[1].id]})
+
+    assert [chapter["status"] for chapter in response.json()["chapters"]] == ["published"] * 2
+
+
+@pytest.mark.integration
+def test_only_edits_to_drafts_need_a_confirmation_to_generate_the_outline(client, db, start):
+    """Generating the outline again never touches the published chapters."""
+    course, lessons = make_course_with_lessons(db)
+    db.add(CourseDocument(id=str(uuid.uuid4()), course_id=course.id, filename="a.pdf",
+                          status=DocumentStatus.READY))
+    lessons[0].is_human_modified = lessons[0].chapter.is_human_modified = True
+    db.commit()
+    assert start(course).status_code == 202

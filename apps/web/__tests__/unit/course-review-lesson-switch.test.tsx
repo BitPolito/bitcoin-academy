@@ -55,7 +55,7 @@ beforeEach(async () => {
   (getCourse as jest.Mock).mockResolvedValue({ id: 'course-1', title: 'Course' });
   api.getOutline.mockResolvedValue({
     course_id: 'course-1',
-    chapters: [{ id: 'chapter-1', title: 'Chapter', lessons: [inOutline('A'), inOutline('B')] }],
+    chapters: [{ id: 'chapter-1', title: 'Chapter', status: 'draft', lessons: [inOutline('A'), inOutline('B')] }],
   } as unknown as courseBuilder.OutlineResponse);
   api.getLessonContent.mockImplementation(async (id) => content(id));
   render(<CourseReviewPage />);
