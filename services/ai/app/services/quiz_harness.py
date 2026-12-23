@@ -161,7 +161,8 @@ async def _generate_one(
 
     Returns None (rather than propagating) on StructuredGenerationError or a
     transport-level httpx.HTTPError (e.g. a connection error or a non-2xx
-    response that survived generate_json's own retries), so the caller can
+    response that survived generate_json's own retries), or when option letters
+    repeat, so the caller can
     treat a failed target as needing repair or being dropped. The same
     applies if target["chunk_id"] does not match any context_items entry: we
     must not fall back to a context-free generate_json call, since that would
@@ -194,6 +195,11 @@ async def _generate_one(
             task_type="content_gen",
         )
     except (StructuredGenerationError, httpx.HTTPError):
+        return None
+
+    # The JSON schema cannot require distinct letters: with a repeated one the
+    # question would show two correct answers, or none.
+    if len({option["key"] for option in result["options"]}) != len(result["options"]):
         return None
 
     return {**result, "chunk_id": target["chunk_id"]}

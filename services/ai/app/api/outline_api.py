@@ -37,7 +37,7 @@ from app.schemas.outline_schemas import (
     PatchOutlineBody,
 )
 from app.repositories import course_repo
-from app.services import course_service
+from app.services import course_service, generation_run_service
 
 router = APIRouter(prefix="/api", tags=["Outline"])
 
@@ -47,6 +47,10 @@ _require_reviewer = CurrentUser(roles=[UserRole.ADMIN, UserRole.INSTRUCTOR])
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+async def _close_lost_runs(request: Request, db: Session = Depends(get_db)) -> None:
+    await generation_run_service.close_lost_runs(db, getattr(request.app.state, "arq_pool", None))
+
 
 def _chapter_to_schema(chapter: Chapter, db: Session) -> ChapterDraftSchema:
     from app.services.outline_staleness_service import source_snapshot
@@ -190,17 +194,15 @@ async def generate_outline(
         prompt_version=OUTLINE_PROMPT_VERSION,
         options_json=json.dumps(body.options) if body.options else None,
     )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
     arq_pool = getattr(request.app.state, "arq_pool", None)
+    await generation_run_service.start_run(db, run, arq_pool)
     if arq_pool is not None:
         await arq_pool.enqueue_job(
             "generate_course_outline",
             course_id=course_id,
             doc_ids=doc_ids,
             run_id=run.id,
+            _job_id=run.id,
         )
     else:
         background_tasks.add_task(_run_outline_bg, course_id, doc_ids, run.id)
@@ -221,6 +223,7 @@ def get_outline(
     course_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
     _current_user: CurrentUser = Depends(_require_reviewer),
+    _lost_runs_closed: None = Depends(_close_lost_runs),
 ):
     course = course_service.get_course(db, course_id)
     if course is None:
@@ -265,6 +268,8 @@ def patch_outline(
     if course is None:
         raise NotFoundError("Course", course_id)
 
+    from app.services.outline_edit_service import mark_edited, normalize_chapters, normalize_lessons
+
     for ch_patch in body.chapters:
         chapter = (
             db.query(Chapter)
@@ -275,15 +280,8 @@ def patch_outline(
             continue
 
         if ch_patch.delete:
-            lesson_ids = [
-                row.id
-                for row in db.query(Lesson.id)
-                .filter(Lesson.chapter_id == chapter.id)
-                .all()
-            ]
-            course_repo.delete_lessons_cascade(db, lesson_ids)
-            db.delete(chapter)
-            db.flush()
+            course_repo.delete_chapters_cascade(db, [chapter.id])
+            normalize_chapters(db, course_id)
             continue
 
         if ch_patch.title is not None:
@@ -292,6 +290,8 @@ def patch_outline(
             chapter.description = ch_patch.description
         if ch_patch.order_index is not None:
             chapter.order_index = ch_patch.order_index
+        if ch_patch.model_fields_set - {"id", "lessons"}:
+            mark_edited(chapter)
 
         for ls_patch in ch_patch.lessons:
             lesson = (
@@ -303,6 +303,8 @@ def patch_outline(
                 continue
             if ls_patch.delete:
                 course_repo.delete_lessons_cascade(db, [lesson.id])
+                normalize_lessons(db, chapter.id)
+                mark_edited(chapter)
                 continue
             if ls_patch.title is not None:
                 lesson.title = ls_patch.title
@@ -310,6 +312,7 @@ def patch_outline(
                 lesson.description = ls_patch.description
             if ls_patch.order_index is not None:
                 lesson.order_index = ls_patch.order_index
+            mark_edited(lesson)
 
     db.commit()
 
@@ -377,6 +380,7 @@ def get_generation_run(
     run_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
     _current_user: CurrentUser = Depends(get_current_user),
+    _lost_runs_closed: None = Depends(_close_lost_runs),
 ):
     run = db.query(GenerationRun).filter(GenerationRun.id == run_id).first()
     if run is None:

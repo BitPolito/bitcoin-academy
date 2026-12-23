@@ -98,6 +98,13 @@ def db(engine) -> Session:
     session.close()
 
 
+@pytest.fixture
+def enforce_foreign_keys(engine) -> None:
+    """Make SQLite reject orphan rows, as Postgres does in production."""
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+
 def _seed_badges(session: Session) -> None:
     for data in [
         {

@@ -102,3 +102,58 @@ def test_alembic_head_matches_models(tmp_path, monkeypatch):
     Base.metadata.create_all(create_engine(created_url))
 
     assert _describe_schema(migrated_url) == _describe_schema(created_url)
+
+
+# Differences between the migrations and the models that need a new migration.
+# answer_feedback.created_at has a default, so NULL can only be written on purpose.
+_KNOWN_DRIFT = {("modify_nullable", "answer_feedback", "created_at")}
+
+
+@pytest.fixture
+def migrated(tmp_path, monkeypatch):
+    """A database built by `alembic upgrade head`: (Alembic config, engine)."""
+    from app.core.config import settings
+
+    url = f"sqlite:///{tmp_path / 'migrated.db'}"
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    config = Config("alembic.ini")
+    command.upgrade(config, "head")
+    return config, create_engine(url)
+
+
+@pytest.mark.integration
+def test_migrated_columns_have_the_type_and_nullability_of_the_models(migrated):
+    """The comparison above covers names only."""
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+    from app.db.models import Base
+
+    with migrated[1].connect() as connection:
+        context = MigrationContext.configure(connection, opts={"compare_type": True})
+        differences = compare_metadata(context, Base.metadata)
+
+    # Column changes come as [(kind, schema, table, column, ...)], the rest as a flat tuple.
+    found = {(d[0][0], *d[0][2:4]) if isinstance(d, list) else d for d in differences}
+    assert found - _KNOWN_DRIFT == set()
+
+
+@pytest.mark.integration
+def test_rolling_back_the_latest_migrations_and_upgrading_again_keeps_the_course(migrated):
+    config, engine = migrated
+    before = _describe_schema(str(engine.url))
+    with engine.begin() as connection:
+        connection.exec_driver_sql("INSERT INTO section (id, title) VALUES ('s', 'S')")
+        connection.exec_driver_sql("INSERT INTO course (id, section_id, title) VALUES ('c', 's', 'Course')")
+        connection.exec_driver_sql("INSERT INTO chapter (id, course_id, title) VALUES ('h', 'c', 'Chapter')")
+        connection.exec_driver_sql(
+            "INSERT INTO lesson (id, chapter_id, title, content) VALUES ('l', 'h', 'Lesson', 'Text')")
+
+    command.downgrade(config, "0006")
+    assert "is_stale" not in {c["name"] for c in inspect(engine).get_columns("lesson")}
+    command.upgrade(config, "head")
+
+    assert _describe_schema(str(engine.url)) == before
+    with engine.connect() as connection:
+        row = connection.exec_driver_sql(
+            "SELECT content, is_stale, is_human_modified FROM lesson").one()
+    assert tuple(row) == ("Text", 0, 0)

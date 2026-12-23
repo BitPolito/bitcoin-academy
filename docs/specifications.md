@@ -479,8 +479,15 @@ lessons record whether and when a human modified them, and the review UI display
 Document changes invalidate the outline without deleting it. Lessons retain source snapshots with
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.
 Affected lessons and chapters are marked stale, reviewers can accept them or regenerate them, and
-human-edited content requires explicit overwrite confirmation. Stale lessons block publication,
+human-edited content requires explicit overwrite confirmation. Edits made while a generation run is
+in progress are kept, and a run that fails leaves the existing outline unchanged. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
+
+A course has one generation run at a time: a second request is refused until the first run ends.
+A generation run ends with the worker that executes it: the queue does not retry it, and the reviewer
+starts it again (lessons already written are kept). While a job runs, its worker renews a two-minute
+mark in Redis. When the mark expires, the API closes the run the next time the outline or the run is
+read.
 
 ---
 

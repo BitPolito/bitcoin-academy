@@ -112,6 +112,16 @@ async def test_generate_one_attaches_chunk_id():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("keys", ["AABC", "BBCD"])
+async def test_generate_one_rejects_repeated_option_letters(keys):
+    """The schema allows them, but the student would see two correct answers, or none."""
+    options = [{"key": key, "text": f"Option {n}"} for n, key in enumerate(keys)]
+    with patch("app.services.quiz_harness.generate_json", new_callable=AsyncMock) as mock_gj:
+        mock_gj.return_value = {**_QUESTION, "options": options}
+        assert await _generate_one(_TARGET, _CONTEXT) is None
+
+
+@pytest.mark.asyncio
 async def test_generate_one_scopes_context_to_the_target_chunk():
     with patch("app.services.quiz_harness.generate_json", new_callable=AsyncMock) as mock_gj:
         mock_gj.return_value = dict(_QUESTION)
