@@ -73,24 +73,33 @@ export async function ingestFromJsonl(jsonlPath, workspace, rebuild = false) {
  * @returns {Promise<number>} vectors removed
  */
 export function deleteDocument(docId, workspace) {
-  return enqueue(async () => {
-    const meta = loadMeta(workspace);
-    const ids = [];
-    for (const [id, { shared_with = [], ...owner }] of Object.entries(meta)) {
-      const [first, ...others] = [owner, ...shared_with].filter((o) => o.doc_id !== docId);
-      if (first) {
-        meta[id] = others.length ? { ...first, shared_with: others } : first;
-      } else {
-        ids.push(id);
-        delete meta[id];
-      }
+  return enqueue(() => removeDocument(docId, workspace));
+}
+
+async function removeDocument(docId, workspace) {
+  const meta = loadMeta(workspace);
+  const ids = [];
+  for (const [id, { shared_with = [], ...owner }] of Object.entries(meta)) {
+    const [first, ...others] = [owner, ...shared_with].filter((o) => o.doc_id !== docId);
+    if (first) {
+      meta[id] = others.length ? { ...first, shared_with: others } : first;
+    } else {
+      ids.push(id);
+      delete meta[id];
     }
-    // Vectors first: if this fails, the metadata still names their document.
-    if (ids.length > 0) await ragDeleteEmbeddings({ workspace, ids });
-    if (existsSync(metaPath(workspace))) saveMeta(workspace, meta);
-    console.log(`[ingest] document '${docId}' removed from '${workspace}': ${ids.length} vectors`);
-    return ids.length;
-  });
+  }
+  // Vectors first: if this fails, the metadata still names their document.
+  // The SDK refuses a workspace that does not exist: its vectors are already gone.
+  if (ids.length > 0 && (await workspaceExists(workspace))) {
+    await ragDeleteEmbeddings({ workspace, ids });
+  }
+  if (existsSync(metaPath(workspace))) saveMeta(workspace, meta);
+  console.log(`[ingest] document '${docId}' removed from '${workspace}': ${ids.length} vectors`);
+  return ids.length;
+}
+
+async function workspaceExists(workspace) {
+  return (await ragListWorkspaces()).some((w) => w.name === workspace);
 }
 
 // The SDK refuses to delete an open workspace and to close one that is not open.
@@ -116,6 +125,16 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
     (c) => c.chunk_type === "paragraph" || c.chunk_type === "table"
   );
 
+  if (!rebuild) {
+    // Citations of an index that is gone would be given to the wrong passages.
+    if (!(await workspaceExists(workspace))) saveMeta(workspace, {});
+    // A reindexed document may be parsed differently: a text it no longer has must not be
+    // cited, and a text it kept must get the ids and the page of its new chunk.
+    for (const docId of new Set(lines.map((c) => c.doc_id))) {
+      if (docId) await removeDocument(docId, workspace);
+    }
+  }
+
   if (indexableChunks.length === 0) {
     console.warn("[ingest] no indexable chunks found in", jsonlPath);
     return;
@@ -130,12 +149,21 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
 
   let result;
   try {
-    result = await ragIngest({
-      modelId,
-      workspace,
-      documents: indexableChunks.map((c) => c.text),
-      chunk: false,
-    });
+    const params = { modelId, workspace, documents: indexableChunks.map((c) => c.text), chunk: false };
+    result = await ragIngest(params);
+    // Stored texts that nothing can cite, from an ingest that stopped before saving the
+    // metadata or was made before text_hash: store them again.
+    const meta = loadMeta(workspace);
+    const unknown = result.processed
+      .filter((p) => p.error === "Document already exists in database" && !meta[p.id]?.text_hash)
+      .map((p) => p.id);
+    if (unknown.length > 0) {
+      const added = result.processed.filter((p) => p.status === "fulfilled").map((p) => p.id);
+      await ragDeleteEmbeddings({ workspace, ids: [...unknown, ...added] });
+      for (const id of unknown) delete meta[id];
+      saveMeta(workspace, meta);
+      result = await ragIngest(params);
+    }
   } catch (err) {
     console.error(`[ingest] embedding failed for '${workspace}':`, err.message);
     // A failed batch leaves the SDK adapter unusable ("Adapter not initialized")
