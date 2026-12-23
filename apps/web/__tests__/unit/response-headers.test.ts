@@ -2,7 +2,7 @@
 import { getPathMatch } from 'next/dist/shared/lib/router/utils/path-match';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const config = require('../../next.config.js');
+const config = require('../../next.config.js')('phase-production-build');
 
 type Rule = { source: string; headers: { key: string; value: string }[] };
 

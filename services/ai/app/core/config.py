@@ -132,6 +132,11 @@ class Settings:
         raise ValueError(
             "❌ CRITICAL: SECRET_KEY is the published example value. Set your own in production."
         )
+    if ENVIRONMENT == "production" and ":bitcoin_academy@" in DATABASE_URL:
+        raise ValueError(
+            "❌ CRITICAL: the database password is the published example value. "
+            "Set your own in production, in both POSTGRES_PASSWORD and DATABASE_URL."
+        )
 
 
 settings = Settings()

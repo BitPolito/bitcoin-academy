@@ -49,6 +49,9 @@ def test_production_starts_without_docs_or_debug_routes():
     # The values published in docker-compose.yml and .env.example.
     ({"SECRET_KEY": "CHANGE-ME-INSECURE-DEFAULT-32-CHARS!!"}, "SECRET_KEY"),
     ({"SECRET_KEY": "change-me-must-be-at-least-32-chars-long"}, "SECRET_KEY"),
+    # The password published in docker-compose.yml and .env.example.
+    ({"DATABASE_URL": "postgresql+psycopg2://bitcoin_academy:bitcoin_academy@postgres:5432/bitcoin_academy"},
+     "POSTGRES_PASSWORD"),
     # /api/debug/* has no login check.
     ({"DEBUG_MODE": "true"}, "DEBUG_MODE"),
     ({"ENVIRONMENT": "prod"}, "ENVIRONMENT"),
@@ -74,6 +77,7 @@ def test_example_settings_still_work_in_development():
         "-c", "import app.core.config",
         ENVIRONMENT="development",
         SECRET_KEY="change-me-must-be-at-least-32-chars-long",
+        DATABASE_URL="postgresql://bitcoin_academy:bitcoin_academy@localhost:5432/bitcoin_academy",
         DEBUG_MODE="true",
     )
     assert result.returncode == 0, result.stderr
