@@ -128,8 +128,7 @@ between layers.
    text, page/slide segmentation, hierarchy, and source anchors.
 4. **Chunking** — hierarchical parent-child chunking with overlap, enriched with course, document,
    section, page/slide, chunk id, and chunk type metadata.
-5. **Indexing** — chunks are written to the QVAC workspace for the course. ChromaDB remains as a
-   passive, disabled-by-default fallback path.
+5. **Indexing** — chunks are written to the QVAC workspace for the course.
 
 ### 3.2 Query pipeline
 

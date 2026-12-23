@@ -18,11 +18,10 @@ pytestmark = pytest.mark.usefixtures("documents_exist")
 
 
 @pytest.fixture(autouse=True)
-def isolate_query_expansion_and_dense_fallback(monkeypatch):
-    # QVAC is mocked below; keep expansion and fallback independent of local services.
+def isolate_query_expansion(monkeypatch):
+    # QVAC is mocked below; keep expansion independent of local services.
     monkeypatch.setattr("app.rag.query_rewriter._HYDE_ENABLED", False)
     monkeypatch.setattr("app.rag.query_rewriter._REWRITE_ENABLED", False)
-    monkeypatch.setattr("app.rag.retriever._chroma_retrieve", lambda *args: [])
 
 
 # ---------------------------------------------------------------------------
