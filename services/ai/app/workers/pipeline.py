@@ -45,7 +45,7 @@ _DEFAULT_NO_TEXT_ERROR = (
 _INSUFFICIENT_TEXT_ERROR_BY_EXT = {
     ".pptx": (
         "Text was extracted from this presentation, but each slide had too little text "
-        "to index (minimum {min_words} words per slide). Add more text or speaker notes."
+        "to index (minimum {min_words} words besides the title). Add more text or speaker notes."
     ),
     ".pdf": (
         "Text was extracted from this PDF, but no section contained enough text to index "
@@ -62,11 +62,21 @@ _DEFAULT_INSUFFICIENT_TEXT_ERROR = (
 )
 
 
+UNREADABLE_FILE_ERROR = (
+    "This file could not be read. It may be damaged, incomplete or protected by a password. "
+    "Open it on your computer, remove any password, save it again and upload the new copy."
+)
+PROCESSING_FAILED_ERROR = (
+    "Something went wrong on our side while processing this document. "
+    "Retry it, and contact an administrator if it fails again."
+)
+
+
 def _no_text_error_for_ext(ext: str, *, filtered_out: bool = False) -> str:
     key = ext.lower()
     if filtered_out:
         template = _INSUFFICIENT_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_INSUFFICIENT_TEXT_ERROR)
-        return template.format(min_words=_MIN_WORDS)
+        return template.format(min_words=_MIN_WORDS_SLIDE if key == ".pptx" else _MIN_WORDS)
     return _NO_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_NO_TEXT_ERROR)
 
 _SYNTHETIC_SLIDE_HEADING_RE = re.compile(r"^##\s+Slide\s+\d+$")
@@ -87,10 +97,10 @@ def _has_extracted_text(pages: list[dict], ext: str) -> bool:
             return True
     return False
 
-from app.db.models import CourseDocument, DocumentProcessingStage, DocumentStatus  # noqa: E402
+from app.db.models import ChunkParent, CourseDocument, DocumentProcessingStage, DocumentStatus  # noqa: E402
 from app.db.session import get_db_context                                           # noqa: E402
 from app.repositories import document_repo                                          # noqa: E402
-from app.services import qvac_router                                                # noqa: E402
+from app.services import cache_service, qvac_router                                 # noqa: E402
 
 # ---------------------------------------------------------------------------
 # sys.modules aliasing — dual-import guard
@@ -137,6 +147,7 @@ _MAX_WORDS = 400        # legacy: only used by chunk_pages() (no longer called b
 _OVERLAP_WORDS = 50     # legacy: overlap used by chunk_pages()
 _MIN_WORDS = 25         # paragraph threshold: shorter chunks are discarded
 _MIN_WORDS_TABLE = 4    # table threshold: one data row is enough (cells are short)
+_MIN_WORDS_SLIDE = 3    # slide threshold, title excluded: slides are short but written on purpose
 
 _RAG_CONTEXTUAL_CHUNKS = os.getenv("RAG_CONTEXTUAL_CHUNKS", "false").lower() == "true"
 _CONTEXTUAL_TIMEOUT = float(os.getenv("QVAC_CONTEXTUAL_TIMEOUT", "25"))
@@ -314,23 +325,35 @@ def parse_pdf_pages(file_path: str) -> tuple[list[dict], int]:
     return pages, page_count
 
 
+def _table_rows(table: Any) -> list[str]:
+    """Markdown rows of a python-pptx or python-docx table, keeping empty cells aligned."""
+    rows = ([" ".join(cell.text.split()) for cell in row.cells] for row in table.rows)
+    return ["| " + " | ".join(cells) + " |" for cells in rows if any(cells)]
+
+
 def _extract_pptx_shape_text(
     shapes: Iterable[Any], skip_shape_id: int | None = None
 ) -> list[str]:
-    """Recursively extract selectable text from text boxes, placeholders, tables, and groups."""
+    """Recursively extract selectable text from text boxes, placeholders, tables, and groups.
+
+    Date, footer and slide number placeholders repeat on every slide and are skipped.
+    """
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
     parts: list[str] = []
     for shape in shapes:
         if skip_shape_id is not None and shape.shape_id == skip_shape_id:
+            continue
+        if shape.is_placeholder and shape.placeholder_format.type in (
+            PP_PLACEHOLDER.DATE, PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.SLIDE_NUMBER
+        ):
             continue
         if shape.has_text_frame:
             text = shape.text_frame.text.strip()
             if text:
                 parts.append(text)
         elif shape.has_table:
-            for row in shape.table.rows:
-                cells = [" ".join(cell.text.split()) for cell in row.cells]
-                if any(cells):
-                    parts.append("| " + " | ".join(cells) + " |")
+            parts.extend(_table_rows(shape.table))
         elif hasattr(shape, "shapes"):
             parts.extend(_extract_pptx_shape_text(shape.shapes, skip_shape_id=skip_shape_id))
     return parts
@@ -373,10 +396,16 @@ def parse_pptx_pages(file_path: str) -> tuple[list[dict], int]:
 def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
     """python-docx → singola entry [{page=1, text}] (nessun page count affidabile)."""
     from docx import Document
+    from docx.table import Table
 
     doc = Document(file_path)
     lines = []
-    for para in doc.paragraphs:
+    for para in doc.iter_inner_content():
+        if isinstance(para, Table):
+            rows = _table_rows(para)
+            if rows:
+                lines.append("\n".join(rows))
+            continue
         if not para.text.strip():
             continue
         style_name = (para.style.name or "") if para.style is not None else ""
@@ -690,6 +719,7 @@ def _clean_section_title(title: str) -> str:
 def build_parent_child_chunks(
     pages: list[dict],
     doc_id: str,
+    is_slides: bool = False,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Chunking gerarchico: parent (1200 parole) → child (150 parole).
 
@@ -701,6 +731,9 @@ def build_parent_child_chunks(
     "page_end", "parent_chunk_ids"}; i parent generati prima del primo
     heading finiscono in una sezione preambolo con title="". La lista
     piatta viene annidata da build_section_tree().
+
+    is_slides=True applies the per-slide minimum: a slide is a unit on its
+    own, so dropping a short one loses content instead of layout fragments.
 
     Ritorna (parent_chunks, child_chunks, section_events).
     """
@@ -756,6 +789,13 @@ def build_parent_child_chunks(
                 })
                 continue
 
+            if btype == "table":
+                min_thresh = _MIN_WORDS_TABLE
+            elif is_slides:
+                min_thresh = _word_count(pending_heading) + _MIN_WORDS_SLIDE
+            else:
+                min_thresh = _MIN_WORDS
+
             full_text = f"{pending_heading}\n\n{btext}" if pending_heading else btext
             pending_heading = ""
 
@@ -766,7 +806,6 @@ def build_parent_child_chunks(
                     continue
 
                 wc = _word_count(parent_text)
-                min_thresh = _MIN_WORDS_TABLE if btype == "table" else _MIN_WORDS
                 if wc < min_thresh:
                     continue
 
@@ -793,7 +832,7 @@ def build_parent_child_chunks(
                     ci = 0
                     for child_text in child_subs:
                         child_text = child_text.strip()
-                        if _word_count(child_text) < _MIN_WORDS:
+                        if _word_count(child_text) < min_thresh:
                             continue
                         # Hard cap: single long sentences can exceed the target;
                         # split further by words, then by estimated tokens so no
@@ -809,7 +848,7 @@ def build_parent_child_chunks(
                             word_segs = [child_text]
                         for word_seg in word_segs:
                             for seg in _split_by_tokens(word_seg):
-                                if _word_count(seg) >= _MIN_WORDS:
+                                if _word_count(seg) >= min_thresh:
                                     children.append(
                                         _make_child(
                                             parent["id"], doc_id, page_num, ci,
@@ -892,19 +931,20 @@ def build_section_events_from_parents(parent_rows: list) -> list[dict]:
 # Stage 4 — Quality filter
 # ---------------------------------------------------------------------------
 
-def filter_chunks(chunks: list[dict]) -> list[dict]:
+def filter_chunks(chunks: list[dict], is_slides: bool = False) -> list[dict]:
     """Scarta chunk di qualità insufficiente.
 
     Criteri di scarto:
-    - Paragrafi con meno di _MIN_WORDS parole
+    - Paragrafi con meno di _MIN_WORDS parole (_MIN_WORDS_SLIDE per le slide)
     - Tabelle con meno di _MIN_WORDS_TABLE parole
     - Chunk dominati da caption figura (> 60% dei caratteri)
     """
     result = []
+    min_words = _MIN_WORDS_SLIDE if is_slides else _MIN_WORDS
     for c in chunks:
         text = c["text"]
         is_table = c.get("chunk_type") == "table"
-        threshold = _MIN_WORDS_TABLE if is_table else _MIN_WORDS
+        threshold = _MIN_WORDS_TABLE if is_table else min_words
 
         if _word_count(text) < threshold:
             continue
@@ -971,54 +1011,65 @@ def _enrich_with_context(
 # ---------------------------------------------------------------------------
 
 def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> None:
-    """Aggiorna il corpus BM25 per il workspace e ricostruisce l'indice su disco.
+    """Replace one document's entries in the workspace's BM25 files.
 
-    Il corpus (corpus.json) accumula i child chunk di tutti i documenti del corso.
-    Su re-ingest dello stesso doc_id, i vecchi entry vengono prima rimossi.
+    corpus.json holds the child chunks of every document in the course. An empty
+    child_chunks removes the document; the files go away with the last one.
     """
     try:
         from rank_bm25 import BM25Okapi
     except ImportError:
         logger.warning("rank_bm25 non installato — BM25 index non costruito")
         return
+    from filelock import FileLock  # noqa: PLC0415
 
     corpus_path = QVAC_INGEST_DIR / f"{workspace}_corpus.json"
     bm25_path = QVAC_INGEST_DIR / f"{workspace}_bm25.pkl"
+    if not child_chunks and not corpus_path.exists():
+        return
 
-    corpus: dict[str, dict] = {}
-    if corpus_path.exists():
-        try:
-            with corpus_path.open(encoding="utf-8") as f:
-                corpus = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            corpus = {}
+    # API workers and the ARQ worker rewrite these files: without the lock, one
+    # update can overwrite another and lose or restore a document.
+    with FileLock(QVAC_INGEST_DIR / f"{workspace}_bm25.lock"):
+        corpus: dict[str, dict] = {}
+        if corpus_path.exists():
+            try:
+                with corpus_path.open(encoding="utf-8") as f:
+                    corpus = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                corpus = {}
 
-    # Rimuovi entry stale per questo doc_id (gestione re-ingest)
-    corpus = {cid: info for cid, info in corpus.items() if info.get("doc_id") != doc_id}
+        # Rimuovi entry stale per questo doc_id (gestione re-ingest)
+        corpus = {cid: info for cid, info in corpus.items() if info.get("doc_id") != doc_id}
 
-    # Aggiungi nuovi child chunk
-    for c in child_chunks:
-        corpus[c["id"]] = {
-            "text": c["text"],
-            "label": c["citation_label"],
-            "page": c["citation_page"],
-            "slide": c.get("citation_slide", 0),
-            "section": c["citation_section"],
-            "doc_id": c["doc_id"],
-            "parent_id": c.get("parent_id", ""),
-        }
+        # Aggiungi nuovi child chunk
+        for c in child_chunks:
+            corpus[c["id"]] = {
+                "text": c["text"],
+                "label": c["citation_label"],
+                "page": c["citation_page"],
+                "slide": c.get("citation_slide", 0),
+                "section": c["citation_section"],
+                "doc_id": c["doc_id"],
+                "parent_id": c.get("parent_id", ""),
+            }
 
-    with corpus_path.open("w", encoding="utf-8") as f:
-        json.dump(corpus, f, ensure_ascii=False)
+        if not corpus:  # BM25Okapi cannot index an empty corpus
+            bm25_path.unlink(missing_ok=True)
+            corpus_path.unlink(missing_ok=True)
+            return
 
-    from app.services.hybrid_search import _tokenize  # noqa: PLC0415
-    ids = list(corpus.keys())
-    tokenized = [_tokenize(corpus[i]["text"]) for i in ids]
-    bm25 = BM25Okapi(tokenized)
+        with corpus_path.open("w", encoding="utf-8") as f:
+            json.dump(corpus, f, ensure_ascii=False)
 
-    import pickle
-    with bm25_path.open("wb") as f:
-        pickle.dump({"ids": ids, "bm25": bm25}, f)
+        from app.services.hybrid_search import TOKENIZER_VERSION, _tokenize  # noqa: PLC0415
+        ids = list(corpus.keys())
+        tokenized = [_tokenize(corpus[i]["text"]) for i in ids]
+        bm25 = BM25Okapi(tokenized)
+
+        import pickle
+        with bm25_path.open("wb") as f:
+            pickle.dump({"ids": ids, "bm25": bm25, "tokenizer": TOKENIZER_VERSION}, f)
 
     logger.info("BM25 index aggiornato per workspace '%s': %d chunk totali", workspace, len(ids))
 
@@ -1029,8 +1080,6 @@ def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> 
 
 def _save_parents_to_db(parents: list[dict], course_id: str, db) -> None:
     """Salva i parent chunk nella tabella ChunkParent (upsert per id)."""
-    from app.db.models import ChunkParent  # noqa: PLC0415
-
     for p in parents:
         existing = db.query(ChunkParent).filter_by(id=p["id"]).first()
         if existing:
@@ -1075,7 +1124,8 @@ def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str
     """POST the JSONL path to QVAC for embedding + HyperDB indexing.
 
     Returns the document's indexing_status: "indexed" on success,
-    "qvac_pending" when QVAC is unreachable (BM25-only until a reindex),
+    "qvac_pending" when QVAC is unreachable or its models are not ready
+    (BM25-only until a reindex),
     "qvac_failed" when QVAC rejected the batch.
     Timeout configurable via QVAC_INGEST_TIMEOUT env (default 300s).
     """
@@ -1091,6 +1141,9 @@ def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str
             logger.info("QVAC ingest accepted — workspace '%s', status %d", workspace, resp.status_code)
             return "indexed"
     except httpx.HTTPStatusError as exc:
+        if qvac_router.models_not_ready(exc):
+            logger.warning("QVAC models are not ready, skipping QVAC ingest: %s", exc)
+            return "qvac_pending"
         logger.error("QVAC rejected the ingest for workspace '%s': %s", workspace, exc)
         return "qvac_failed"
     except httpx.HTTPError as exc:
@@ -1193,13 +1246,13 @@ def run(
             # ------------------------------------------------------------------
             _set_stage(doc, DocumentProcessingStage.CHUNKING, db)
             parent_chunks, raw_children, section_events = build_parent_child_chunks(
-                pages, document_id
+                pages, document_id, is_slides=ext == ".pptx"
             )
 
             # ------------------------------------------------------------------
             # Stage 3b — QUALITY FILTER (child chunks only)
             # ------------------------------------------------------------------
-            chunks = filter_chunks(raw_children)
+            chunks = filter_chunks(raw_children, is_slides=ext == ".pptx")
             if ext == ".pptx":
                 for chunk in (*parent_chunks, *chunks):
                     chunk["citation_slide"] = chunk["citation_page"]
@@ -1294,6 +1347,8 @@ def run(
             from app.services.outline_staleness_service import mark_overlapping_new_source
             mark_overlapping_new_source(db, document_id)
             db.commit()
+            # Cached answers do not know the new material.
+            cache_service.invalidate_course(course_id)
 
             logger.info(
                 "Pipeline done for %s — %d chunks, parser=%s, indexing_status=%s",
@@ -1304,8 +1359,19 @@ def run(
             # document_service.delete_document removes it when the document is deleted.
 
         except Exception as exc:
+            db.rollback()
+            if document_repo.get_by_id(db, document_id) is None:
+                # Deleted while this ingest was running: a commit above failed on
+                # the missing row. Remove what was written after the deletion.
+                logger.info("Document %s was deleted during its ingest", document_id)
+                db.query(ChunkParent).filter(ChunkParent.doc_id == document_id).delete()
+                db.commit()
+                from app.services.document_service import remove_document_artifacts  # noqa: PLC0415
+                remove_document_artifacts(course_id, document_id)
+                return
             logger.exception("Pipeline failed for %s: %s", document_id, exc)
-            _mark_error(doc, str(exc), db)
+            unreadable = doc.processing_stage == DocumentProcessingStage.PARSING
+            _mark_error(doc, UNREADABLE_FILE_ERROR if unreadable else PROCESSING_FAILED_ERROR, db)
 
 
 # ---------------------------------------------------------------------------
@@ -1325,6 +1391,9 @@ def reindex_qvac(document_id: str, course_id: str) -> None:
             logger.error("Document %s not found — aborting reindex", document_id)
             return
 
-        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=True)
+        # The workspace holds the whole course: rebuilding it from one document
+        # would drop the vectors of every other document.
+        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=False)
         db.commit()
+        cache_service.invalidate_course(course_id)
         logger.info("Reindex QVAC for %s: indexing_status=%s", document_id, doc.indexing_status)

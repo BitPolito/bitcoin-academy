@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useSession } from 'next-auth/react';
 import { useParams } from 'next/navigation';
 
@@ -30,8 +30,12 @@ jest.mock('@/lib/services/courseBuilder', () => ({
 }));
 
 import { getCourse } from '@/lib/services/courses';
+import { ApiError } from '@/lib/api';
 import {
   editOutline,
+  generateContent,
+  generateOutline,
+  getGenerationRun,
   getLessonContent,
   getOutline,
   publishCourse,
@@ -62,7 +66,7 @@ describe('course review page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useParams as jest.Mock).mockReturnValue({ courseId: 'course-1' });
-    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'token' } } });
+    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'token', role: 'instructor' } } });
     (getCourse as jest.Mock).mockResolvedValue({ id: 'course-1', title: 'Bitcoin' });
     (getOutline as jest.Mock).mockResolvedValue(outline);
     (editOutline as jest.Mock).mockResolvedValue(outline);
@@ -89,6 +93,28 @@ describe('course review page', () => {
     );
   });
 
+  it.each([
+    ['the owner', 'student-1', true],
+    ['another student', 'student-2', false],
+  ])('opened directly by %s', async (_who, id, allowed) => {
+    (useSession as jest.Mock).mockReturnValue({
+      data: { user: { accessToken: 'token', id, role: 'student' } },
+    });
+    (getCourse as jest.Mock).mockResolvedValue({
+      id: 'course-1', title: 'Bitcoin', owner_id: 'student-1',
+    });
+    render(<CourseReviewPage />);
+
+    if (allowed) {
+      expect(await screen.findByRole('button', { name: 'Publish course' })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(/only the course owner/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Publish course' })).not.toBeInTheDocument();
+      expect(getOutline).not.toHaveBeenCalled();
+      expect(showToast).not.toHaveBeenCalled();
+    }
+  });
+
   it('loads a lesson, accepts stale content, and reports blocked publication', async () => {
     render(<CourseReviewPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'What is Bitcoin?' }));
@@ -102,5 +128,60 @@ describe('course review page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Publish course' }));
     await waitFor(() => expect(publishCourse).toHaveBeenCalledWith('course-1', 'token'));
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining('1 pending review'), 'warn');
+  });
+
+  it.each([
+    ['↺ Regenerate outline', generateOutline],
+    ['Generate content', generateContent],
+    ['↺ Regenerate', generateContent],
+  ])('%s explains why a second run is refused', async (button, request) => {
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+    (request as jest.Mock).mockRejectedValue(new ApiError(409, 'A generation is already running.'));
+    render(<CourseReviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'What is Bitcoin?' }));
+    await screen.findByDisplayValue('Reviewed content');
+
+    fireEvent.click(screen.getByRole('button', { name: button }));
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('A generation is already running.', 'err')
+    );
+  });
+
+  it('keeps its own message when a run cannot start for another reason', async () => {
+    (generateContent as jest.Mock).mockRejectedValue(new ApiError(500, 'Internal error'));
+    render(<CourseReviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate content' }));
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.stringContaining('Could not start content generation'), 'err'
+      )
+    );
+  });
+
+  it('follows a run that takes hours until it ends', async () => {
+    (generateContent as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
+    (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'running', stage: 'lesson_1/60' });
+    render(<CourseReviewPage />);
+    const button = await screen.findByRole('button', { name: 'Generate content' });
+
+    jest.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
+      });
+      (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'done' });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(showToast).toHaveBeenCalledWith('Content generation finished.', 'ok');
   });
 });

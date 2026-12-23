@@ -12,6 +12,7 @@ import {
 import { getDocumentListRows } from '@/lib/api/documents';
 import { CourseCard } from '@/components/courses/CourseCard';
 import { CreateCourseModal } from '@/components/courses/CreateCourseModal';
+import { useToast } from '@/components/ui/Toast';
 
 type Filter = 'all';
 
@@ -50,7 +51,9 @@ async function loadDocumentStats(data: Course[], token?: string) {
 
 export default function CoursesPage() {
   const { data: session, status } = useSession();
+  const token = session?.user?.accessToken;
   const router = useRouter();
+  const { showToast } = useToast();
   const [courses, setCourses] = useState<Course[]>([]);
   const [docStats, setDocStats] = useState<Record<string | number, DocStats>>({});
   const [globalStats, setGlobalStats] = useState({ docs: 0, indexed: 0, processing: 0 });
@@ -79,8 +82,6 @@ export default function CoursesPage() {
     }
     if (status !== 'authenticated') return;
 
-    const token = session?.user?.accessToken;
-
     async function fetchAll() {
       try {
         const page = await getCoursesPage(undefined, COURSES_PAGE_SIZE, token);
@@ -96,13 +97,12 @@ export default function CoursesPage() {
       }
     }
     fetchAll();
-  }, [status, session, router]);
+  }, [status, token, router]);
 
   async function loadMoreCourses() {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const token = session?.user?.accessToken;
       const page = await getCoursesPage(nextCursor, COURSES_PAGE_SIZE, token);
       const { statsMap, totals } = await loadDocumentStats(page.items, token);
       setCourses((current) => [...current, ...page.items]);
@@ -113,15 +113,15 @@ export default function CoursesPage() {
         processing: current.processing + totals.processing,
       }));
       setNextCursor(page.next_cursor);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load more courses');
+    } catch {
+      showToast('Could not load more courses. Try again.', 'err');
     } finally {
       setLoadingMore(false);
     }
   }
 
   async function handleCreate(title: string, description?: string) {
-    const created = await createCourse(title, description, session?.user?.accessToken);
+    const created = await createCourse(title, description, token);
     setCourses((prev) => [...prev, created]);
     router.push(`/courses/${created.id}`);
   }

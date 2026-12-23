@@ -41,11 +41,18 @@ messages.
 processing status per document, supports retry and deletion, and surfaces actionable errors. A
 processing panel and progress indicator render the state in the course workspace.
 
-Changing course material is restricted to instructors and admins: uploading a document, retrying or
-re-indexing it, deleting it, and re-indexing a whole course (`POST /api/courses/{id}/reindex`)
-return `403` for students. Students keep read access to the material (document list, status, detail,
-preview, structure and original file), and the course workspace hides the upload panel, "Reindex
-all" and the per-document delete action from them.
+Changing course material is restricted to the course owner, instructors and admins: uploading a
+document, retrying or re-indexing it, deleting it, and re-indexing a whole course
+(`POST /api/courses/{id}/reindex`) return `403` for any other student. Those students keep read
+access to the material (document list, status, detail, preview, structure and original file), and the
+course workspace hides the upload panel, "Reindex all", "Review" and the per-document delete action
+from them.
+
+Deleting a document removes its original file, its extracted text, its BM25 entries and its QVAC
+vectors, and clears the cached answers of the course. If QVAC does not confirm, the deletion still
+succeeds and a warning is logged: retrieval drops any chunk whose document no longer exists. A text
+that several documents share is stored once in QVAC, stays until all are deleted and is cited from one
+that still exists. Reindexing a document replaces its vectors.
 
 ---
 
@@ -56,7 +63,7 @@ extracted text, page/slide segmentation, document hierarchy, source anchors, and
 for downstream chunking, retrieval, and source-grounded UI.
 
 **Implementation.** `pymupdf4llm` (PDF, page-chunked), `python-pptx` (per slide) and DOCX parsers
-feed a normalisation stage. Parser-specific artefacts (LaTeX running headers, typesetting noise,
+feed a normalisation stage. Tables in all three formats are kept in document order as Markdown rows. Parser-specific artefacts (LaTeX running headers, typesetting noise,
 OCR noise) are cleaned. Docling is available as an opt-in parser — see requirement 25.
 
 ---
@@ -79,7 +86,9 @@ section, page/slide, chunk identifier, chunk type.
 **Implementation.** Parent-child hierarchical chunking with configurable overlap. Child chunks are
 used for retrieval precision; parents provide context at generation time via parent expansion. All
 required metadata fields are carried, plus dedicated chunk types (including formula/code blocks and
-`past_exam`).
+`past_exam`). Paragraph chunks under 25 words are dropped as layout fragments. A slide is kept from 3 words
+besides its title, so short slides stay searchable under their own number; slides with only a title,
+and repeated date, footer and slide number fields, are not indexed.
 
 ---
 
@@ -121,6 +130,10 @@ Both the study actions and the conversational path run one shared pipeline
 `RAG_RETRIEVE_K` candidate pool, normalised fusion, cross-encoder reranking, MMR down to `RAG_TOP_K`,
 and parent expansion. Action-specific boosting and two-hop retrieval stay in the study layer;
 compression and the context token budget stay in the chat layer.
+
+The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
+change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
+one, so courses need no reindex.
 
 **Gap.** The quality improvement for the study actions has not yet been measured with the RAG
 evaluation suite (`services/ai/tests/test_rag.py`); no before/after numbers are recorded.
@@ -166,8 +179,13 @@ ending without its completion marker or reporting an error is also a failure.
 Partial answers are not cached or reported as completed action results. The UI
 marks the partial output interrupted and offers Retry for the same action and
 question. A browser connection ending without `[DONE]` also triggers this retry
-path instead of silently accepting the truncated answer. Failure before any
-upstream output retains the existing buffered/evidence fallback. During Quiz and
+path instead of silently accepting the truncated answer. A generation that hangs or
+breaks before its first token is reported the same way, without a second attempt. If
+the QVAC service refuses the stream, the server tries buffered generation once. If that
+also fails or returns an empty answer, the stream emits an `[ERROR]` frame with "Answer
+generation failed. Please try again." followed by `[DONE]`, and the UI offers the same
+Retry. Buffered Study requests return HTTP 503 with `GENERATION_FAILED`. The failure is
+not cached, and source passages are never presented as the generated answer. During Quiz and
 Oral generation, the UI shows a progress message and displays the practice cards
 on completion. Interrupted Quiz and Oral streams display the interruption and
 retry option without exposing unfinished questions or answers.
@@ -192,7 +210,8 @@ objects carrying document, page, slide and section. The UI renders citation card
 that navigates to the originating passage.
 PowerPoint citation links open passages from the cited slide, even when the slide is outside
 the initial document preview sample. Older PowerPoint links using a page parameter also
-resolve by slide number.
+resolve by slide number. The "Chunks" view of a PDF works the same way: it
+shows the passages of the cited page, or says that the page has no extracted text.
 
 Original uploads are retained after ingestion until their document or course is
 deleted. PDF previews fetch the source with the signed-in user's bearer token and
@@ -222,8 +241,8 @@ retrieval + generation flows, fallback handling on failure, and structured reque
 handling.
 
 **Implementation.** The dispatcher routes by registry metadata, supports a retrieval-only mode for
-every action, falls back to raw retrieval when generation is unavailable, validates input, and
-emits a structured trace per request.
+every action, reports generation failures as errors, validates input, and emits a structured
+trace per request.
 
 ---
 
@@ -273,6 +292,29 @@ key is required. SQLite is the development database. Generation can be disabled 
 memory-constrained machines, leaving retrieval fully functional.
 Docker downloads the default model files from pinned HTTPS URLs. The native setup continues to
 use the QVAC registry; Docker can opt into the registry too, including to reuse an existing cache.
+
+The QVAC service listens as soon as it starts and loads its models in the background. Its
+`GET /health` returns `status` (`loading`, `ready` or `failed`) and the state of each model, with
+HTTP 200 only when every enabled model is ready and 503 otherwise. A route whose model is not ready
+answers 503 with code `MODELS_NOT_READY`, so retrieval works as soon as the embedding model is
+loaded. A failed load is logged, reported as `failed` and retried every 30 seconds.
+
+The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`, `failed` or
+`unreachable`. Study requests that need a model that is not ready return HTTP 503 with
+`MODELS_NOT_READY` (an `[ERROR]` frame when streaming), chat answers with a message to that effect,
+and neither is cached. A document ingested in the meantime is marked `qvac_pending`. The study page
+polls this endpoint every 30 seconds and shows a different banner for loading, failed and
+unreachable, which clears when the models are ready.
+
+A generation has no overall time limit. The QVAC service alone decides that the model hangs, after
+`QVAC_STALL_TIMEOUT` seconds (600) without a token: it cancels the run and answers with an error
+(HTTP 504, or an `[ERROR]` frame when streaming). Until then a waiting or running request gets a
+sign of life every 15 seconds: an SSE comment on `/stream`, and `102 Processing` on the JSON routes
+for callers that send `X-Wait-For-Model`. The API gives up after 60 seconds of silence, which means
+that the service itself is gone.
+
+When the caller of a generation route disconnects, the service cancels that run, or drops it if it
+is still queued, so the model is free for the next request.
 
 ---
 
@@ -328,6 +370,19 @@ family revocation, the API stops the request and returns HTTP 503 with
 
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
+Only a refused refresh signs the user out: after a network error, HTTP 429 or 5xx the
+session is kept and the next session read tries again.
+In the browser, `withRenewal` in `lib/api.ts` handles an access token that expires while a page
+stays open: a request refused with HTTP 401 renews the session once and is sent again. This is
+safe because every protected endpoint checks the token before it acts.
+
+Requests without a valid token are rate-limited by client address. Sign-up, login and token
+refresh each allow 120 requests a minute per address, so that a class behind one public address
+can sign in together. In Docker the API accepts `X-Forwarded-For` only from Caddy and the web
+server, which have fixed addresses in the Compose network; for any other sender it counts the
+address of the connection. Do not publish the port of `web` in production: its clients could
+then choose the address that the API counts. With a CDN or load balancer in front of Caddy, set
+Caddy's `trusted_proxies`, or all users count as one.
 
 The authenticated top bar offers Sign out using the existing NextAuth session flow.
 Login distinguishes account lockout from general request throttling without promising
@@ -335,15 +390,25 @@ a retry in seconds; server diagnostics are not shown in the login error.
 
 CORS permits `PATCH` requests from configured frontend origins so course, outline
 and lesson edits can pass browser preflight checks. The editing endpoints still
-require authentication and the appropriate instructor/admin role.
+require authentication and the right to manage the course (see below).
 
-Course-material writes (document upload, retry, reindex, delete and course reindex) require the
-instructor/admin role, the same guard as course create, update and delete;
-`tests/integration/test_document_write_authorization.py` asserts `403` for students and success for
-both roles on each of them.
+Any signed-in user can create a course and becomes its owner. The owner can run the whole course
+builder in it: rename and delete the course; upload, retry, reindex and delete documents; generate
+and edit the outline; generate, edit, approve and publish lessons, drafts included; and build chapter
+tests. Instructors and admins can do the same in every course. A course without an owner is open to
+instructors and admins only, and in a course they do not own students keep read access to the
+documents and the published lessons. Published courses are not moderated: every signed-in user sees
+them.
 
-These write endpoints use the shared authentication dependency before checking
-the instructor/admin role. Invalid, expired or revoked credentials return `401`
+All these endpoints use one check, `require_course_manager` in `app/middleware/course_access.py`,
+which finds the course on the server from the course, document, chapter or lesson id in the URL.
+Uploads are limited to 50 MB per file and 10 per minute per user; retry, reindex, outline generation
+and content generation are also limited to 10 per minute per user.
+`tests/integration/test_course_manager_authorization.py` asserts the result for the owner, another
+student, both reviewer roles and an anonymous caller on each endpoint.
+
+These endpoints use the shared authentication dependency before checking the
+right to manage the course. Invalid, expired or revoked credentials return `401`
 without changing documents or scheduling ingestion work.
 
 Endpoint protection is asserted structurally rather than by convention:
@@ -374,7 +439,10 @@ and exposed through the courses API and lesson navigation UI.
 The system must track study progress and reward milestones.
 
 **Implementation.** Progress is tracked at lesson, chapter and course level, with a progress API and
-a badge system (definitions plus per-user awards) rendered in the UI.
+a badge system (definitions plus per-user awards) rendered in the UI. Course progress is computed
+from the current data each time it is shown. It counts only the lessons students can see, meaning
+published lessons in published chapters, so drafts do not block completion and a newly published
+lesson lowers the percentage.
 
 ---
 
@@ -391,13 +459,24 @@ Course-filtered attempt history includes course quizzes, lesson quizzes through
 their chapter, and chapter tests through their chapter. It remains restricted to
 the authenticated learner's attempts.
 
-The Study source pane links to a saved lesson quiz. Lesson quizzes and chapter
+The Study source pane links to a saved lesson quiz, which the page reads from
+`GET /lessons/{id}/quiz`. Lesson quizzes and chapter
 tests share one authenticated answer-submission form, which displays the server's
 passing threshold, score and corrections. A missing saved quiz shows an explicit
 unavailable state instead of submitting an ad-hoc Study action.
 
-**Quiz question quality (#134).** Both quiz callers (the course builder's
-per-lesson quizzes and the study page's ad-hoc topic quizzes) generate
+Students can open and attempt a lesson quiz only when the lesson and its chapter
+are published, and a chapter test only when the chapter is published. Otherwise
+the API answers `404`. The course owner, instructors and admins can also open unpublished ones.
+
+**Gap.** The **Quiz** action on the study page is separate from all of this. It streams plain
+text from the model (`POST /courses/{course_id}/study/stream`), and the browser parses that text
+into question cards (`StudyOutput.tsx`). It creates no quiz and saves no attempt or score. The API
+can generate and save a quiz on a topic (`POST /courses/{course_id}/quizzes/generate`), but the web
+app does not call it.
+
+**Quiz question quality (#134).** Lesson quizzes from the course builder and
+topic quizzes from `POST /courses/{course_id}/quizzes/generate` generate
 questions through an agent harness (`quiz_harness.py`) rather than a single
 schema-validated model call. For a target of `N` questions, the harness runs:
 
@@ -431,15 +510,24 @@ implementation, tracked in #134.
 
 ---
 
-### 25. Completion certificates — 🔴 Not implemented
+### 25. Completion certificates — 🟡 Partially implemented
 
 The system must issue completion certificates and allow public verification by code.
 
-**Implementation.** The certificate entity is modelled and migrated, and both endpoints (list own
-certificates, verify by code) are defined.
+**Implementation.** A student who has completed every published lesson of a course can claim a
+certificate on the study page, which then shows its code, also after a reload. Progress is computed
+when the certificate is requested. A certificate that was already issued stays valid when lessons
+are added later, and asking again returns the same one.
 
-**Gap.** The endpoints are stubs returning an empty list and an always-invalid verification. The
-certificate service contains no logic.
+`GET /certificates/verify/{code}` is public and ignores letter case. It returns whether the
+certificate is valid or revoked, the course name and the issue date, and nothing about the student.
+Codes are 16 random hexadecimal characters.
+
+Only admins can revoke a certificate. Deleting a course revokes all of its certificates. A student
+whose certificate was revoked cannot get a new one for that course: the request fails with `409`.
+
+**Gap.** The only criterion is 100% lesson progress. Whether quizzes or chapter tests must also be
+passed is still to be decided (#71). The web app has no page to verify a code, only the API does.
 
 ---
 
@@ -458,20 +546,23 @@ requirement 8.
 
 The system must avoid recomputing identical work, degrade gracefully, and collect quality signals.
 
-**Implementation.** A semantic cache keyed by query, action and course short-circuits near-identical
-requests. Background ingestion runs on a queue. Generation failures fall back to raw retrieval.
+**Implementation.** A cache keyed by query, action and course short-circuits identical requests.
+The cache of a course is cleared when a document is ingested, re-indexed or deleted.
+Background ingestion runs on a queue. Generation failures are reported with a retry
+option and are not cached; retrieval-only mode keeps working without generation.
 Students can submit feedback on answer quality, persisted for later analysis.
 
 ---
 
 ### 28. Manual course-outline editing — ✅ Implemented
 
-Reviewers must be able to correct a generated course outline without regenerating it. They can
-rename, reorder, create and delete chapters and lessons; move lessons between chapters; and merge
-or split chapters from the course review page. Every operation is persisted immediately.
+Reviewers (the course owner, instructors and admins) must be able to correct a generated course
+outline without regenerating it. They can rename, reorder, create and delete chapters and lessons;
+move lessons between chapters; and merge or split chapters from the course review page. Every
+operation is persisted immediately.
 
-**Implementation.** Instructor/admin-only outline actions are applied transactionally. Moving a
-lesson keeps its generated content, quiz relationship and source references intact. Destructive
+**Implementation.** Outline actions, open to those reviewers only, are applied transactionally.
+Moving a lesson keeps its generated content, quiz relationship and source references intact. Destructive
 operations require explicit UI confirmation, and deleting a non-empty chapter requires the API
 caller to either confirm cascading deletion or identify a destination chapter. Chapters and
 lessons record whether and when a human modified them, and the review UI displays that provenance.
@@ -479,8 +570,15 @@ lessons record whether and when a human modified them, and the review UI display
 Document changes invalidate the outline without deleting it. Lessons retain source snapshots with
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.
 Affected lessons and chapters are marked stale, reviewers can accept them or regenerate them, and
-human-edited content requires explicit overwrite confirmation. Stale lessons block publication,
+human-edited content requires explicit overwrite confirmation. Edits made while a generation run is
+in progress are kept, and a run that fails leaves the existing outline unchanged. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
+
+A course has one generation run at a time: a second request is refused until the first run ends.
+A generation run ends with the worker that executes it: the queue does not retry it, and the reviewer
+starts it again (lessons already written are kept). While a job runs, its worker renews a two-minute
+mark in Redis. When the mark expires, the API closes the run the next time the outline or the run is
+read.
 
 ---
 
@@ -489,8 +587,8 @@ and student-facing lesson lists expose published content only.
 | Status | Count | Requirements |
 |---|---|---|
 | ✅ Implemented | 23 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23, 26, 27, 28 |
-| 🟡 Partial | 3 | 8, 15, 20 |
-| 🔴 Not implemented | 2 | 24, 25 |
+| 🟡 Partial | 5 | 8, 15, 20, 24, 25 |
+| 🔴 Not implemented | 0 | — |
 
 The study core specified in Part I is substantially complete. The open work concentrates in three
 areas: unifying the two retrieval paths (requirement 8, which also unblocks 20), completing the

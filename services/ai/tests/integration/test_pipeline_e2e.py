@@ -267,15 +267,14 @@ def test_pipeline_pptx_status_becomes_ready(client, db):
 
 @pytest.mark.slow
 @pytest.mark.integration
-def test_pipeline_pptx_chunk_count_positive(client, db):
+def test_pipeline_pptx_indexes_every_slide(client, db):
     _skip_if_missing(PPTX_PATH)
     _try_import("fastembed")
 
     course, _ = make_course_with_lessons(db)
     _, doc = _run_pipeline(db, PPTX_PATH, course.id, "bitcoin_creative_commons_en.pptx")
 
-    assert doc.chunk_count is not None
-    assert doc.chunk_count > 0
+    assert doc.chunk_count == doc.page_count == 5
     parents = db.query(ChunkParent).filter_by(doc_id=doc.id).all()
     assert parents
     assert all(parent.citation_label == f"Slide {parent.citation_page}" for parent in parents)

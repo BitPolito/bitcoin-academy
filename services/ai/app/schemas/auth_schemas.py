@@ -6,21 +6,16 @@ import bleach
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from zxcvbn import zxcvbn
 
-# Common passwords that should always be rejected
-COMMON_PASSWORDS = {
-    "password", "password123", "123456", "12345678", "qwerty", "abc123",
-    "monkey", "master", "dragon", "111111", "baseball", "iloveyou",
-    "trustno1", "sunshine", "ashley", "football", "shadow", "123123",
-    "654321", "superman", "qazwsx", "michael", "password1", "admin",
-    "letmein", "welcome", "login", "princess", "qwerty123", "solo",
-    "passw0rd", "starwars", "bitcoin", "blockchain", "satoshi", "nakamoto",
-}
-
 # Sequential patterns to detect
 SEQUENTIAL_PATTERNS = [
     "123456789", "987654321", "abcdefgh", "hgfedcba",
     "qwertyuiop", "asdfghjkl", "zxcvbnm",
 ]
+
+
+def plain_text(value: str) -> str:
+    """Undo the escaping of bleach. Dropping < and > keeps the result free of tags."""
+    return value.replace("&lt;", "").replace("&gt;", "").replace("&amp;", "&")
 
 
 def sanitize_string(value: str, max_length: int = 1000) -> str:
@@ -38,8 +33,8 @@ def sanitize_string(value: str, max_length: int = 1000) -> str:
         return value
     # Truncate to max length
     value = value[:max_length]
-    # Remove HTML tags and dangerous characters
-    value = bleach.clean(value, tags=[], strip=True)
+    # Remove HTML tags. bleach also escapes the rest, but the pages that show it do that.
+    value = plain_text(bleach.clean(value, tags=[], strip=True))
     # Remove null bytes and other control characters
     value = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', value)
     return value.strip()
@@ -83,7 +78,10 @@ class RegisterRequest(BaseModel):
         """Sanitize display name to prevent XSS."""
         if v is None:
             return v
-        return sanitize_string(v, max_length=100)
+        v = sanitize_string(v, max_length=100)
+        if len(v) < 2:
+            raise ValueError("Display name must have at least 2 characters")
+        return v
 
     @field_validator("password")
     @classmethod
@@ -92,15 +90,10 @@ class RegisterRequest(BaseModel):
         Validate password meets strength requirements.
 
         Implements NIST SP 800-63B guidelines:
-        - Minimum 12 characters (increased from 8)
-        - Check against common passwords
+        - Minimum 12 characters (Field above)
         - Check for sequential patterns
-        - Use zxcvbn for entropy analysis
+        - Use zxcvbn for common passwords and entropy analysis
         """
-        # Basic length check (NIST recommends 12+)
-        if len(v) < 12:
-            raise ValueError("Password must be at least 12 characters long")
-
         # Check for uppercase
         if not re.search(r"[A-Z]", v):
             raise ValueError(
@@ -119,11 +112,6 @@ class RegisterRequest(BaseModel):
         if not re.search(r"[!@#$%^&*(),.?\":{}|<>_\-+=\[\]\\;'/`~]", v):
             raise ValueError(
                 "Password must contain at least one special character")
-
-        # Check against common passwords (case-insensitive)
-        if v.lower() in COMMON_PASSWORDS:
-            raise ValueError(
-                "This password is too common. Please choose a more unique password")
 
         # Check for sequential patterns
         v_lower = v.lower()
@@ -185,6 +173,12 @@ class UserResponse(BaseModel):
     email: str = Field(..., description="User email")
     display_name: Optional[str] = Field(None, description="User display name")
     role: str = Field(..., description="User role")
+
+    @field_validator("display_name")
+    @classmethod
+    def show_plain_display_name(cls, v: Optional[str]) -> Optional[str]:
+        """Names stored by earlier versions are HTML-escaped."""
+        return plain_text(v) if v else v
 
     class Config:
         from_attributes = True

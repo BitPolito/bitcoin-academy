@@ -120,6 +120,41 @@ def _qvac_dict_to_chunk(d: dict) -> EvidenceChunk:
     )
 
 
+def _existing_documents(doc_ids: set[str]) -> set[str]:
+    from app.db.session import get_db_context  # noqa: PLC0415
+    from app.repositories import document_repo  # noqa: PLC0415
+
+    with get_db_context() as db:
+        return document_repo.existing_ids(db, doc_ids)
+
+
+def _cite_existing_documents(hits: list[dict]) -> list[dict]:
+    """Cite a text that several documents share from one that still exists.
+
+    QVAC names the first document it came from, which stays there when QVAC is
+    down during its deletion."""
+    doc_ids = {o["doc_id"] for h in hits if h.get("shared_with") for o in [h, *h["shared_with"]]}
+    if not doc_ids:
+        return hits
+    existing = _existing_documents(doc_ids)
+    return [
+        {**h, **next((o for o in [h, *h.get("shared_with", [])] if o["doc_id"] in existing), {})}
+        for h in hits
+    ]
+
+
+def _drop_deleted_documents(chunks: list[EvidenceChunk]) -> list[EvidenceChunk]:
+    """Drop chunks of deleted documents that an index still holds, e.g. because
+    QVAC was down during the deletion. Chunks without a doc_id cannot be checked."""
+    doc_ids = {c.anchor.doc_id for c in chunks if c.anchor.doc_id}
+    if not doc_ids:
+        return chunks
+    deleted = doc_ids - _existing_documents(doc_ids)
+    if deleted:
+        logger.warning("Index still holds chunks of deleted documents: %s", sorted(deleted))
+    return [c for c in chunks if c.anchor.doc_id not in deleted]
+
+
 async def unified_retrieval(
     question: str,
     course_id: str,
@@ -148,7 +183,8 @@ async def unified_retrieval(
             json={"question": retrieval_query, "workspace": course_id, "topK": _TOP_K_RETRIEVE},
         )
         resp.raise_for_status()
-        dense_chunks = [_qvac_dict_to_chunk(d) for d in resp.json().get("chunks", []) if d.get("chunk_id")]
+        hits = _cite_existing_documents([d for d in resp.json().get("chunks", []) if d.get("chunk_id")])
+        dense_chunks = [_qvac_dict_to_chunk(d) for d in hits]
     except httpx.HTTPError as exc:
         logger.info("QVAC /retrieve unavailable (%s) — trying ChromaDB fallback", exc)
         dense_chunks = await asyncio.get_running_loop().run_in_executor(
@@ -163,11 +199,13 @@ async def unified_retrieval(
         index_data = hybrid_search.load_bm25_index(course_id)
         corpus = index_data[2] if index_data else {}
         merged = hybrid_search.normalized_hybrid_fuse(
-            dense_chunks, bm25_hits, corpus, top_k=_TOP_K_RETRIEVE
+            dense_chunks, bm25_hits, corpus, top_k=len(dense_chunks) + len(bm25_hits)
         )
     else:
         logger.debug("BM25 index absent for course '%s' — dense-only retrieval", course_id)
-        merged = dense_chunks[:_TOP_K_RETRIEVE]
+        merged = dense_chunks
+    # Before the cut, so that leftovers do not take the place of valid chunks.
+    merged = _drop_deleted_documents(merged)[:_TOP_K_RETRIEVE]
 
     # ── Rerank + MMR diversity + parent context expansion ────────────────────
     reranked_all = reranker.rerank(question, merged)

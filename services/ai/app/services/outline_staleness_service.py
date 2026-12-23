@@ -93,3 +93,26 @@ def accept_item(item: Chapter | Lesson) -> None:
     item.is_stale = False
     item.stale_reason = None
     item.stale_at = None
+
+
+def clear_resolved(db: Session, course_id: str) -> None:
+    """Drop chapter and course flags that no longer have a stale lesson behind them.
+
+    Call it after a stale lesson is accepted, regenerated or deleted: the review
+    page has no other way to dismiss the course banner.
+    """
+    db.flush()  # the session does not autoflush
+    stale_chapter_ids = {
+        row.chapter_id
+        for row in db.query(Lesson.chapter_id).join(Chapter).filter(
+            Chapter.course_id == course_id, Lesson.is_stale == True
+        )
+    }
+    for chapter in db.query(Chapter).filter(Chapter.course_id == course_id, Chapter.is_stale == True):
+        if chapter.id not in stale_chapter_ids:
+            accept_item(chapter)
+    if not stale_chapter_ids:
+        course = db.query(Course).filter(Course.id == course_id).one()
+        course.outline_stale = False
+        course.outline_stale_reason = None
+        course.outline_stale_at = None

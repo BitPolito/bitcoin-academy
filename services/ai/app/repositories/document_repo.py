@@ -54,6 +54,11 @@ def get_by_id(db: Session, document_id: str) -> Optional[CourseDocument]:
     return db.query(CourseDocument).filter(CourseDocument.id == document_id).first()
 
 
+def existing_ids(db: Session, document_ids: set[str]) -> set[str]:
+    rows = db.query(CourseDocument.id).filter(CourseDocument.id.in_(document_ids)).all()
+    return {row.id for row in rows}
+
+
 def create(db: Session, doc: CourseDocument) -> CourseDocument:
     db.add(doc)
     db.commit()

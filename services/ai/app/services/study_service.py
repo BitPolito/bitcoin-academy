@@ -52,12 +52,8 @@ _qvac_client = httpx.AsyncClient(
 )
 _routed_retrieval_clients: Dict[str, httpx.AsyncClient] = {}
 
-# Generation client: 120 s read covers Qwen3-4B Q4 on CPU-only hardware for long
-# derivations/comparisons. Kept separate so retrieval timeouts remain tight.
-_qvac_gen_client = httpx.AsyncClient(
-    base_url=_DEFAULT_QVAC_URL,
-    timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
-)
+# Generation client, kept separate so retrieval timeouts remain tight.
+_qvac_gen_client = qvac_router.generation_client(_DEFAULT_QVAC_URL)
 _routed_gen_clients: Dict[str, httpx.AsyncClient] = {}
 
 # StudyAction -> inference ladder task_type. QUIZ is tagged separately
@@ -86,10 +82,7 @@ def _gen_client_for(base_url: str) -> httpx.AsyncClient:
         return _qvac_gen_client
     client = _routed_gen_clients.get(base_url)
     if client is None:
-        client = httpx.AsyncClient(
-            base_url=base_url,
-            timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
-        )
+        client = qvac_router.generation_client(base_url)
         _routed_gen_clients[base_url] = client
     return client
 
@@ -373,8 +366,7 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
     """Run the shared hybrid pipeline and wrap the result into an EvidencePack.
 
     Returns (raw_answer, pack). raw_answer is always "" now: retrieval no
-    longer goes through QVAC /query, which pre-generated an answer, so the
-    generation-failure fallback relies on the pack alone.
+    longer goes through QVAC /query, which pre-generated an answer.
 
     Uses the same pipeline as the chat path (app.rag.retriever): a
     RAG_RETRIEVE_K candidate pool, BM25 fusion, reranking and MMR down to
@@ -397,6 +389,8 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
         )
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         logger.warning("Study retrieval failed: %s", exc)
+        if qvac_router.models_not_ready(exc):
+            raise _models_not_ready_error() from exc
         if isinstance(exc, httpx.TimeoutException):
             message = "The course search service took too long to respond. Please try again."
             code = "RETRIEVAL_TIMEOUT"
@@ -413,6 +407,13 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
 
     pack = evidence_pack_service.build_from_chunks(question, action.value, context_chunks)
     return "", pack
+
+
+def _models_not_ready_error() -> ExternalServiceError:
+    return ExternalServiceError(
+        message="The AI models are not ready yet. Please try again in a few minutes.",
+        code="MODELS_NOT_READY",
+    )
 
 
 _AND_SPLIT = re.compile(
@@ -481,14 +482,14 @@ async def _retrieve_multi(
 _THINKING_ACTIONS = frozenset({StudyAction.DERIVE})
 
 
-async def _generate(action: StudyAction, question: str, context: str) -> Optional[str]:
+async def _generate(action: StudyAction, question: str, context: str) -> str:
     """Call QVAC /generate with the action-specific system prompt (local LLM via QVAC SDK).
 
     The pre-formatted context string (with [ref_N] markers) is passed as a single
     context block so the LLM sees the citation anchors embedded by evidence_pack_service.
 
-    Returns None when QVAC is unreachable or returns an empty answer, allowing
-    the caller to fall back to the raw retrieval context.
+    Raises ExternalServiceError when QVAC is unreachable or returns an empty
+    answer: source passages must never stand in for a generated answer (#316).
 
     preserveMarkdown is always True for study actions — their system prompts request
     structured output (tables, numbered steps, [ref_N] markers) that must not be stripped.
@@ -497,6 +498,7 @@ async def _generate(action: StudyAction, question: str, context: str) -> Optiona
     system_prompt = _SYSTEM_PROMPTS.get(action, "")
     enable_thinking = action in _THINKING_ACTIONS
     task_type = _ACTION_TASK_TYPE.get(action, _DEFAULT_GENERATION_TASK_TYPE)
+    answer: str = ""
     try:
         route = await qvac_router.resolve_async(task_type)
         client = _gen_client_for(route.base_url)
@@ -511,11 +513,17 @@ async def _generate(action: StudyAction, question: str, context: str) -> Optiona
             },
         )
         resp.raise_for_status()
-        answer: str = resp.json().get("answer", "")
-        return answer or None
+        answer = resp.json().get("answer", "")
     except httpx.HTTPError as exc:
         logger.warning("QVAC /generate failed for action '%s': %s", action.value, exc)
-        return None
+        if qvac_router.models_not_ready(exc):
+            raise _models_not_ready_error() from exc
+    if not answer:
+        raise ExternalServiceError(
+            message="Answer generation failed. Please try again.",
+            code="GENERATION_FAILED",
+        )
+    return answer
 
 
 async def _stream_generate(
@@ -563,9 +571,10 @@ async def _stream_generate(
                 raise httpx.RemoteProtocolError("QVAC stream ended without [DONE]")
     except httpx.HTTPError as exc:
         logger.warning("QVAC /stream failed for action '%s': %s", action.value, exc)
-        if tokens_yielded:
-            # Partial stream: propagate so the caller streams what it has but
-            # does NOT persist a truncated answer to the shared semantic cache.
+        if tokens_yielded or not isinstance(exc, (httpx.ConnectError, httpx.HTTPStatusError)):
+            # The generation was running: propagate, so the caller reports it once
+            # instead of repeating the wait with /generate, and does NOT persist a
+            # truncated answer to the shared semantic cache.
             raise
         return
 
@@ -622,26 +631,10 @@ async def _route(
 
     # Step 3 — Generation using the pack's context block
     generated = await _generate(action, question, pack.context_block())
-    if generated is not None:
-        trace.generation_ran = True
-        answer, sources = _parse_citations(
-            generated, pack, source_grounding_required=meta.source_grounding_required
-        )
-    else:
-        trace.fallback_used = True
-        answer = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
-        sources = [
-            SourceChunk(
-                snippet=c.text,
-                score=c.score,
-                label=c.anchor.doc_name,
-                page=c.anchor.page or 0,
-                slide=c.anchor.slide or 0,
-                section=c.anchor.section or "",
-                doc_id=c.anchor.doc_id,
-            )
-            for c in pack.chunks
-        ]
+    trace.generation_ran = True
+    answer, sources = _parse_citations(
+        generated, pack, source_grounding_required=meta.source_grounding_required
+    )
 
     return DispatchResult(answer=answer, citations=sources, retrieval_used=bool(sources), evidence_pack=pack)
 
@@ -833,14 +826,8 @@ async def stream_dispatch(
     else:
         # Stream yielded nothing — fall back to buffered generate
         generated = await _generate(action, question, pack.context_block())
-        if generated:
-            remapped_text, sources = _parse_citations(
-                generated, pack, source_grounding_required=meta.source_grounding_required
-            )
-            yield remapped_text
-            yield _cache_and_sentinel(remapped_text, sources)
-        else:
-            fallback = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
-            sources = _make_sources(pack.chunks)
-            yield fallback
-            yield _cache_and_sentinel(fallback, sources)
+        remapped_text, sources = _parse_citations(
+            generated, pack, source_grounding_required=meta.source_grounding_required
+        )
+        yield remapped_text
+        yield _cache_and_sentinel(remapped_text, sources)

@@ -55,6 +55,6 @@
     "eslint-plugin-jsx-a11y": {
       "eslint": "$eslint"
     },
-    "postcss": "^8.5.26"
+    "postcss": "$postcss"
   }
 }

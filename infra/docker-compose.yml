@@ -6,10 +6,11 @@
 #
 #   docker compose -f docker-compose.yml up --build
 #
-# Every setting has a working default, so `docker compose up` succeeds on a
-# fresh clone with no .env file present. Override anything via the root .env —
-# see .env.example. For a real deployment you MUST set SECRET_KEY and
-# POSTGRES_PASSWORD to values of your own.
+# With the development overrides every setting has a working default, so
+# `docker compose up` succeeds on a fresh clone with no .env file present.
+# Override anything via the root .env — see .env.example. For a real deployment
+# you MUST set SECRET_KEY and POSTGRES_PASSWORD to values of your own: the API
+# does not start in production with the default SECRET_KEY.
 #
 # Requires Docker Compose v2.24 or newer (optional env_file support).
 
@@ -66,10 +67,13 @@ services:
       - QVAC_EMB_SRC=${QVAC_EMB_SRC:-}
       - QVAC_LLM_ENABLED=${QVAC_LLM_ENABLED:-true}
       - QVAC_WARMUP_ENABLED=${QVAC_WARMUP_ENABLED:-true}
+      - QVAC_STALL_TIMEOUT=${QVAC_STALL_TIMEOUT:-600}
     healthcheck:
       # node:22-slim has no wget (the old alpine image had busybox's); the image
       # installs curl for this check. With wget the container never became
-      # healthy, so api and arq-worker, which wait on it, never started.
+      # healthy, so arq-worker, which waits on it, never started.
+      # /health answers from the first second, but with 503 until the models are
+      # ready, so "healthy" still means "can answer".
       test: ["CMD-SHELL", "curl -fsS http://localhost:3001/health || exit 1"]
       interval: 10s
       timeout: 5s
@@ -99,14 +103,22 @@ services:
       - SECRET_KEY=${SECRET_KEY:-CHANGE-ME-INSECURE-DEFAULT-32-CHARS!!}
       - ENVIRONMENT=${ENVIRONMENT:-production}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      # localhost is the health check below, api is the web container.
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost},localhost,api
+      # uvicorn takes the client address, which the rate limits count, from the
+      # X-Forwarded-For of these senders only: caddy and web. Never use "*".
+      - FORWARDED_ALLOW_IPS=10.203.17.250,10.203.17.251
       - QVAC_SERVICE_URL=http://qvac:3001
       - QVAC_INGEST_DIR=/qvac_ingest
       - REDIS_URL=redis://redis:6379/0
     depends_on:
       postgres:
         condition: service_healthy
+      # Started, not healthy: the site must come up while the models download, so
+      # the study page can say they are loading. arq-worker does wait, which
+      # keeps its jobs queued in Redis until they can succeed.
       qvac:
-        condition: service_healthy
+        condition: service_started
       redis:
         condition: service_healthy
     # python:3.11-slim has no curl or wget, so the check is done in Python.
@@ -189,6 +201,9 @@ services:
       - API_BASE_URL=http://api:8000/api
       - NEXTAUTH_URL=${NEXTAUTH_URL:-http://localhost:3000}
       - NEXTAUTH_SECRET=${NEXTAUTH_SECRET:-CHANGE-ME-INSECURE-DEFAULT}
+    networks:
+      default:
+        ipv4_address: 10.203.17.251
     depends_on:
       api:
         condition: service_healthy
@@ -205,6 +220,9 @@ services:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"
       - "${HTTPS_PORT:-443}:443/udp"
+    networks:
+      default:
+        ipv4_address: 10.203.17.250
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -219,6 +237,14 @@ services:
         limits:
           memory: 64m
           cpus: '0.5'
+
+# A fixed subnet, so that the API can recognise caddy and web by address.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.203.17.0/24
+          gateway: 10.203.17.1
 
 volumes:
   postgres_data:

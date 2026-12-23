@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 
 from app.db.models import UserRole
+from app.workers.pipeline import PROCESSING_FAILED_ERROR, UNREADABLE_FILE_ERROR
 from tests.conftest import make_course_with_lessons, make_user
 from tests.integration.test_pipeline_e2e import _run_pipeline
 
@@ -80,6 +81,49 @@ def test_empty_pdf_marks_error_not_stuck(db):
 
     assert doc.status == "error"
     assert doc.error_message
+
+
+def _password_protected_pdf() -> bytes:
+    import fitz
+
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Bitcoin")
+        content: bytes = pdf.tobytes(
+            encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="student", owner_pw="teacher"
+        )
+    return content
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("suffix", "content"), [
+    pytest.param(".pdf", _password_protected_pdf(), id="password-protected-pdf"),
+    pytest.param(".pdf", b"not a pdf", id="corrupt-pdf"),
+    pytest.param(".docx", b"PK\x03\x04 truncated", id="corrupt-docx"),
+    pytest.param(".pptx", b"PK\x03\x04 truncated", id="corrupt-pptx"),
+])
+def test_unreadable_file_error_tells_the_user_what_to_do(db, caplog, suffix, content):
+    course, _ = make_course_with_lessons(db)
+    path = _write_temp(suffix, content)
+
+    try:
+        _, doc = _run_pipeline(db, path, course.id, f"lecture{suffix}")
+    finally:
+        path.unlink(missing_ok=True)
+
+    assert (doc.status, doc.error_message) == ("error", UNREADABLE_FILE_ERROR)
+    assert "Traceback" in caplog.text, "The real cause must stay in the log"
+
+
+@pytest.mark.integration
+def test_internal_failure_does_not_expose_its_details(db, tmp_path):
+    course, _ = make_course_with_lessons(db)
+    path = tmp_path / "notes.md"
+    path.write_text(_TEXT, encoding="utf-8")
+
+    with patch("app.workers.pipeline._write_jsonl", side_effect=OSError(28, "No space", "/srv/x.jsonl")):
+        _, doc = _run_pipeline(db, path, course.id, path.name)
+
+    assert (doc.status, doc.error_message) == ("error", PROCESSING_FAILED_ERROR)
 
 
 @pytest.mark.integration
@@ -167,7 +211,8 @@ def test_reindex_updates_indexing_status_and_keeps_document_ready(
         pipeline_mod.reindex_qvac(doc.id, course.id)
 
     db.refresh(doc)
-    assert mock_qvac.call_args.kwargs["rebuild"] is True
+    # A rebuild would drop the vectors of the course's other documents.
+    assert mock_qvac.call_args.kwargs["rebuild"] is False
     assert doc.status == "ready"
     assert doc.indexing_status == expected
 

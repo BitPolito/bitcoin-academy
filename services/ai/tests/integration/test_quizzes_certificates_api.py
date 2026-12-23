@@ -9,15 +9,23 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.core.config import create_access_token
-from app.db.models import Quiz, QuizScope
+from app.db.models import (
+    Certificate,
+    Chapter,
+    Lesson,
+    Quiz,
+    QuizAttempt,
+    QuizScope,
+    UserRole,
+)
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk, EvidencePack
 from app.services.quiz_generation import persist_quiz
 from app.services.study_service import DispatchResult, SourceChunk
 from tests.conftest import make_course_with_lessons, make_user
 
 
-def _auth(user_id: str) -> dict:
-    token = create_access_token(user_id, "u@test.com", "student")
+def _auth(user_id: str, role: str = "student") -> dict:
+    token = create_access_token(user_id, "u@test.com", role)
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -221,6 +229,134 @@ class TestGetQuiz:
         for question in resp.json()["questions"]:
             for opt in question["options"]:
                 assert "is_correct" not in opt
+
+
+def _lesson_quiz(db, lesson):
+    return persist_quiz(
+        db, _QUESTIONS, scope=QuizScope.LESSON, title="Lesson quiz", lesson_id=lesson.id
+    )
+
+
+def _hide(db, lesson, level) -> None:
+    target = lesson if level == "lesson" else db.get(Chapter, lesson.chapter_id)
+    target.status = "draft"
+    db.commit()
+
+
+class TestLessonQuizForStudents:
+    @pytest.mark.integration
+    def test_requires_auth(self, client, db):
+        _, lessons = make_course_with_lessons(db)
+        _lesson_quiz(db, lessons[0])
+        assert client.get(f"/api/lessons/{lessons[0].id}/quiz").status_code == 401
+
+    @pytest.mark.integration
+    def test_student_takes_the_quiz_without_seeing_the_answers(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        quiz = _lesson_quiz(db, lessons[0])
+
+        body = client.get(f"/api/lessons/{lessons[0].id}/quiz", headers=_auth(user.id)).json()
+
+        assert body["id"] == quiz.id
+        question = body["questions"][0]
+        assert question["prompt"] == "What is a UTXO?"
+        assert set(question) == {"id", "prompt", "qtype", "order_index", "options"}
+        assert all(set(option) == {"id", "label"} for option in question["options"])
+
+        right = next(o for o in question["options"] if "unspent" in o["label"])
+        attempt = client.post(
+            f"/api/quizzes/{body['id']}/attempts",
+            json={"answers": {question["id"]: right["id"]}},
+            headers=_auth(user.id),
+        )
+        assert attempt.json()["score_pct"] == 100
+
+    @pytest.mark.integration
+    def test_newest_quiz_is_served_after_regeneration(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        old = _lesson_quiz(db, lessons[0])
+        db.add(QuizAttempt(quiz_id=old.id, user_id=user.id))  # keeps the old version
+        db.commit()
+        new = _lesson_quiz(db, lessons[0])
+
+        body = client.get(f"/api/lessons/{lessons[0].id}/quiz", headers=_auth(user.id)).json()
+
+        assert body["id"] == new.id
+
+    @pytest.mark.integration
+    def test_404_when_the_lesson_has_no_quiz(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        resp = client.get(f"/api/lessons/{lessons[0].id}/quiz", headers=_auth(user.id))
+        assert resp.status_code == 404
+
+
+class TestUnpublishedQuizzes:
+    @pytest.mark.integration
+    @pytest.mark.parametrize("level", ["lesson", "chapter"])
+    def test_lesson_quiz_is_hidden_from_students_only(self, client, db, level):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        quiz = _lesson_quiz(db, lessons[0])
+        _hide(db, lessons[0], level)
+
+        for url in (f"/api/lessons/{lessons[0].id}/quiz", f"/api/quizzes/{quiz.id}"):
+            assert client.get(url, headers=_auth(user.id)).status_code == 404
+            assert client.get(url, headers=_auth(user.id, "instructor")).status_code == 200
+
+    @pytest.mark.integration
+    def test_hidden_quiz_cannot_be_attempted_to_read_its_answers(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        quiz = _lesson_quiz(db, lessons[0])
+        _hide(db, lessons[0], "lesson")
+
+        resp = client.post(
+            f"/api/quizzes/{quiz.id}/attempts",
+            json={"answers": {"any": "any"}},
+            headers=_auth(user.id),
+        )
+
+        assert resp.status_code == 404
+        assert "correct_option_id" not in resp.text
+        assert db.query(QuizAttempt).count() == 0
+
+    @pytest.mark.integration
+    def test_test_of_a_draft_chapter_is_hidden_from_students_only(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        _lesson_quiz(db, lessons[0])
+        chapter_id = lessons[0].chapter_id
+        built = client.post(
+            f"/api/chapters/{chapter_id}/test/generate", headers=_auth(user.id, "instructor")
+        ).json()
+        _hide(db, lessons[0], "chapter")
+
+        for url in (f"/api/chapters/{chapter_id}/test", f"/api/quizzes/{built['quiz_id']}"):
+            assert client.get(url, headers=_auth(user.id)).status_code == 404
+            assert client.get(url, headers=_auth(user.id, "instructor")).status_code == 200
+
+
+    @pytest.mark.integration
+    def test_course_owner_sees_the_quizzes_of_drafts(self, client, db):
+        owner, other = make_user(db), make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        other_course, _ = make_course_with_lessons(db)
+        course.owner_id, other_course.owner_id = owner.id, other.id
+        _lesson_quiz(db, lessons[0])
+        chapter_id = lessons[0].chapter_id
+        built = client.post(
+            f"/api/chapters/{chapter_id}/test/generate", headers=_auth(owner.id)
+        ).json()
+        _hide(db, lessons[0], "lesson")
+        _hide(db, lessons[0], "chapter")
+
+        for path in (f"lessons/{lessons[0].id}/quiz", f"chapters/{chapter_id}/test",
+                     f"quizzes/{built['quiz_id']}"):
+            assert client.get(f"/api/{path}", headers=_auth(owner.id)).status_code == 200, path
+            assert client.get(f"/api/{path}", headers=_auth(other.id)).status_code == 404, path
 
 
 class TestSubmitQuiz:
@@ -433,3 +569,138 @@ class TestVerifyCertificate:
         assert "course_name" in data
         assert "issued_at" in data
         assert "revoked" in data
+
+    @pytest.mark.integration
+    def test_confirms_the_certificate_without_personal_data(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+        cert = _issue(client, user, course).json()
+
+        resp = client.get(f"/api/certificates/verify/{cert['code']}")
+
+        assert resp.json() == {
+            "valid": True,
+            "code": cert["code"],
+            "course_name": course.title,
+            "issued_at": cert["issued_at"],
+            "revoked": False,
+        }
+
+    @pytest.mark.integration
+    def test_code_is_accepted_in_lower_case(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+        code = _issue(client, user, course).json()["code"]
+
+        resp = client.get(f"/api/certificates/verify/{code.lower()}")
+
+        assert (resp.json()["valid"], resp.json()["code"]) == (True, code)
+
+
+def _complete(client, user, course, lessons) -> None:
+    for lesson in lessons:
+        resp = client.post(
+            "/api/progress/update",
+            json={"lesson_id": lesson.id, "course_id": course.id, "status": "completed"},
+            headers=_auth(user.id),
+        )
+        assert resp.status_code == 200
+
+
+def _issue(client, user, course):
+    return client.post(
+        f"/api/courses/{course.id}/certificates/issue", headers=_auth(user.id)
+    )
+
+
+def _add_lesson(db, chapter_id) -> None:
+    db.add(Lesson(chapter_id=chapter_id, title="Added later", content="New"))
+    db.commit()
+
+
+class TestIssueCertificate:
+    @pytest.mark.integration
+    def test_requires_auth(self, client, db):
+        course, _ = make_course_with_lessons(db)
+        assert client.post(f"/api/courses/{course.id}/certificates/issue").status_code == 401
+
+    @pytest.mark.integration
+    def test_refused_until_every_lesson_is_completed(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db, n_lessons=2)
+        _complete(client, user, course, lessons[:1])
+
+        resp = _issue(client, user, course)
+
+        assert resp.status_code == 403
+        assert "not yet completed" in resp.json()["error"]["message"]
+        assert db.query(Certificate).count() == 0
+
+    @pytest.mark.integration
+    def test_refused_for_a_course_without_lessons(self, client, db):
+        user = make_user(db)
+        course, _ = make_course_with_lessons(db, n_lessons=0)
+        assert _issue(client, user, course).status_code == 403
+
+    @pytest.mark.integration
+    def test_issued_certificate_is_listed_for_its_owner_only(self, client, db):
+        user, other = make_user(db), make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+
+        resp = _issue(client, user, course)
+
+        assert resp.status_code == 201
+        assert resp.json()["course_name"] == course.title
+        mine = client.get("/api/users/me/certificates", headers=_auth(user.id)).json()["items"]
+        theirs = client.get("/api/users/me/certificates", headers=_auth(other.id)).json()["items"]
+        assert [c["code"] for c in mine] == [resp.json()["code"]]
+        assert theirs == []
+
+    @pytest.mark.integration
+    def test_refused_when_a_lesson_was_added_after_completion(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db, n_lessons=3)
+        _complete(client, user, course, lessons)
+        _add_lesson(db, lessons[0].chapter_id)
+
+        assert _issue(client, user, course).status_code == 403
+
+    @pytest.mark.integration
+    def test_certificate_stays_valid_when_a_lesson_is_added(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+        code = _issue(client, user, course).json()["code"]
+        _add_lesson(db, lessons[0].chapter_id)
+
+        again = _issue(client, user, course)
+
+        assert (again.status_code, again.json()["code"]) == (201, code)
+        assert client.get(f"/api/certificates/verify/{code}").json()["valid"] is True
+        assert db.query(Certificate).count() == 1
+
+
+class TestRevokedCertificate:
+    @pytest.mark.integration
+    def test_student_cannot_undo_a_revocation(self, client, db):
+        user, admin = make_user(db), make_user(db, role=UserRole.ADMIN)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+        cert = _issue(client, user, course).json()
+        url = f"/api/admin/certificates/{cert['id']}/revoke"
+
+        assert client.post(url, headers=_auth(user.id)).status_code == 403
+        assert client.post(url, headers=_auth(admin.id, "admin")).status_code == 200
+        resp = _issue(client, user, course)
+
+        assert resp.status_code == 409
+        assert resp.json()["error"]["code"] == "CERTIFICATE_REVOKED"
+        assert "revoked" in resp.json()["error"]["message"]
+        assert db.query(Certificate).count() == 1
+        mine = client.get("/api/users/me/certificates", headers=_auth(user.id)).json()["items"]
+        assert mine == []
+        verified = client.get(f"/api/certificates/verify/{cert['code']}").json()
+        assert (verified["valid"], verified["revoked"]) == (False, True)

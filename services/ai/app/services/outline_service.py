@@ -13,9 +13,9 @@ schema server-side (extraction + validation + correction retries).
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -28,6 +28,8 @@ from app.db.models import (
     GenerationRunStatus,
     Lesson,
 )
+from app.services.generation_run_service import ends_run
+from app.services.generation_run_service import update_run as _update_run
 from app.services.qvac_structured import (
     LlmDisabledError,
     StructuredGenerationError,
@@ -210,29 +212,6 @@ def _get_section_tree(doc: CourseDocument, db: Session) -> Optional[List[Dict[st
     return build_section_tree(build_section_events_from_parents(parent_rows))
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _update_run(
-    run: GenerationRun,
-    db: Session,
-    status: str,
-    stage: Optional[str] = None,
-    error: Optional[str] = None,
-) -> None:
-    run.status = status
-    if stage is not None:
-        run.stage = stage
-    if error is not None:
-        run.error_message = error
-    if status == GenerationRunStatus.RUNNING and run.started_at is None:
-        run.started_at = _now_iso()
-    if status in (GenerationRunStatus.DONE, GenerationRunStatus.ERROR):
-        run.finished_at = _now_iso()
-    db.commit()
-
-
 # ---------------------------------------------------------------------------
 # Map step
 # ---------------------------------------------------------------------------
@@ -346,23 +325,19 @@ def _persist_outline(
 ) -> None:
     """Delete existing draft chapters for this course, write new draft outline."""
     # Remove previous draft output (published chapters are untouched)
-    from app.repositories.course_repo import delete_lessons_cascade
+    from app.repositories.course_repo import delete_chapters_cascade
 
-    draft_chapters = (
-        db.query(Chapter)
+    delete_chapters_cascade(db, [
+        row.id
+        for row in db.query(Chapter.id)
         .filter(Chapter.course_id == course_id, Chapter.status == "draft")
         .all()
-    )
-    for ch in draft_chapters:
-        lesson_ids = [
-            row.id
-            for row in db.query(Lesson.id).filter(Lesson.chapter_id == ch.id).all()
-        ]
-        delete_lessons_cascade(db, lesson_ids)
-        db.delete(ch)
-    db.flush()
+    ])
 
-    for ch_idx, ch_data in enumerate(outline.get("chapters", [])):
+    last_kept = db.query(func.max(Chapter.order_index)).filter(Chapter.course_id == course_id).scalar()
+    first_index = 0 if last_kept is None else last_kept + 1
+
+    for ch_idx, ch_data in enumerate(outline.get("chapters", []), start=first_index):
         chapter = Chapter(
             id=str(uuid.uuid4()),
             course_id=course_id,
@@ -407,10 +382,20 @@ def _persist_outline(
     db.commit()
 
 
+def _drafts_edited_since(course_id: str, since: str, db: Session) -> bool:
+    """True if a reviewer changed the draft outline after *since* (ISO time)."""
+    drafts = db.query(Chapter.id).filter(Chapter.course_id == course_id, Chapter.status == "draft")
+    return (
+        drafts.filter(Chapter.human_modified_at > since).first() is not None
+        or drafts.join(Lesson).filter(Lesson.human_modified_at > since).first() is not None
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main orchestrator
 # ---------------------------------------------------------------------------
 
+@ends_run
 async def generate_outline(
     course_id: str,
     doc_ids: List[str],
@@ -431,11 +416,6 @@ async def generate_outline(
 
     # ---- MAP ----
     all_candidates: List[Dict[str, Any]] = []
-    # Documents with no clear section structure (or no extractable content)
-    # contribute nothing to the outline. Skipping them is correct — forcing
-    # content out of material that isn't there would be the misleading
-    # outcome — but it must be visible to the reviewer, not just a server log.
-    skipped_docs: List[str] = []
     docs = db.query(CourseDocument).filter(CourseDocument.id.in_(doc_ids)).all()
 
     for doc_idx, doc in enumerate(docs):
@@ -447,8 +427,6 @@ async def generate_outline(
             logger.info(
                 "outline map: doc %s → %d candidates", doc.id, len(candidates)
             )
-            if not candidates:
-                skipped_docs.append(doc.filename)
         except LlmDisabledError as exc:
             _update_run(run, db, GenerationRunStatus.ERROR, error=f"LLM disabled: {exc}")
             return
@@ -472,6 +450,12 @@ async def generate_outline(
             len(all_candidates), MAX_CANDIDATES_TOTAL,
         )
 
+    # Documents with no clear section structure (or no extractable content), and
+    # those past the cap, contribute nothing to the outline. Skipping them is
+    # correct, but it must be visible to the reviewer, not just a server log.
+    covered_doc_ids = {c["source_doc_id"] for c in candidates}
+    skipped_docs = [doc.filename for doc in docs if doc.id not in covered_doc_ids]
+
     # ---- REDUCE ----
     _update_run(run, db, GenerationRunStatus.RUNNING, "reduce")
     try:
@@ -490,6 +474,21 @@ async def generate_outline(
         _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
         return
 
+    if not outline.get("chapters"):
+        _update_run(
+            run, db, GenerationRunStatus.ERROR,
+            error="The model returned no chapters. The previous outline was kept.",
+        )
+        return
+
+    if run.started_at and _drafts_edited_since(course_id, run.started_at, db):
+        _update_run(
+            run, db, GenerationRunStatus.ERROR,
+            error="The outline was edited while a new one was being generated. "
+                  "The edits were kept; start again to replace them.",
+        )
+        return
+
     # ---- PERSIST ----
     _update_run(run, db, GenerationRunStatus.RUNNING, "persist")
     try:
@@ -501,8 +500,8 @@ async def generate_outline(
 
     warning = (
         f"{len(skipped_docs)} of {len(docs)} documents contributed no lesson "
-        f"candidates (no usable section structure, or extraction returned "
-        f"nothing) and are not reflected in this outline: "
+        f"candidates (no usable section structure, extraction returned "
+        f"nothing, or the outline was already full) and are not reflected in this outline: "
         f"{', '.join(skipped_docs)}. Review these documents before relying on "
         f"this outline to cover them."
         if skipped_docs

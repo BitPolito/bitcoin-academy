@@ -7,11 +7,13 @@ Two properties matter most here and are easy to regress:
 - Security headers must actually be present on every response, including error
   responses, which is exactly where middleware ordering bugs show up.
 """
-from unittest.mock import MagicMock, patch
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 
 from app.core import errors
 from app.core.errors import (
@@ -25,6 +27,8 @@ from app.core.errors import (
     RateLimitError,
     ValidationError_,
 )
+from app.middleware.security import AccountLockoutManager, RequestIDMiddleware
+from tests.unit.test_token_blacklist import FakeRedis
 
 
 # ---------------------------------------------------------------------------
@@ -126,18 +130,6 @@ def test_is_production_reflects_the_environment(monkeypatch):
     assert errors.is_production() is False
 
 
-def test_get_request_id_reads_the_request_header():
-    request = MagicMock()
-    request.headers = {"X-Request-ID": "req-42"}
-    assert errors.get_request_id(request) == "req-42"
-
-
-def test_get_request_id_returns_none_when_the_header_is_absent():
-    request = MagicMock()
-    request.headers = {}
-    assert errors.get_request_id(request) is None
-
-
 # ---------------------------------------------------------------------------
 # Registered handlers — behaviour through a real app
 # ---------------------------------------------------------------------------
@@ -146,6 +138,7 @@ def test_get_request_id_returns_none_when_the_header_is_absent():
 def error_app() -> TestClient:
     app = FastAPI()
     errors.register_exception_handlers(app)
+    app.add_middleware(RequestIDMiddleware)
 
     @app.get("/boom/app-exception")
     def _app_exception():
@@ -154,6 +147,14 @@ def error_app() -> TestClient:
     @app.get("/boom/unhandled")
     def _unhandled():
         raise RuntimeError("an internal detail that must not leak")
+
+    @app.get("/boom/database")
+    def _database():
+        raise OperationalError("SELECT secret_column FROM app_user", {}, Exception("db-host"))
+
+    @app.get("/boom/http/{status_code}")
+    def _http(status_code: int):
+        raise HTTPException(status_code, "detail from the code", headers={"WWW-Authenticate": "Bearer"})
 
     return TestClient(app, raise_server_exceptions=False)
 
@@ -178,6 +179,35 @@ def test_unhandled_exceptions_return_500_without_leaking_internals(error_app, mo
         "The internal exception message leaked into the HTTP response."
     )
     assert "Traceback" not in response.text
+
+
+@pytest.mark.parametrize("environment", ["development", "production"])
+def test_database_errors_never_reveal_the_query(error_app, monkeypatch, environment):
+    monkeypatch.setenv("ENVIRONMENT", environment)
+    response = error_app.get("/boom/database")
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "DATABASE_ERROR"
+    assert "secret_column" not in response.text
+    assert "db-host" not in response.text
+
+
+def test_production_hides_the_detail_of_server_errors_only(error_app, monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    assert "detail from the code" not in error_app.get("/boom/http/500").text
+    assert error_app.get("/boom/http/404").json()["error"]["message"] == "detail from the code"
+
+
+def test_http_errors_keep_their_headers(error_app):
+    """RFC 9110 requires WWW-Authenticate on a 401."""
+    assert error_app.get("/boom/http/401").headers["WWW-Authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize("path", ["/boom/app-exception", "/boom/http/404"])
+def test_error_body_and_header_carry_the_same_request_id(error_app, path):
+    """The id shown to the user must be the one in the logs, also when the
+    server generated it."""
+    response = error_app.get(path)
+    assert response.json()["error"]["request_id"] == response.headers["X-Request-ID"]
 
 
 # ---------------------------------------------------------------------------
@@ -249,12 +279,12 @@ def test_request_ids_are_unique_per_request():
 # Account lockout
 # ---------------------------------------------------------------------------
 
-@pytest.fixture
-def lockout(monkeypatch):
-    from app.middleware.security import AccountLockoutManager
-
+@pytest.fixture(params=["memory", "redis"])
+def lockout(monkeypatch, request):
     monkeypatch.delenv("REDIS_URL", raising=False)
-    return AccountLockoutManager()
+    manager = AccountLockoutManager()
+    manager._redis = FakeRedis() if request.param == "redis" else None
+    return manager
 
 
 def test_a_fresh_account_is_not_locked(lockout):
@@ -301,6 +331,30 @@ def test_locking_one_account_does_not_lock_another(lockout):
     for _ in range(lockout.MAX_FAILED_ATTEMPTS):
         lockout.record_failed_attempt("victim@example.com")
     assert lockout.is_locked("bystander@example.com")[0] is False
+
+
+def test_a_lockout_ends_after_its_duration(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    lockout = AccountLockoutManager()
+    for _ in range(lockout.MAX_FAILED_ATTEMPTS):
+        lockout.record_failed_attempt("user@example.com")
+    later = datetime.now() + timedelta(minutes=lockout.LOCKOUT_DURATION_MINUTES, seconds=1)
+    monkeypatch.setattr(
+        "app.middleware.security.datetime", SimpleNamespace(now=lambda: later)
+    )
+
+    assert lockout.is_locked("user@example.com") == (False, None)
+    assert lockout.record_failed_attempt("user@example.com") == (False, 1, None)
+
+
+def test_lockout_is_shared_between_workers_through_redis(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    first, second = AccountLockoutManager(), AccountLockoutManager()
+    first._redis = second._redis = FakeRedis()
+    for _ in range(first.MAX_FAILED_ATTEMPTS):
+        first.record_failed_attempt("user@example.com")
+
+    assert second.is_locked("user@example.com") == (True, first.LOCKOUT_DURATION_MINUTES * 60)
 
 
 # ---------------------------------------------------------------------------

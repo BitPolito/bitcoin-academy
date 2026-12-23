@@ -6,13 +6,16 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.background_jobs import enqueue_or_run
 from app.db.session import get_db
-from app.db.models import UserRole
-from app.middleware.auth import CurrentUser, get_current_user, require_instructor
+from app.core.config import TokenPayload
+from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.course_access import can_manage_course, require_course_manager
 from app.services import course_service
 from app.schemas.course_schemas import CourseSchema, LessonSchema
 from app.schemas.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, CursorPage, decode_cursor
 from app.core.errors import NotFoundError, ValidationError_
+from app.core.rate_limit import limiter
 
 router = APIRouter(prefix="/api", tags=["Courses"])
 
@@ -36,10 +39,12 @@ class ReindexResponse(BaseModel):
 def create_course(
     body: CreateCourseBody,
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: TokenPayload = Depends(get_current_user),
 ):
-    """Create a new course workspace."""
-    return course_service.create_course(db, title=body.title, description=body.description)
+    """Create a new course workspace, owned by the current user."""
+    return course_service.create_course(
+        db, title=body.title, description=body.description, owner_id=current_user.sub
+    )
 
 
 @router.get("/courses", response_model=CursorPage[CourseSchema])
@@ -88,11 +93,9 @@ def update_course(
     body: UpdateCourseBody,
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(
-        CurrentUser(roles=[UserRole.ADMIN, UserRole.INSTRUCTOR])
-    ),
+    _current_user: TokenPayload = Depends(require_course_manager),
 ):
-    """Update course title and description."""
+    """Update course title and description. Owner, instructor or admin."""
     try:
         UUID(course_id)
     except ValueError:
@@ -113,11 +116,11 @@ def update_course(
 def delete_course(
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(CurrentUser(roles=[UserRole.ADMIN, UserRole.INSTRUCTOR])),
+    _current_user: TokenPayload = Depends(require_course_manager),
 ):
     """Delete a course: documents (+ files, QVAC vectors, chunks), chapters,
     lessons, quizzes, attempts, generation runs, and progress. Certificates
-    are revoked, not deleted, so verification stays honest. Instructor/admin only."""
+    are revoked, not deleted, so verification stays honest. Owner, instructor or admin."""
     try:
         UUID(course_id)
     except ValueError:
@@ -136,7 +139,7 @@ def delete_course(
 def get_course_lessons(
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user: TokenPayload = Depends(get_current_user),
 ):
     """Get all lessons for a specific course."""
     try:
@@ -152,20 +155,23 @@ def get_course_lessons(
         raise NotFoundError(resource="Course", identifier=course_id)
 
     return course_service.get_course_lessons(
-        db, course_id, published_only=current_user.role == UserRole.STUDENT
+        db,
+        course_id,
+        published_only=not can_manage_course(db, current_user, course_id=course_id),
     )
 
 
 @router.post("/courses/{course_id}/reindex", response_model=ReindexResponse)
+@limiter.limit("10/minute")
 async def reindex_course(
     request: Request,
     background_tasks: BackgroundTasks,
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ) -> ReindexResponse:
     """Re-ingest all documents in a course (full parse → chunk → BM25 → QVAC).
-    Instructor/admin only."""
+    Owner, instructor or admin."""
     from app.services import document_service
     from app.workers import pipeline
     from app.workers.pipeline import UPLOADS_DIR
@@ -179,7 +185,6 @@ async def reindex_course(
         )
 
     documents = document_service.list_documents(db, course_id)
-    arq_pool = getattr(request.app.state, "arq_pool", None)
     enqueued = 0
     skipped = 0
 
@@ -189,24 +194,17 @@ async def reindex_course(
             skipped += 1
             continue
         document_service.reset_status(db, doc.id)
-        if arq_pool is not None:
-            await arq_pool.enqueue_job(
-                "ingest_document",
-                document_id=doc.id,
-                course_id=course_id,
-                filename=doc.filename,
-                file_path=str(file_path),
-                material_type=doc.document_type,
-            )
-        else:
-            background_tasks.add_task(
-                pipeline.run,
-                document_id=doc.id,
-                course_id=course_id,
-                filename=doc.filename,
-                file_path=str(file_path),
-                material_type=doc.document_type,
-            )
+        await enqueue_or_run(
+            request,
+            background_tasks,
+            "ingest_document",
+            pipeline.run,
+            document_id=doc.id,
+            course_id=course_id,
+            filename=doc.filename,
+            file_path=str(file_path),
+            material_type=doc.document_type,
+        )
         enqueued += 1
 
     return ReindexResponse(enqueued=enqueued, skipped=skipped)
@@ -216,7 +214,7 @@ async def reindex_course(
 def get_lesson(
     lesson_id: str = Path(..., min_length=1, max_length=36, description="Lesson UUID"),
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user: TokenPayload = Depends(get_current_user),
 ):
     """Get details of a specific lesson by UUID."""
     try:
@@ -230,6 +228,9 @@ def get_lesson(
     result = course_service.get_lesson(db, lesson_id)
     if result is None:
         raise NotFoundError(resource="Lesson", identifier=lesson_id)
-    if current_user.role == UserRole.STUDENT and result.status != "published":
+    is_visible = result.status == "published" and result.chapter.status == "published"
+    if not is_visible and not can_manage_course(
+        db, current_user, lesson_id=lesson_id
+    ):
         raise NotFoundError(resource="Lesson", identifier=lesson_id)
     return result

@@ -10,6 +10,8 @@ from app.rag.retriever import _qvac_dict_to_chunk
 from app.services.chat_service import ChatResult, Citation
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk
 
+pytestmark = pytest.mark.usefixtures("documents_exist")
+
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -260,6 +260,10 @@ const NEXT_ACTIONS: Array<{ action: StudyAction; glyph: string; label: string }>
 const STORAGE_PREFIX = 'study:';
 const STORAGE_MAX_MESSAGES = 20;
 
+// Limits of HistoryEntry and ChatRequest in chat_api.py: the API refuses a longer history.
+const MAX_HISTORY_ENTRIES = 10;
+const MAX_HISTORY_CHARS = 2000;
+
 function loadStoredMessages(courseId: string): Message[] {
   try {
     const raw = localStorage.getItem(`${STORAGE_PREFIX}${courseId}`);
@@ -311,6 +315,14 @@ export function OutputPane({
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const { showToast } = useToast();
 
+  // Aborted when the reader leaves this page, so the model stops answering.
+  const leftRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const left = new AbortController();
+    leftRef.current = left;
+    return () => left.abort();
+  }, []);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
@@ -328,12 +340,17 @@ export function OutputPane({
   // trimFailedPair: slice the last 2 messages (failed user + assistant) before appending.
   async function executeSend(question: string, opts?: { trimFailedPair?: boolean }) {
     const trimFailedPair = opts?.trimFailedPair ?? false;
+    const signal = leftRef.current?.signal;
 
     // Build history from current messages (exclude the failed pair when retrying).
     const baseMessages = trimFailedPair ? messages.slice(0, -2) : messages;
     const history: HistoryEntry[] = baseMessages
       .filter((m): m is ChatMessage => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+      .map((m) => ({
+        role: m.role as 'user' | 'assistant',
+        content: m.content.slice(0, MAX_HISTORY_CHARS),
+      }))
+      .slice(-MAX_HISTORY_ENTRIES);
 
     setLoading(true);
     setActiveAction(null);
@@ -371,8 +388,10 @@ export function OutputPane({
         },
         accessToken,
         history,
+        signal,
       );
     } catch (err) {
+      if (signal?.aborted) return;
       const errMsg = err instanceof Error ? err.message : '';
       const is429 = errMsg.includes('Troppe richieste');
       // Append error notice after any tokens already streamed (A9).
@@ -421,6 +440,7 @@ export function OutputPane({
     setSessionRestored(false);
     setMessages((prev) => [...prev, { role: 'user', content: `[${action}] ${query}` }]);
     const t0 = Date.now();
+    const signal = leftRef.current?.signal;
 
     // Streaming path: every action except RETRIEVE (see STREAMING_ACTIONS).
     // Loading spinner stays until first token; then replaced by progressive streaming message.
@@ -453,8 +473,10 @@ export function OutputPane({
           },
           accessToken,
           ragOnly,
+          signal,
         );
       } catch (err) {
+        if (signal?.aborted) return;
         const msg = err instanceof Error ? err.message : 'Study action failed.';
         if (msg.includes('Troppe richieste')) showToast('Troppe richieste — riprova tra qualche secondo.', 'warn');
         setMessages((prev) => [
@@ -529,8 +551,12 @@ export function OutputPane({
       !accessToken
     )
       return;
-    didAutoFireRef.current = true;
-    handleAction(initialAction, initialQuery);
+    // Deferred: StrictMode unmounts once right after mounting, which would abort it.
+    const start = setTimeout(() => {
+      didAutoFireRef.current = true;
+      handleAction(initialAction, initialQuery);
+    });
+    return () => clearTimeout(start);
     // handleAction is recreated each render — intentionally not listed to avoid loops.
     // This effect re-evaluates only when auth/docs status changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
