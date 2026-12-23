@@ -47,4 +47,8 @@ def _create_limiter(redis_url: Optional[str]) -> Limiter:
     )
 
 
+# Sign-up, login and token refresh, per client address. A class of about 100 shares one
+# public address. Guessing the password of one account is stopped by the lockout instead.
+SIGN_IN_LIMIT = "120/minute"
+
 limiter = _create_limiter(os.getenv("REDIS_URL"))

@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Request, status
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
-from app.core.rate_limit import limiter
+from app.core.rate_limit import SIGN_IN_LIMIT, limiter
 from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
 from app.middleware.security import lockout_manager
@@ -41,7 +41,7 @@ router = APIRouter(prefix="/api/auth", tags=["Authentication"])
         429: {"description": "Too many registration attempts"},
     },
 )
-@limiter.limit("20/minute")  # Rate limit: 20 registrations per minute per IP
+@limiter.limit(SIGN_IN_LIMIT)
 def register(
     request: Request,
     data: RegisterRequest,
@@ -57,7 +57,7 @@ def register(
     - **password**: Strong password (min 12 chars, must contain uppercase, lowercase, digit, and special character)
     - **display_name**: Optional display name (sanitized for security)
 
-    Rate limited to 5 attempts per minute per IP address.
+    Rate limited per client address (SIGN_IN_LIMIT).
     """
     auth_service = get_auth_service(db)
     return auth_service.register(data)
@@ -75,7 +75,7 @@ def register(
         429: {"description": "Too many login attempts"},
     },
 )
-@limiter.limit("30/minute")  # Rate limit: 30 login attempts per minute per IP
+@limiter.limit(SIGN_IN_LIMIT)
 def login(
     request: Request,
     data: LoginRequest,
@@ -90,7 +90,7 @@ def login(
     - **email**: Registered email address
     - **password**: User's password
 
-    Rate limited to 10 attempts per minute per IP address.
+    Rate limited per client address (SIGN_IN_LIMIT).
     Account will be locked after 5 failed attempts for 15 minutes.
     """
     # Check if account is locked
@@ -134,7 +134,7 @@ def login(
         429: {"description": "Too many refresh attempts"},
     },
 )
-@limiter.limit("30/minute")  # Rate limit: 30 refreshes per minute per IP
+@limiter.limit(SIGN_IN_LIMIT)
 def refresh_tokens(
     request: Request,
     data: RefreshTokenRequest,
@@ -148,7 +148,7 @@ def refresh_tokens(
 
     - **refresh_token**: Valid refresh token
 
-    Rate limited to 30 attempts per minute per IP address.
+    Rate limited per client address (SIGN_IN_LIMIT).
     """
     auth_service = get_auth_service(db)
     return auth_service.refresh_tokens(data.refresh_token)
