@@ -65,15 +65,15 @@ function StatusChip({ status }: { status?: string }) {
 // Run polling — reused for outline generation and content generation
 // ---------------------------------------------------------------------------
 
-function usePollRun(accessToken: string | undefined, onDone: () => void) {
+function usePollRun(accessToken: string | undefined, onEnd: (succeeded: boolean) => void) {
   const [runId, setRunId] = useState<string | null>(null);
   const [run, setRun] = useState<{ status: string; stage?: string; error_message?: string } | null>(
     null
   );
   // The run can end long after it starts: call what the page needs then, not at the start.
-  const onDoneRef = useRef(onDone);
+  const onEndRef = useRef(onEnd);
   useEffect(() => {
-    onDoneRef.current = onDone;
+    onEndRef.current = onEnd;
   });
 
   const start = useCallback((id: string) => {
@@ -89,11 +89,9 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
       try {
         const updated = await getGenerationRun(runId, accessToken);
         setRun(updated);
-        if (updated.status === 'done') {
+        if (updated.status === 'done' || updated.status === 'error') {
           clearInterval(id);
-          onDoneRef.current();
-        } else if (updated.status === 'error') {
-          clearInterval(id);
+          onEndRef.current(updated.status === 'done');
         }
       } catch {
         /* transient — keep polling */
@@ -122,7 +120,7 @@ export default function CourseReviewPage() {
   // The lesson chosen last: answers about any other one must not change the panel.
   const openLessonId = useRef<string | null>(null);
   const lastLoad = useRef(0);
-  const regeneratingLessonId = useRef<string | null>(null);
+  const regenerated = useRef<{ lessonId: string; text: string } | null>(null);
   const [editedContent, setEditedContent] = useState('');
   const hasUnsavedText =
     !!lesson && lesson.id === selectedLessonId && editedContent !== lesson.content;
@@ -138,18 +136,21 @@ export default function CourseReviewPage() {
     }
   }, [courseId, accessToken, showToast]);
 
-  const outlinePoll = usePollRun(accessToken, () => {
+  const outlinePoll = usePollRun(accessToken, (succeeded) => {
+    if (!succeeded) return;
     showToast('Outline generated.', 'ok');
     refreshOutline();
   });
-  const contentPoll = usePollRun(accessToken, () => {
-    showToast('Content generation finished.', 'ok');
+  const contentPoll = usePollRun(accessToken, (succeeded) => {
+    if (succeeded) showToast('Content generation finished.', 'ok');
     refreshOutline();
     if (!selectedLessonId) return;
-    // Only the regeneration of this lesson, which the reviewer confirmed, replaces unsaved text.
-    loadLesson(selectedLessonId, {
-      keepText: hasUnsavedText && regeneratingLessonId.current !== selectedLessonId,
-    });
+    // A run that fails may have written this lesson already. Unsaved text gives way only to
+    // the regeneration of this lesson, and only if it is what the reviewer agreed to replace.
+    const replaced = regenerated.current;
+    const replaceText =
+      succeeded && replaced?.lessonId === selectedLessonId && replaced.text === editedContent;
+    loadLesson(selectedLessonId, { keepText: hasUnsavedText && !replaceText });
   });
 
   useEffect(() => {
@@ -210,7 +211,7 @@ export default function CourseReviewPage() {
   async function handleGenerateContent() {
     try {
       const { run_id } = await generateContent(courseId, undefined, accessToken);
-      regeneratingLessonId.current = null;
+      regenerated.current = null;
       contentPoll.start(run_id);
       showToast('Content generation started…', 'ok');
     } catch (err) {
@@ -241,7 +242,7 @@ export default function CourseReviewPage() {
         !!selected?.is_human_modified
       );
       contentPoll.start(run_id);
-      regeneratingLessonId.current = selectedLessonId;
+      regenerated.current = { lessonId: selectedLessonId, text: editedContent };
       showToast('Regenerating lesson…', 'ok');
     } catch (err) {
       showToast(startErrorMessage(err, 'Could not start regeneration.'), 'err');
