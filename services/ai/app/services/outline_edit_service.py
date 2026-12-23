@@ -5,16 +5,8 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.core.errors import NotFoundError, ValidationError_
-from app.db.models import (
-    AttemptAnswer,
-    Chapter,
-    Lesson,
-    OptionChoice,
-    Question,
-    Quiz,
-    QuizAttempt,
-    UserLessonProgress,
-)
+from app.db.models import Chapter, Lesson
+from app.repositories import course_repo
 from app.schemas.outline_schemas import OutlineActionBody
 
 
@@ -56,23 +48,6 @@ def _normalize_lessons(db: Session, chapter_id: str) -> None:
     rows = db.query(Lesson).filter(Lesson.chapter_id == chapter_id).order_by(Lesson.order_index).all()
     for index, lesson in enumerate(rows):
         lesson.order_index = index
-
-
-def _delete_lessons(db: Session, lesson_ids: list[str]) -> None:
-    """Delete lesson-owned generated data and progress without leaving orphans."""
-    quiz_ids = [row.id for row in db.query(Quiz.id).filter(Quiz.lesson_id.in_(lesson_ids)).all()]
-    question_ids = [row.id for row in db.query(Question.id).filter(Question.quiz_id.in_(quiz_ids)).all()]
-    attempt_ids = [row.id for row in db.query(QuizAttempt.id).filter(QuizAttempt.quiz_id.in_(quiz_ids)).all()]
-    if attempt_ids:
-        db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id.in_(attempt_ids)).delete(synchronize_session=False)
-        db.query(QuizAttempt).filter(QuizAttempt.id.in_(attempt_ids)).delete(synchronize_session=False)
-    if question_ids:
-        db.query(OptionChoice).filter(OptionChoice.question_id.in_(question_ids)).delete(synchronize_session=False)
-        db.query(Question).filter(Question.id.in_(question_ids)).delete(synchronize_session=False)
-    if quiz_ids:
-        db.query(Quiz).filter(Quiz.id.in_(quiz_ids)).delete(synchronize_session=False)
-    db.query(UserLessonProgress).filter(UserLessonProgress.lesson_id.in_(lesson_ids)).delete(synchronize_session=False)
-    db.query(Lesson).filter(Lesson.id.in_(lesson_ids)).delete(synchronize_session=False)
 
 
 def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
@@ -156,8 +131,7 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
             next_index += 1
             _mark(lesson)
         _mark(target)
-        db.delete(source)
-        db.flush()
+        course_repo.delete_chapters_cascade(db, [source.id])
         _normalize_chapters(db, course_id)
     elif action == "split_chapter":
         source = _chapter(db, course_id, body.chapter_id)
@@ -183,8 +157,7 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
     elif action == "delete_lesson":
         lesson = _lesson(db, course_id, body.lesson_id)
         chapter = _chapter(db, course_id, lesson.chapter_id)
-        _delete_lessons(db, [lesson.id])
-        db.flush()
+        course_repo.delete_lessons_cascade(db, [lesson.id])
         _normalize_lessons(db, chapter.id)
         _mark(chapter)
     elif action == "delete_chapter":
@@ -202,10 +175,7 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
                 next_index += 1
                 _mark(lesson)
             _mark(target)
-        else:
-            _delete_lessons(db, [lesson.id for lesson in chapter.lessons])
-        db.query(Chapter).filter(Chapter.id == chapter.id).delete(synchronize_session=False)
-        db.flush()
+        course_repo.delete_chapters_cascade(db, [chapter.id])
         _normalize_chapters(db, course_id)
     elif action == "accept_stale":
         from app.services.outline_staleness_service import accept_item

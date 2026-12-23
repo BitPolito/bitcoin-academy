@@ -275,15 +275,7 @@ def patch_outline(
             continue
 
         if ch_patch.delete:
-            lesson_ids = [
-                row.id
-                for row in db.query(Lesson.id)
-                .filter(Lesson.chapter_id == chapter.id)
-                .all()
-            ]
-            course_repo.delete_lessons_cascade(db, lesson_ids)
-            db.delete(chapter)
-            db.flush()
+            course_repo.delete_chapters_cascade(db, [chapter.id])
             continue
 
         if ch_patch.title is not None:

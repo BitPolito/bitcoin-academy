@@ -346,21 +346,14 @@ def _persist_outline(
 ) -> None:
     """Delete existing draft chapters for this course, write new draft outline."""
     # Remove previous draft output (published chapters are untouched)
-    from app.repositories.course_repo import delete_lessons_cascade
+    from app.repositories.course_repo import delete_chapters_cascade
 
-    draft_chapters = (
-        db.query(Chapter)
+    delete_chapters_cascade(db, [
+        row.id
+        for row in db.query(Chapter.id)
         .filter(Chapter.course_id == course_id, Chapter.status == "draft")
         .all()
-    )
-    for ch in draft_chapters:
-        lesson_ids = [
-            row.id
-            for row in db.query(Lesson.id).filter(Lesson.chapter_id == ch.id).all()
-        ]
-        delete_lessons_cascade(db, lesson_ids)
-        db.delete(ch)
-    db.flush()
+    ])
 
     for ch_idx, ch_data in enumerate(outline.get("chapters", [])):
         chapter = Chapter(
