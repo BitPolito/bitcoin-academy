@@ -43,10 +43,10 @@ processing panel and progress indicator render the state in the course workspace
 
 Changing course material is restricted to the course owner, instructors and admins: uploading a
 document, retrying or re-indexing it, deleting it, and re-indexing a whole course
-(`POST /api/courses/{id}/reindex`) return `403` for any other student. Those students keep read
+(`POST /api/courses/{id}/reindex`) return `403` for any other student. Enrolled students have read
 access to the material (document list, status, detail, preview, structure and original file), and the
-course workspace hides the upload panel, "Reindex all", "Review" and the per-document delete action
-from them.
+course workspace hides the upload panel, "Reindex all", "Students", "Review" and the per-document
+delete action from them.
 
 Deleting a document removes its original file, its extracted text, its BM25 entries and its QVAC
 vectors, and clears the cached answers of the course. If QVAC does not confirm, the deletion still
@@ -397,12 +397,47 @@ Any signed-in user can create a course and becomes its owner. The owner can run 
 builder in it: rename and delete the course; upload, retry, reindex and delete documents; generate
 and edit the outline; generate, edit, approve and publish lessons, drafts included; and build chapter
 tests. Instructors and admins can do the same in every course. A course without an owner is open to
-instructors and admins only, and in a course they do not own students keep read access to the
-documents and the published lessons. Published courses are not moderated: every signed-in user sees
-them.
+instructors and admins only. Courses are not moderated.
 
-All these endpoints use one check, `require_course_manager` in `app/middleware/course_access.py`,
-which finds the course on the server from the course, document, chapter or lesson id in the URL.
+**Who can read a course.** Its owner, the enrolled students, instructors and admins. Everybody else
+gets the `404` of a course that does not exist, so an id reveals nothing. The rule covers everything
+in a course: details, documents and their files, lessons, search, study actions, chat, quizzes,
+chapter tests, progress, feedback, generation runs, claiming a certificate and the debug endpoints.
+Enrolled students see the documents and the published lessons. A student who can no longer read a
+course keeps their own attempts and certificates. The public check of a certificate code needs no
+sign-in.
+
+**How a student enrols.** Who manages a course chooses one of three settings, in "Students" on the
+course page:
+
+| Setting | Who sees the course in the list | How a student enrols |
+|---|---|---|
+| Private (default) | Owner and enrolled students | Nobody new can |
+| With the link | Owner and enrolled students | Opens the link of the course, also shown as a QR code, and confirms |
+| Open | Every signed-in user | Presses "Enrol" in the list |
+
+Instructors and admins see every course. Before enrolling, the list shows only the title and the
+description of an open course (`can_read` is `false`). The link (`/join/{code}`) names the course and
+asks to confirm; a visitor who is not signed in signs in or signs up first and comes back to it. A
+wrong link, a replaced one and the one of a private course get the same `404`, and a user can try 20
+links per minute. The link keeps working while the course is open.
+
+Who manages the course sees the name and email address of the enrolled students, as the page tells
+them before they enrol, and can remove one or replace the link. Changing the setting or the link
+keeps the students already enrolled. A removed student can enrol again while the course is open, or
+with a link that still works: replace the link to prevent it. Only who manages the course receives
+the link from the API.
+
+Migration `0012` makes every existing course private and enrols the students who already have
+progress, attempts or a certificate in it.
+
+Reading uses `require_course_reader` and `check_course_reader` in
+`app/middleware/course_access.py`. `tests/integration/test_course_access.py` takes the endpoints from
+the OpenAPI schema and fails when one that takes the id of a course, or of something inside it, does
+not check who is asking.
+
+The endpoints that change a course use one check, `require_course_manager` in the same file, which
+finds the course on the server from the course, document, chapter or lesson id in the URL.
 Uploads are limited to 50 MB per file and 10 per minute per user; retry, reindex, outline generation
 and content generation are also limited to 10 per minute per user. DOCX and PPTX files are limited
 once unpacked too, to 10 MB of XML and 100 MB in total.
