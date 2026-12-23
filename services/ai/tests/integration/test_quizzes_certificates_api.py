@@ -669,6 +669,7 @@ class TestCertificateAndChapterTests:
     def test_every_existing_test_must_be_passed_and_sets_the_grade(self, client, db):
         user, other = make_user(db), make_user(db)
         course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         first = _add_chapter_test(db, lessons[0].chapter_id)
         second_chapter = _add_chapter(db, course, "Second")
         second = _add_chapter_test(db, second_chapter)
@@ -696,6 +697,7 @@ class TestCertificateAndChapterTests:
     def test_a_new_version_of_a_test_does_not_take_a_pass_away(self, client, db):
         user = make_user(db)
         course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         _add_attempt(db, user, _add_chapter_test(db, lessons[0].chapter_id), 75)
         _add_chapter_test(db, lessons[0].chapter_id)
         _complete(client, user, course, lessons)
@@ -705,6 +707,7 @@ class TestCertificateAndChapterTests:
     def test_a_course_without_tests_gives_a_certificate_without_a_grade(self, client, db):
         user = make_user(db)
         course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         _add_chapter_test(db, _add_chapter(db, course, "Draft", status="draft"))
         _complete(client, user, course, lessons)
         issued = _issue(client, user, course)
