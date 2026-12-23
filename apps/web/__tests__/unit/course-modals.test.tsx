@@ -101,4 +101,12 @@ describe('edit course dialog', () => {
     fireEvent.click(screen.getByText('Save changes →'));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
+
+  it('can clear the description', async () => {
+    // The API leaves out-of-body fields unchanged, so an empty value must be sent.
+    render(dialogs[1].ui());
+    fireEvent.change(description(), { target: { value: '' } });
+    fireEvent.click(screen.getByText('Save changes →'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith('Bitcoin', ''));
+  });
 });
