@@ -382,6 +382,15 @@ def _persist_outline(
     db.commit()
 
 
+def _drafts_edited_since(course_id: str, since: str, db: Session) -> bool:
+    """True if a reviewer changed the draft outline after *since* (ISO time)."""
+    drafts = db.query(Chapter.id).filter(Chapter.course_id == course_id, Chapter.status == "draft")
+    return (
+        drafts.filter(Chapter.human_modified_at > since).first() is not None
+        or drafts.join(Lesson).filter(Lesson.human_modified_at > since).first() is not None
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main orchestrator
 # ---------------------------------------------------------------------------
@@ -470,6 +479,14 @@ async def generate_outline(
         _update_run(
             run, db, GenerationRunStatus.ERROR,
             error="The model returned no chapters. The previous outline was kept.",
+        )
+        return
+
+    if run.started_at and _drafts_edited_since(course_id, run.started_at, db):
+        _update_run(
+            run, db, GenerationRunStatus.ERROR,
+            error="The outline was edited while a new one was being generated. "
+                  "The edits were kept; start again to replace them.",
         )
         return
 

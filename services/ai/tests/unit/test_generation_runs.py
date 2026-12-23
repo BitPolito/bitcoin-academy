@@ -163,6 +163,22 @@ async def test_a_retried_run_drops_the_error_of_the_first_attempt(db, course):
     assert (run.status, run.error_message) == (GenerationRunStatus.DONE, None)
 
 
+async def test_edits_made_while_the_outline_is_generated_are_kept(db, course):
+    def rename_meanwhile(*_args, **_kwargs):
+        apply_action(db, "c", OutlineActionBody(action="rename_lesson", lesson_id="l1", title="By hand"))
+        return _topic("A")
+
+    answers = iter([rename_meanwhile, lambda *a, **k: _topic("B"), lambda *a, **k: _outline("New")])
+    with patch("app.services.outline_service.generate_json",
+               AsyncMock(side_effect=lambda *a, **k: next(answers)(*a, **k))):
+        await outline_service.generate_outline(course_id="c", doc_ids=["doc"], db=db, run_id="run")
+
+    db.expire_all()
+    assert db.get(GenerationRun, "run").status == GenerationRunStatus.ERROR
+    assert _chapters(db) == BEFORE
+    assert db.get(Lesson, "l1").title == "By hand"
+
+
 async def test_a_second_run_replaces_the_first_instead_of_adding_to_it(db, course):
     await _generate_outline(db, _topic("A"), _topic("B"), _outline("First"))
     await _generate_outline(db, _topic("A"), _topic("B"), _outline("Second"))
