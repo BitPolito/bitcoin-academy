@@ -14,9 +14,8 @@ jest.mock('@/components/study/SplitPane', () => ({
     <div>{left}{right}</div>
   ),
 }));
-jest.mock('@/components/ui/Toast', () => ({
-  useToast: () => ({ showToast: jest.fn() }),
-}));
+const showToast = jest.fn();
+jest.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast }) }));
 jest.mock('@/lib/services/courses', () => ({ getCourse: jest.fn() }));
 jest.mock('@/lib/services/chapterTests', () => ({ generateChapterTest: jest.fn() }));
 jest.mock('@/lib/services/courseBuilder', () => ({
@@ -137,6 +136,31 @@ describe('manual outline editing UI', () => {
     await expectAction({
       action: 'move_lesson', lesson_id: 'lesson-1', target_chapter_id: 'chapter-2',
     });
+  });
+
+  it('moves chapters and lessons down', async () => {
+    await renderReview();
+
+    fireEvent.click(screen.getAllByTitle('Move chapter down')[0]);
+    await expectAction({ action: 'reorder_chapters', ordered_ids: ['chapter-2', 'chapter-1'] });
+
+    fireEvent.click(screen.getAllByTitle('Move lesson down')[0]);
+    await expectAction({
+      action: 'reorder_lessons', chapter_id: 'chapter-1',
+      ordered_ids: ['lesson-2', 'lesson-1'],
+    });
+  });
+
+  it('keeps the outline and reports an edit that failed', async () => {
+    (editOutline as jest.Mock).mockRejectedValue(new Error('Internal error'));
+    await renderReview();
+    fireEvent.click(screen.getAllByTitle('Move chapter down')[0]);
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('Could not update outline.', 'err')
+    );
+    expect(await screen.findByRole('button', { name: '+ Add chapter' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Money' })).toBeInTheDocument();
   });
 
   it('merges and splits chapters only after explicit reviewer input', async () => {

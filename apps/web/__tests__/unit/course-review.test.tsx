@@ -4,9 +4,10 @@ import { useSession } from 'next-auth/react';
 import { useParams } from 'next/navigation';
 
 jest.mock('next-auth/react', () => ({ useSession: jest.fn() }));
+const push = jest.fn();
 jest.mock('next/navigation', () => ({
   useParams: jest.fn(),
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push }),
 }));
 jest.mock('@/components/study/SplitPane', () => ({
   SplitPane: ({ left, right }: { left: React.ReactNode; right: React.ReactNode }) => (
@@ -30,14 +31,17 @@ jest.mock('@/lib/services/courseBuilder', () => ({
 }));
 
 import { getCourse } from '@/lib/services/courses';
+import { generateChapterTest } from '@/lib/services/chapterTests';
 import { ApiError } from '@/lib/api';
 import {
+  approveLesson,
   editOutline,
   generateContent,
   generateOutline,
   getGenerationRun,
   getLessonContent,
   getOutline,
+  patchLesson,
   publishCourse,
 } from '@/lib/services/courseBuilder';
 import CourseReviewPage from '@/app/courses/[courseId]/review/page';
@@ -62,6 +66,12 @@ const outline = {
   }],
 };
 
+const lessonContent = {
+  id: 'lesson-1', title: 'What is Bitcoin?', content: 'Reviewed content',
+  description: 'Introduction', status: 'draft', source_refs: ['chunk-1'],
+  review_issues: [], quiz: null,
+};
+
 describe('course review page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -73,11 +83,7 @@ describe('course review page', () => {
     (publishCourse as jest.Mock).mockResolvedValue({
       published_chapters: 0, published_lessons: 0, skipped_chapters: 1,
     });
-    (getLessonContent as jest.Mock).mockResolvedValue({
-      id: 'lesson-1', title: 'What is Bitcoin?', content: 'Reviewed content',
-      description: 'Introduction', status: 'draft', source_refs: ['chunk-1'],
-      review_issues: [], quiz: null,
-    });
+    (getLessonContent as jest.Mock).mockResolvedValue(lessonContent);
   });
 
   it('shows staleness, generation provenance, and source links', async () => {
@@ -197,5 +203,216 @@ describe('course review page', () => {
     }
 
     expect(showToast).toHaveBeenCalledWith('Content generation finished.', 'ok');
+  });
+
+  it('reports a course that cannot be loaded', async () => {
+    (getCourse as jest.Mock).mockRejectedValue(new ApiError(404, 'Course not found'));
+    render(<CourseReviewPage />);
+
+    expect(await screen.findByText('Course not found')).toBeInTheDocument();
+    expect(showToast).toHaveBeenCalledWith('Could not load course.', 'err');
+    expect(screen.queryByRole('button', { name: 'Publish course' })).not.toBeInTheDocument();
+  });
+
+  /** Clicks *button* and lets the page read the state of the run once. */
+  async function runToItsEnd(button: HTMLElement) {
+    jest.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+
+  it('generates the first outline of a course without one', async () => {
+    (getOutline as jest.Mock).mockResolvedValueOnce({
+      course_id: 'course-1', is_stale: false, chapters: [],
+    });
+    (generateOutline as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
+    (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'done' });
+    render(<CourseReviewPage />);
+
+    expect(await screen.findByText('No outline yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Generate content' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Publish course' })).toBeDisabled();
+    await runToItsEnd(screen.getByRole('button', { name: 'Generate outline' }));
+
+    expect(screen.getByRole('button', { name: 'What is Bitcoin?' })).toBeInTheDocument();
+    expect(screen.queryByText('No outline yet')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Publish course' })).toBeEnabled();
+  });
+
+  it.each([
+    ['↺ Regenerate outline', generateOutline, 'Outline generation failed: Model stopped.'],
+    ['Generate content', generateContent, 'Content generation failed: Model stopped.'],
+  ])('%s shows why the run failed and can start again', async (name, request, message) => {
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+    (request as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
+    (getGenerationRun as jest.Mock).mockResolvedValue({
+      status: 'error', error_message: 'Model stopped.',
+    });
+    render(<CourseReviewPage />);
+    await runToItsEnd(await screen.findByRole('button', { name }));
+
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name })).toBeEnabled();
+  });
+
+  it('replaces manual edits only after a confirmation', async () => {
+    const [chapter] = outline.chapters;
+    const lessons = chapter.lessons.map((item) => ({ ...item, is_human_modified: true }));
+    (getOutline as jest.Mock).mockResolvedValue({
+      ...outline, chapters: [{ ...chapter, is_human_modified: false, lessons }],
+    });
+    (generateOutline as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
+    (generateContent as jest.Mock).mockResolvedValue({ run_id: 'run-3' });
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<CourseReviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'What is Bitcoin?' }));
+    const lessonButton = await screen.findByRole('button', { name: '↺ Regenerate' });
+    const outlineButton = screen.getByRole('button', { name: '↺ Regenerate outline' });
+
+    fireEvent.click(lessonButton);
+    fireEvent.click(outlineButton);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(generateContent).not.toHaveBeenCalled();
+    expect(generateOutline).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(lessonButton);
+    fireEvent.click(outlineButton);
+    expect(generateContent).toHaveBeenCalledWith('course-1', ['lesson-1'], 'token', true);
+    expect(generateOutline).toHaveBeenCalledWith('course-1', 'token', true);
+    expect(await screen.findByRole('button', { name: 'Regenerating…' })).toBeDisabled();
+  });
+
+  it('reports a publication that failed and allows another try', async () => {
+    (publishCourse as jest.Mock).mockRejectedValue(new ApiError(500, 'Internal error'));
+    render(<CourseReviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Publish course' }));
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('Could not publish course.', 'err')
+    );
+    expect(await screen.findByRole('button', { name: 'Publish course' })).toBeEnabled();
+  });
+
+  it('builds and opens the test of a published chapter only', async () => {
+    const [chapter] = outline.chapters;
+    (getOutline as jest.Mock).mockResolvedValue({
+      ...outline,
+      chapters: [chapter, { ...chapter, id: 'chapter-2', status: 'published', lessons: [] }],
+    });
+    (generateChapterTest as jest.Mock)
+      .mockResolvedValueOnce({ questions: [{}, {}, {}] })
+      .mockRejectedValueOnce(new ApiError(422, 'No quiz'));
+    render(<CourseReviewPage />);
+
+    // getByRole also proves that the draft chapter has no such button.
+    fireEvent.click(await screen.findByRole('button', { name: '⚙ Test' }));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('Chapter test built: 3 question(s).', 'ok')
+    );
+    expect(generateChapterTest).toHaveBeenCalledWith('chapter-2', 'token');
+
+    fireEvent.click(await screen.findByRole('button', { name: '⚙ Test' }));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.stringContaining('Could not build chapter test'), 'err'
+      )
+    );
+
+    fireEvent.click(screen.getByTitle('Open the chapter test'));
+    expect(push).toHaveBeenCalledWith('/courses/course-1/chapters/chapter-2/test');
+  });
+
+  describe('lesson panel', () => {
+    const noQuiz = 'No quiz: regenerate to try again';
+    const question = { id: 'q1', prompt: 'Why?', options: [] };
+
+    async function openLesson(content: Record<string, unknown> = {}) {
+      (getLessonContent as jest.Mock).mockResolvedValue({ ...lessonContent, ...content });
+      render(<CourseReviewPage />);
+      fireEvent.click(await screen.findByRole('button', { name: 'What is Bitcoin?' }));
+      return screen.findByPlaceholderText('No content generated yet.');
+    }
+
+    it('tells the reviewer that a generated lesson has no quiz', async () => {
+      await openLesson();
+      expect(screen.getByText(noQuiz)).toBeInTheDocument();
+    });
+
+    it('counts the questions of a lesson with a quiz', async () => {
+      await openLesson({ quiz: { id: 'quiz-1', questions: [question, question] } });
+      expect(screen.getByText('Quiz: 2 questions')).toBeInTheDocument();
+      expect(screen.queryByText(noQuiz)).not.toBeInTheDocument();
+    });
+
+    it('neither asks for a quiz nor allows approval before there is content', async () => {
+      await openLesson({ content: '' });
+      expect(screen.queryByText(noQuiz)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    });
+
+    it('lists the groundedness issues of the lesson', async () => {
+      await openLesson({ review_issues: ['Claim without a source'] });
+      expect(screen.getByText('Groundedness issues')).toBeInTheDocument();
+      expect(screen.getByRole('listitem')).toHaveTextContent('Claim without a source');
+    });
+
+    it('saves the edited content', async () => {
+      (patchLesson as jest.Mock).mockResolvedValue({ ...lessonContent, content: 'Better text' });
+      const editor = await openLesson();
+      const save = screen.getByRole('button', { name: 'Save' });
+      expect(save).toBeDisabled();
+      fireEvent.change(editor, { target: { value: 'Better text' } });
+      fireEvent.click(save);
+
+      await waitFor(() => expect(showToast).toHaveBeenCalledWith('Saved.', 'ok'));
+      expect(patchLesson).toHaveBeenCalledWith('lesson-1', { content: 'Better text' }, 'token');
+      expect(editor).toHaveValue('Better text');
+      expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
+    });
+
+    it('keeps the edited content when it cannot be saved', async () => {
+      (patchLesson as jest.Mock).mockRejectedValue(new ApiError(500, 'Internal error'));
+      const editor = await openLesson();
+      fireEvent.change(editor, { target: { value: 'Better text' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith('Could not save changes.', 'err')
+      );
+      expect(editor).toHaveValue('Better text');
+      expect(await screen.findByRole('button', { name: 'Save' })).toBeEnabled();
+    });
+
+    it('approves the lesson and shows its new status', async () => {
+      (approveLesson as jest.Mock).mockResolvedValue({});
+      await openLesson();
+      expect(screen.queryByText('Published')).not.toBeInTheDocument();
+      (getLessonContent as jest.Mock).mockResolvedValue({ ...lessonContent, status: 'published' });
+      fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+      expect(await screen.findByText('Published')).toBeInTheDocument();
+      expect(approveLesson).toHaveBeenCalledWith('lesson-1', 'token');
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    });
+
+    it('reports an approval that failed', async () => {
+      (approveLesson as jest.Mock).mockRejectedValue(new ApiError(500, 'Internal error'));
+      await openLesson();
+      fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+      await waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith('Could not approve lesson.', 'err')
+      );
+      expect(showToast).not.toHaveBeenCalledWith('Lesson approved.', 'ok');
+    });
   });
 });

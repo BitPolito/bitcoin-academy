@@ -1,13 +1,16 @@
 import '@testing-library/jest-dom';
 import { StrictMode } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { OutputPane } from '../../src/components/study/OutputPane';
+import { ToastProvider } from '../../src/components/ui/Toast';
 
 // scrollIntoView is not implemented in jsdom
 beforeAll(() => {
   window.HTMLElement.prototype.scrollIntoView = jest.fn();
 });
+
+jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }));
 
 // Mock the chat service so no real HTTP calls are made
 jest.mock('../../src/lib/services/chat', () => ({
@@ -21,10 +24,22 @@ jest.mock('../../src/lib/services/study', () => ({
   sendStudyActionStream: jest.fn(),
 }));
 
-import { sendChatMessageStream } from '../../src/lib/services/chat';
+import { sendChatMessageStream, submitFeedback } from '../../src/lib/services/chat';
 import { sendStudyAction, sendStudyActionStream } from '../../src/lib/services/study';
 const mockSend = sendChatMessageStream as jest.MockedFunction<typeof sendChatMessageStream>;
 const mockStudyStream = sendStudyActionStream as jest.MockedFunction<typeof sendStudyActionStream>;
+const mockStudyAction = sendStudyAction as jest.MockedFunction<typeof sendStudyAction>;
+const mockFeedback = submitFeedback as jest.MockedFunction<typeof submitFeedback>;
+
+const passage = (doc: string, snippet: string) => ({
+  snippet, score: 0.8, label: `${doc}.pdf`, page: 3, slide: 0, section: '', doc_id: doc,
+});
+const retrieved = {
+  answer: '',
+  citations: [passage('mining', 'First'), passage('mining', 'Second'), passage('wallets', 'Third')],
+  retrieval_used: true,
+  action: 'retrieve',
+};
 
 describe('OutputPane', () => {
   const defaultProps = { courseId: 'course-123', userId: 'user-1', accessToken: 'tok' };
@@ -470,5 +485,156 @@ describe('OutputPane', () => {
         expect(screen.queryByText(/unfinished response/i)).not.toBeInTheDocument();
       },
     );
+  });
+
+  describe('without documents', () => {
+    it('sends the reader to the workspace and blocks the study actions', () => {
+      render(<OutputPane {...defaultProps} hasIndexedDocs={false} />);
+      expect(screen.getByText('No documents indexed yet')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /go to workspace/i })).toHaveAttribute(
+        'href', '/courses/course-123',
+      );
+      expect(screen.getByRole('button', { name: /explain/i })).toBeDisabled();
+    });
+  });
+
+  describe('retrieval without generation', () => {
+    const lesson = { id: 1, title: 'How Mining Works' };
+
+    it('retrieves for the selected lesson, reports it and shows the share of each document', async () => {
+      mockStudyAction.mockResolvedValue(retrieved);
+      const onActionResult = jest.fn();
+      render(<OutputPane {...defaultProps} selectedLesson={lesson} onActionResult={onActionResult} />);
+      fireEvent.click(screen.getByRole('button', { name: /retrieve/i }));
+
+      const bySource = (await screen.findByText('By source')).parentElement;
+      expect(bySource).toHaveTextContent('mining.pdf67%');
+      expect(bySource).toHaveTextContent('wallets.pdf33%');
+      expect(mockStudyAction).toHaveBeenCalledWith(
+        'course-123', 'retrieve', 'How Mining Works', 'tok', false,
+      );
+      expect(onActionResult).toHaveBeenCalledWith(retrieved, lesson);
+      expect(screen.queryByLabelText(/loading response/i)).not.toBeInTheDocument();
+    });
+
+    it('opens one drawer at a time and closes it again', async () => {
+      mockStudyAction.mockResolvedValue(retrieved);
+      render(<OutputPane {...defaultProps} />);
+      fireEvent.click(screen.getByRole('button', { name: /retrieve/i }));
+      expect(await screen.findByText('By source')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /inspect/i }));
+      expect(screen.queryByText('By source')).not.toBeInTheDocument();
+      expect(screen.getByText(/chunks_found: 3/)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /evidence · 3/i }));
+      expect(screen.queryByText(/chunks_found/)).not.toBeInTheDocument();
+      expect(screen.getByText('By source')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /evidence · 3/i }));
+      expect(screen.queryByText('By source')).not.toBeInTheDocument();
+    });
+
+    it('runs a study action without the model in RAG-only mode', async () => {
+      mockStudyAction.mockResolvedValue({ ...retrieved, action: 'explain' });
+      render(<OutputPane {...defaultProps} />);
+      fireEvent.click(screen.getByRole('button', { name: /rag only/i }));
+      fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Mining' } });
+      fireEvent.click(screen.getAllByRole('button', { name: /explain/i })[0]);
+
+      expect(await screen.findByText(/showing source passages below/i)).toBeInTheDocument();
+      expect(mockStudyAction).toHaveBeenCalledWith('course-123', 'explain', 'Mining', 'tok', true);
+      expect(mockStudyStream).not.toHaveBeenCalled();
+    });
+
+    it('shows why a retrieval failed and accepts another request', async () => {
+      mockStudyAction.mockRejectedValue(new Error('The course search service is unavailable.'));
+      render(<OutputPane {...defaultProps} />);
+      fireEvent.click(screen.getByRole('button', { name: /retrieve/i }));
+
+      expect(
+        await screen.findByText('Error: The course search service is unavailable.'),
+      ).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /retrieve/i })).toBeEnabled();
+    });
+  });
+
+  describe('after an answer', () => {
+    async function ask(question: string) {
+      const user = userEvent.setup();
+      render(<ToastProvider><OutputPane {...defaultProps} /></ToastProvider>);
+      await user.type(screen.getByRole('textbox', { name: /message input/i }), `${question}{Enter}`);
+      return user;
+    }
+
+    it('retries a failed question in place of the failed answer', async () => {
+      mockSend
+        .mockRejectedValueOnce(new Error('Network error'))
+        .mockImplementationOnce(async (_c, _m, onToken) => onToken('A chain of blocks.'));
+      const user = await ask('What is Bitcoin?');
+      expect(await screen.findByRole('alert')).toHaveTextContent('Connection lost');
+      await user.click(screen.getByRole('button', { name: /retry/i }));
+
+      expect(await screen.findByText('A chain of blocks.')).toBeInTheDocument();
+      expect(screen.getAllByText('What is Bitcoin?')).toHaveLength(1);
+      expect(screen.queryByText(/network error/i)).not.toBeInTheDocument();
+      expect(mockSend.mock.calls[1][1]).toBe('What is Bitcoin?');
+      expect(mockSend.mock.calls[1][5]).toEqual([]);
+      expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+    });
+
+    it.each([['Helpful', 1], ['Not helpful', -1]])(
+      'sends the rating "%s" with its question and answer',
+      async (label, rating) => {
+        mockSend.mockImplementation(async (_c, _m, onToken) => onToken('A chain of blocks.'));
+        mockFeedback.mockResolvedValue(undefined);
+        const user = await ask('What is Bitcoin?');
+        await user.click(await screen.findByTitle(label));
+
+        expect(await screen.findByText('Thanks for the feedback')).toBeInTheDocument();
+        expect(mockFeedback).toHaveBeenCalledWith(
+          'course-123', expect.any(String), 'What is Bitcoin?', 'A chain of blocks.', rating, 'tok',
+        );
+      },
+    );
+
+    it('does not thank for a rating that was not saved', async () => {
+      mockSend.mockImplementation(async (_c, _m, onToken) => onToken('A chain of blocks.'));
+      mockFeedback.mockRejectedValue(new Error('Internal error'));
+      const user = await ask('What is Bitcoin?');
+      await user.click(await screen.findByTitle('Helpful'));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not save feedback.');
+      expect(screen.queryByText('Thanks for the feedback')).not.toBeInTheDocument();
+      expect(screen.getByTitle('Helpful')).toBeInTheDocument();
+    });
+
+    it('copies the answer of a question and of a study action', async () => {
+      mockSend.mockImplementation(async (_c, _m, onToken) => onToken('Chat answer'));
+      mockStudyStream.mockImplementation(async (_c, _a, _q, onToken) => onToken('Study answer'));
+      const user = await ask('What is Bitcoin?');
+      await screen.findByText('Chat answer');
+      await user.click(screen.getByRole('button', { name: /explain/i }));
+      await screen.findByText('Suggested next actions');
+      const [chat, study] = screen.getAllByTitle('Copia risposta');
+
+      await user.click(chat);
+      expect(await navigator.clipboard.readText()).toBe('Chat answer');
+      expect(await within(chat).findByText('✓')).toBeInTheDocument();
+      await user.click(study);
+      expect(await navigator.clipboard.readText()).toBe('Study answer');
+    });
+
+    it('suggests other actions on the same topic', async () => {
+      mockStudyStream.mockImplementation(async (_c, _a, _q, onToken) => onToken('Study answer'));
+      render(<OutputPane {...defaultProps} initialAction="derive" initialQuery="Halving" />);
+      const suggestions = (await screen.findByText('Suggested next actions')).parentElement!;
+      expect(within(suggestions).queryByRole('button', { name: /derive/i })).not.toBeInTheDocument();
+      fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Something else' } });
+      fireEvent.click(within(suggestions).getByRole('button', { name: /oral follow-ups/i }));
+
+      await waitFor(() => expect(mockStudyStream).toHaveBeenCalledTimes(2));
+      expect(mockStudyStream.mock.calls[1].slice(0, 3)).toEqual(['course-123', 'oral', 'Halving']);
+    });
   });
 });
