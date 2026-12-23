@@ -177,6 +177,7 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
           {options.map((opt) => {
             const letter = opt.charAt(0).toUpperCase();
             const isCorrect = letter === correctLetter;
+            const isWrong = !!correctLetter && !isCorrect;
             const isSelected = selected === letter;
             return (
               <button
@@ -186,7 +187,7 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
                 className={`w-full b-thin rounded-md px-3 py-2 text-left text-[13px] transition-colors ${
                   revealed && isCorrect
                     ? 'bg-[rgba(26,127,58,0.08)] dark:bg-[rgba(26,127,58,0.15)]'
-                    : revealed && isSelected && !isCorrect
+                    : revealed && isSelected && isWrong
                       ? 'bg-[rgba(179,38,30,0.08)] dark:bg-[rgba(179,38,30,0.15)]'
                       : isSelected
                         ? 'bg-blue-dark text-white'
@@ -195,7 +196,7 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
                 style={
                   revealed && isCorrect
                     ? { borderColor: '#1a7f3a' }
-                    : revealed && isSelected && !isCorrect
+                    : revealed && isSelected && isWrong
                       ? { borderColor: '#b3261e' }
                       : {}
                 }
@@ -214,9 +215,19 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
             {revealed && (
               <p
                 className="font-mono text-[11px]"
-                style={{ color: selected === correctLetter ? '#1a7f3a' : '#b3261e' }}
+                style={{
+                  color: !correctLetter
+                    ? undefined
+                    : selected === correctLetter
+                      ? '#1a7f3a'
+                      : '#b3261e',
+                }}
               >
-                {selected === correctLetter ? '✓ Correct' : `✗ Correct: ${correctLetter}`}
+                {!correctLetter
+                  ? 'No answer was given for this question.'
+                  : selected === correctLetter
+                    ? '✓ Correct'
+                    : `✗ Correct: ${correctLetter}`}
               </p>
             )}
           </div>

@@ -78,6 +78,14 @@ describe('quiz', () => {
     expect(screen.getByText('Two?')).toBeInTheDocument();
   });
 
+  it('does not call a choice wrong when the model gave no answer', () => {
+    show('quiz', 'Q: What is a UTXO?\nA) A key\nB) An unspent output');
+    fireEvent.click(screen.getByText('B) An unspent output'));
+    fireEvent.click(screen.getByText('Check answer'));
+    expect(screen.queryByText(/✗/)).not.toBeInTheDocument();
+    expect(screen.getByText('No answer was given for this question.')).toBeInTheDocument();
+  });
+
   it('reveals the answer of a question without options', () => {
     show('quiz', 'Q: Explain mining.\nAnswer: A) Hashing.');
     expect(screen.queryByText('Hashing.')).not.toBeInTheDocument();
