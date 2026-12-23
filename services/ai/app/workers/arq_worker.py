@@ -1,10 +1,18 @@
 """ARQ worker — job definitions and WorkerSettings for document ingestion."""
 import asyncio
+import logging
 import os
 
+from arq import func
 from arq.connections import RedisSettings
+from arq.constants import in_progress_key_prefix
+from redis.exceptions import RedisError
 
 from app.workers import pipeline
+
+logger = logging.getLogger(__name__)
+
+HEARTBEAT_SECONDS = 30
 
 
 async def ingest_document(
@@ -72,13 +80,41 @@ async def generate_course_content(
         )
 
 
+async def _heartbeat(ctx) -> None:
+    """Keep the queue's "in progress" mark of a job alive only while its worker is.
+
+    ARQ sets the mark once, for longer than the longest time limit, so the job of
+    a killed worker would look busy until then.
+    """
+    while True:
+        try:
+            await ctx["redis"].psetex(
+                in_progress_key_prefix + ctx["job_id"], int(4 * HEARTBEAT_SECONDS * 1000), b"1"
+            )
+        except (RedisError, OSError) as exc:
+            logger.warning("Heartbeat of job %s failed: %s", ctx["job_id"], exc)
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+
+
+async def _start_heartbeat(ctx) -> None:
+    ctx["heartbeat"] = asyncio.create_task(_heartbeat(ctx))
+
+
+async def _stop_heartbeat(ctx) -> None:
+    ctx["heartbeat"].cancel()
+
+
 class WorkerSettings:
     functions = [
         ingest_document,
         reindex_document_qvac,
-        generate_course_outline,
-        generate_course_content,
+        # A run ends with its worker (generation_run_service): retrying its job
+        # could overlap with the run started in its place.
+        func(generate_course_outline, max_tries=1),
+        func(generate_course_content, max_tries=1),
     ]
+    on_job_start = _start_heartbeat
+    on_job_end = _stop_heartbeat
     redis_settings = RedisSettings.from_dsn(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
     job_timeout = 600
     max_tries = 2

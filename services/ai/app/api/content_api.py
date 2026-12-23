@@ -225,6 +225,7 @@ async def generate_content(
             course_id=course_id,
             run_id=run.id,
             lesson_ids=body.lesson_ids,
+            _job_id=run.id,
         )
     else:
         background_tasks.add_task(_run_content_bg, course_id, run.id, body.lesson_ids)
