@@ -83,3 +83,16 @@ it('waits for authentication and shows a clear state when no quiz exists', async
   expect(await screen.findByText('No lesson quiz available yet.')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /submit answers/i })).not.toBeInTheDocument();
 });
+
+it('keeps the answers when the session is renewed', async () => {
+  const loadQuiz = jest.fn().mockResolvedValue(quiz);
+  const page = <QuizPage courseId="course-1" kind="Lesson Quiz" loadQuiz={loadQuiz} />;
+  const { rerender } = render(page);
+  fireEvent.click(await screen.findByRole('button', { name: 'Answer A' }));
+
+  (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'renewed-token' } } });
+  rerender(<QuizPage courseId="course-1" kind="Lesson Quiz" loadQuiz={loadQuiz} />);
+
+  expect(await screen.findByRole('button', { name: /submit answers/i })).toBeEnabled();
+  expect(loadQuiz).toHaveBeenCalledTimes(1);
+});

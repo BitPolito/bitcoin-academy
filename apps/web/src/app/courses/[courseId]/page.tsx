@@ -188,8 +188,10 @@ export default function CourseWorkspacePage() {
   const [docs, setDocs] = useState<DocumentListRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [docsLoading, setDocsLoading] = useState(true);
+  const [docsError, setDocsError] = useState(false);
   const [docsNextCursor, setDocsNextCursor] = useState<string | null>(null);
   const [docsLoadingMore, setDocsLoadingMore] = useState(false);
+  const openPagesRef = useRef(1);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<DocFilter>('all');
@@ -267,18 +269,25 @@ export default function CourseWorkspacePage() {
   useEffect(() => {
     async function loadDocs() {
       try {
-        setDocsLoading(true);
-        const page = await getDocumentListPage(courseId, accessToken);
-        setDocs(page.items);
+        let page = await getDocumentListPage(courseId, accessToken);
+        const items = [...page.items];
+        // Read the ref at every step: "Load more" can open a page during a refresh.
+        for (let loaded = 1; page.next_cursor && loaded < openPagesRef.current; loaded++) {
+          page = await getDocumentListPage(courseId, accessToken, page.next_cursor);
+          items.push(...page.items);
+        }
+        setDocs(items);
         setDocsNextCursor(page.next_cursor);
+        setDocsError(false);
         // Functional update: auto-select the first row only when nothing is
         // selected, without making selectedId a dependency (that would refetch
         // the list on every row click).
-        if (page.items.length > 0) {
-          setSelectedId((current) => current ?? page.items[0].id);
+        if (items.length > 0) {
+          setSelectedId((current) => current ?? items[0].id);
         }
       } catch {
-        setDocs([]);
+        // Keep the list: the next poll or the retry below replaces it.
+        setDocsError(true);
       } finally {
         setDocsLoading(false);
       }
@@ -289,11 +298,16 @@ export default function CourseWorkspacePage() {
   async function loadMoreDocuments() {
     if (!docsNextCursor || docsLoadingMore) return;
     setDocsLoadingMore(true);
+    openPagesRef.current++;
     try {
       const page = await getDocumentListPage(courseId, accessToken, docsNextCursor);
-      setDocs((current) => [...current, ...page.items]);
+      setDocs((current) => [
+        ...current,
+        ...page.items.filter((item) => !current.some((doc) => doc.id === item.id)),
+      ]);
       setDocsNextCursor(page.next_cursor);
     } catch {
+      openPagesRef.current--;
       showToast('Could not load more documents. Try again.', 'err');
     } finally {
       setDocsLoadingMore(false);
@@ -386,6 +400,7 @@ export default function CourseWorkspacePage() {
           <button
             className="ml-auto underline opacity-80 hover:opacity-100"
             onClick={() => {
+              pollStartRef.current = null;
               setPollTimedOut(false);
               refreshDocuments();
             }}
@@ -524,13 +539,21 @@ export default function CourseWorkspacePage() {
               <div />
             </div>
 
+            {docsError && (
+              <div role="alert" className="p-4 flex items-center gap-3 font-mono text-[11px]">
+                <span className="opacity-60">Could not load the documents.</span>
+                <button className="btn-ghost" onClick={refreshDocuments}>
+                  Retry
+                </button>
+              </div>
+            )}
             {docsLoading ? (
               <div className="p-6 space-y-3">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="animate-pulse h-12 bg-blue-dark/5 rounded" />
                 ))}
               </div>
-            ) : filtered.length === 0 ? (
+            ) : docsError && docs.length === 0 ? null : filtered.length === 0 ? (
               filter === 'all' ? (
                 <div className="p-10 text-center">
                   <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
@@ -636,7 +659,9 @@ export default function CourseWorkspacePage() {
                   )}
 
                   <ErrorBoundary>
+                    {/* A new key drops the details of another document or an earlier stage. */}
                     <DocumentProcessingPanel
+                      key={`${selected.id}-${selected.processingStage}`}
                       documentId={selected.id}
                       accessToken={accessToken}
                       onViewPreview={() =>

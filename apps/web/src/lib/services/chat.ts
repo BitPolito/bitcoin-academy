@@ -1,14 +1,8 @@
-import { apiFetch, API_BASE_URL } from '@/lib/api';
+import { apiFetch, API_BASE_URL, authorizedFetch, handleResponse } from '@/lib/api';
 
 export interface Citation {
   snippet: string;
   score: number;
-}
-
-export interface ChatResponse {
-  answer: string;
-  citations: Citation[];
-  retrievalUsed: boolean;
 }
 
 export interface HistoryEntry {
@@ -40,18 +34,14 @@ export async function sendChatMessageStream(
   accessToken?: string,
   history?: HistoryEntry[],
 ): Promise<void> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
-
-  const response = await fetch(`${API_BASE_URL}/courses/${courseId}/chat/stream`, {
+  const response = await authorizedFetch(`${API_BASE_URL}/courses/${courseId}/chat/stream`, accessToken, {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message, history: history ?? [] }),
   });
 
-  if (!response.ok || !response.body) {
-    throw new Error(`Stream request failed (${response.status})`);
-  }
+  if (!response.ok) await handleResponse(response);
+  if (!response.body) throw new Error('Stream response body is null');
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -59,7 +49,7 @@ export async function sendChatMessageStream(
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) throw new Error('Answer interrupted. Please retry.');
     buffer += decoder.decode(value, { stream: true });
 
     const lines = buffer.split('\n');
@@ -75,29 +65,15 @@ export async function sendChatMessageStream(
         } catch { /* ignore */ }
         continue;
       }
+      let token: string;
       try {
-        onToken(JSON.parse(payload) as string);
+        token = JSON.parse(payload) as string;
       } catch {
-        onToken(payload);
+        token = payload;
       }
+      // The server reports a failure half way as an "[ERROR] ..." token.
+      if (token.startsWith('[ERROR]')) throw new Error(token.slice('[ERROR]'.length).trim());
+      onToken(token);
     }
   }
-}
-
-export async function sendChatMessage(
-  courseId: string,
-  message: string,
-  accessToken?: string,
-  history?: HistoryEntry[],
-): Promise<ChatResponse> {
-  const raw = await apiFetch<Record<string, unknown>>(`/courses/${courseId}/chat`, {
-    method: 'POST',
-    body: { message, history: history ?? [] },
-    accessToken,
-  });
-  return {
-    answer: raw.answer as string,
-    citations: (raw.citations as Citation[]) ?? [],
-    retrievalUsed: raw.retrieval_used as boolean,
-  };
 }
