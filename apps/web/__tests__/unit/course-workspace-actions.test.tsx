@@ -199,6 +199,85 @@ describe('documents', () => {
     expect(screen.queryByText('Load more documents')).not.toBeInTheDocument();
   });
 
+  describe('with a second page open', () => {
+    const openTwoPages = async () => {
+      mockDocs
+        .mockResolvedValueOnce({ items: [active('alpha')], next_cursor: 'next' })
+        .mockResolvedValueOnce({ items: [active('beta')], next_cursor: 'third' });
+      await open();
+      await click(screen.getByText('Load more documents'));
+    };
+
+    it('a refresh updates both pages and leaves the third for later', async () => {
+      await openTwoPages();
+      mockDocs.mockImplementation(async (_course, _token, cursor?: string) =>
+        cursor === 'next'
+          ? { items: [row('beta', { status: 'error' })], next_cursor: 'third' }
+          : { items: [row('alpha')], next_cursor: 'next' }
+      );
+      await wait(5_000);
+
+      expect(inList('alpha.pdf')).toBeInTheDocument();
+      expect(inList('beta.pdf')).toBeInTheDocument();
+      expect(screen.queryByText('Parsing…')).not.toBeInTheDocument();
+      await click(inList('beta.pdf')!);
+      expect(screen.getByText('FAILED')).toBeInTheDocument();
+      expect(mockDocs).not.toHaveBeenCalledWith('course-1', 'tok', 'third');
+
+      mockDocs.mockResolvedValue(list(row('gamma')));
+      await click(screen.getByText('Load more documents'));
+      expect(mockDocs).toHaveBeenLastCalledWith('course-1', 'tok', 'third');
+      expect(inList('beta.pdf')).toBeInTheDocument();
+      expect(inList('gamma.pdf')).toBeInTheDocument();
+    });
+
+    it('a page that could not be opened stays closed after a refresh', async () => {
+      await openTwoPages();
+      mockDocs.mockRejectedValueOnce(new Error('down'));
+      await click(screen.getByText('Load more documents'));
+      mockDocs.mockImplementation(async (_course, _token, cursor?: string) =>
+        cursor === 'next'
+          ? { items: [row('beta')], next_cursor: 'third' }
+          : cursor === 'third'
+            ? list(row('gamma'))
+            : { items: [row('alpha')], next_cursor: 'next' }
+      );
+      await wait(5_000);
+      expect(inList('beta.pdf')).toBeInTheDocument();
+      expect(inList('gamma.pdf')).not.toBeInTheDocument();
+    });
+
+    it('a refresh that fails halfway keeps both pages', async () => {
+      await openTwoPages();
+      mockDocs
+        .mockResolvedValueOnce({ items: [row('alpha')], next_cursor: 'next' })
+        .mockRejectedValueOnce(new Error('down'));
+      await wait(5_000);
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not load the documents.');
+      expect(inList('alpha.pdf')).toBeInTheDocument();
+      expect(inList('beta.pdf')).toBeInTheDocument();
+    });
+  });
+
+  it('shows each document once when a page is opened during a refresh', async () => {
+    const first = { items: [active('alpha')], next_cursor: 'next' };
+    let finishRefresh!: (page: unknown) => void;
+    let finishMore!: (page: unknown) => void;
+    mockDocs
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(new Promise((resolve) => (finishRefresh = resolve)))
+      .mockReturnValueOnce(new Promise((resolve) => (finishMore = resolve)))
+      .mockResolvedValue(list(row('beta')));
+    await open();
+    await wait(5_000);
+    await click(screen.getByText('Load more documents'));
+    await act(async () => finishRefresh(first));
+    await act(async () => finishMore(list(row('beta'))));
+
+    expect(inList('alpha.pdf')).toBeInTheDocument();
+    expect(screen.getAllByText('beta.pdf', { selector: '.text-sm' })).toHaveLength(1);
+  });
+
   it('is deleted after a confirmation, and the list is read again', async () => {
     confirm.mockReturnValueOnce(false);
     await open();

@@ -191,6 +191,7 @@ export default function CourseWorkspacePage() {
   const [docsError, setDocsError] = useState(false);
   const [docsNextCursor, setDocsNextCursor] = useState<string | null>(null);
   const [docsLoadingMore, setDocsLoadingMore] = useState(false);
+  const openPagesRef = useRef(1);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<DocFilter>('all');
@@ -268,15 +269,21 @@ export default function CourseWorkspacePage() {
   useEffect(() => {
     async function loadDocs() {
       try {
-        const page = await getDocumentListPage(courseId, accessToken);
-        setDocs(page.items);
+        let page = await getDocumentListPage(courseId, accessToken);
+        const items = [...page.items];
+        // Read the ref at every step: "Load more" can open a page during a refresh.
+        for (let loaded = 1; page.next_cursor && loaded < openPagesRef.current; loaded++) {
+          page = await getDocumentListPage(courseId, accessToken, page.next_cursor);
+          items.push(...page.items);
+        }
+        setDocs(items);
         setDocsNextCursor(page.next_cursor);
         setDocsError(false);
         // Functional update: auto-select the first row only when nothing is
         // selected, without making selectedId a dependency (that would refetch
         // the list on every row click).
-        if (page.items.length > 0) {
-          setSelectedId((current) => current ?? page.items[0].id);
+        if (items.length > 0) {
+          setSelectedId((current) => current ?? items[0].id);
         }
       } catch {
         // Keep the list: the next poll or the retry below replaces it.
@@ -291,11 +298,16 @@ export default function CourseWorkspacePage() {
   async function loadMoreDocuments() {
     if (!docsNextCursor || docsLoadingMore) return;
     setDocsLoadingMore(true);
+    openPagesRef.current++;
     try {
       const page = await getDocumentListPage(courseId, accessToken, docsNextCursor);
-      setDocs((current) => [...current, ...page.items]);
+      setDocs((current) => [
+        ...current,
+        ...page.items.filter((item) => !current.some((doc) => doc.id === item.id)),
+      ]);
       setDocsNextCursor(page.next_cursor);
     } catch {
+      openPagesRef.current--;
       showToast('Could not load more documents. Try again.', 'err');
     } finally {
       setDocsLoadingMore(false);
