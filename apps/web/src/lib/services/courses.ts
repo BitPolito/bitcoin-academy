@@ -8,6 +8,8 @@ export interface Course {
   title: string;
   description?: string;
   owner_id?: string | null;
+  /** False only in the list, for an open course that the user has not joined. */
+  can_read?: boolean;
 }
 
 export interface Lesson {

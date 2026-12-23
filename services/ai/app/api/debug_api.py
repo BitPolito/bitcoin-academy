@@ -9,7 +9,14 @@ from fastapi import APIRouter, Depends, HTTPException, Path as PathParam, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core.config import TokenPayload
 from app.db.session import get_db
+from app.middleware.auth import get_current_user
+from app.middleware.course_access import (
+    can_read_course,
+    check_course_reader,
+    require_course_reader,
+)
 from app.repositories import document_repo
 from app.schemas.evidence_pack import EvidenceChunk, EvidencePack
 from app.services import evidence_pack_service
@@ -66,12 +73,12 @@ def _to_chunk_summary(chunk) -> ChunkSummary:
 # Endpoints
 # ---------------------------------------------------------------------------
 
-@router.get("/documents/{doc_id}/chunks")
+@router.get("/documents/{document_id}/chunks", dependencies=[Depends(require_course_reader)])
 def get_document_chunks(
-    doc_id: str = PathParam(...),
+    document_id: str = PathParam(...),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    doc = document_repo.get_by_id(db, doc_id)
+    doc = document_repo.get_by_id(db, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found")
 
@@ -84,12 +91,12 @@ def get_document_chunks(
     return []
 
 
-@router.get("/documents/{doc_id}/parsed")
+@router.get("/documents/{document_id}/parsed", dependencies=[Depends(require_course_reader)])
 def get_parsed_output(
-    doc_id: str = PathParam(...),
+    document_id: str = PathParam(...),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    doc = document_repo.get_by_id(db, doc_id)
+    doc = document_repo.get_by_id(db, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found")
 
@@ -122,7 +129,7 @@ def _bm25_to_chunks(query: str, course_id: str, top_k: int) -> list[EvidenceChun
     return rrf_fuse([], hits, corpus, top_k=top_k)
 
 
-@router.post("/courses/{course_id}/retrieval")
+@router.post("/courses/{course_id}/retrieval", dependencies=[Depends(require_course_reader)])
 def test_retrieval(
     course_id: str = PathParam(...),
     query: str = Query(..., min_length=1),
@@ -146,7 +153,7 @@ def test_retrieval(
     }
 
 
-@router.get("/courses/{course_id}/evidence")
+@router.get("/courses/{course_id}/evidence", dependencies=[Depends(require_course_reader)])
 def get_evidence_pack(
     course_id: str = PathParam(...),
     query: str = Query(..., min_length=1),
@@ -165,10 +172,15 @@ def get_evidence_pack(
         "a complete step-by-step trace. Start QVAC for dense retrieval."
     ),
 )
-def test_retrieval_trace(body: RetrievalTestRequest) -> RetrievalTrace:
+def test_retrieval_trace(
+    body: RetrievalTestRequest,
+    db: Session = Depends(get_db),
+    current_user: TokenPayload = Depends(get_current_user),
+) -> RetrievalTrace:
     """Return a full RetrievalTrace for inspection — no LLM call."""
     from app.services import reranker as reranker_module  # noqa: PLC0415
 
+    check_course_reader(db, current_user, course_id=body.course_id)
     raw = _bm25_to_chunks(body.query, body.course_id, top_k=20)
     reranked = reranker_module.rerank(body.query, raw)
     pack = evidence_pack_service.build_from_chunks(body.query, body.action, reranked)
@@ -188,14 +200,18 @@ def test_retrieval_trace(body: RetrievalTestRequest) -> RetrievalTrace:
 
 
 @router.get("/pipeline/health")
-def pipeline_health() -> dict[str, Any]:
+def pipeline_health(
+    db: Session = Depends(get_db),
+    current_user: TokenPayload = Depends(get_current_user),
+) -> dict[str, Any]:
     from app.services.hybrid_search import _QVAC_INGEST_DIR  # noqa: PLC0415
 
     bm25_indexes: list[str] = []
     if _QVAC_INGEST_DIR.exists():
+        course_ids = [f.stem.replace("_bm25", "") for f in _QVAC_INGEST_DIR.glob("*_bm25.pkl")]
         bm25_indexes = [
-            f.stem.replace("_bm25", "")
-            for f in _QVAC_INGEST_DIR.glob("*_bm25.pkl")
+            course_id for course_id in course_ids
+            if can_read_course(db, current_user, course_id=course_id)
         ]
 
     uploads_dir = _SERVICES_AI / "uploads"

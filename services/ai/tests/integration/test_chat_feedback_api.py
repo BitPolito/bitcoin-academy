@@ -3,8 +3,8 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import create_access_token
-from app.db.models import AnswerFeedback
-from tests.conftest import make_user
+from app.db.models import AnswerFeedback, Course
+from tests.conftest import enrol, make_user
 
 URL = "/api/courses/course-1/chat/feedback"
 BODY = {"session_id": "s1", "question": "What is a UTXO?", "answer": "An output.", "rating": -1}
@@ -18,7 +18,10 @@ def _feedback_uses_the_test_database(db, monkeypatch):
 
 @pytest.fixture()
 def headers(db):
-    token = create_access_token(make_user(db).id, "u@test.com", "student")
+    user, course = make_user(db), Course(id="course-1", section_id="s1", title="Course")
+    db.add(course)
+    enrol(db, user, course)
+    token = create_access_token(user.id, "u@test.com", "student")
     return {"Authorization": f"Bearer {token}"}
 
 

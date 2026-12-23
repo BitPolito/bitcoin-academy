@@ -9,6 +9,7 @@ import {
   COURSES_PAGE_SIZE,
   type Course,
 } from '@/lib/services/courses';
+import { enrolInCourse } from '@/lib/services/enrolment';
 import { getDocumentListRows } from '@/lib/api/documents';
 import { CourseCard } from '@/components/courses/CourseCard';
 import { CreateCourseModal } from '@/components/courses/CreateCourseModal';
@@ -23,7 +24,8 @@ interface DocStats {
   error: number;
 }
 
-async function loadDocumentStats(data: Course[], token?: string) {
+async function loadDocumentStats(courses: Course[], token?: string) {
+  const data = courses.filter((course) => course.can_read !== false);
   const docsResults = await Promise.allSettled(
     data.map((course) => getDocumentListRows(String(course.id), token))
   );
@@ -63,6 +65,7 @@ export default function CoursesPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [enrollingId, setEnrollingId] = useState<Course['id'] | null>(null);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -117,6 +120,17 @@ export default function CoursesPage() {
       showToast('Could not load more courses. Try again.', 'err');
     } finally {
       setLoadingMore(false);
+    }
+  }
+
+  async function handleEnrol(course: Course) {
+    setEnrollingId(course.id);
+    try {
+      await enrolInCourse(String(course.id), token);
+      router.push(`/courses/${course.id}`);
+    } catch {
+      showToast('Could not enrol. The course may no longer be open: reload the page.', 'err');
+      setEnrollingId(null);
     }
   }
 
@@ -229,7 +243,8 @@ export default function CoursesPage() {
           <div className="font-medium text-lg mb-1">Crea il tuo primo corso</div>
           <div className="opacity-70 text-sm mt-1 mb-6 max-w-xs mx-auto leading-relaxed">
             Ogni corso è un workspace isolato. Carica slide, appunti e dispense — Academy indicizza
-            tutto e mantiene ogni risposta ancorata alla fonte.
+            tutto e mantiene ogni risposta ancorata alla fonte. Per seguire il corso di un&apos;altra
+            persona, apri il link che ti ha dato.
           </div>
           <div className="flex items-center justify-center gap-3">
             <button className="btn-primary" onClick={() => setShowCreate(true)}>
@@ -241,7 +256,13 @@ export default function CoursesPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {courses.map((course) => (
-            <CourseCard key={course.id} course={course} stats={docStats[course.id] ?? null} />
+            <CourseCard
+              key={course.id}
+              course={course}
+              stats={docStats[course.id] ?? null}
+              onEnrol={course.can_read === false ? () => handleEnrol(course) : undefined}
+              enrolling={enrollingId === course.id}
+            />
           ))}
           {/* Create course card */}
           <button
