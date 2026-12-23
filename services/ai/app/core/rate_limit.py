@@ -11,6 +11,8 @@ be able to mint fresh rate-limit buckets or exhaust another user's quota, and
 this key function runs before any route-level auth dependency.
 """
 import logging
+import os
+from typing import Optional
 
 from fastapi import Request
 from slowapi import Limiter
@@ -32,4 +34,17 @@ def _get_user_or_ip(request: Request) -> str:
     return get_remote_address(request)
 
 
-limiter = Limiter(key_func=_get_user_or_ip)
+def _create_limiter(redis_url: Optional[str]) -> Limiter:
+    """Count in Redis, shared by all workers; in the memory of each one without Redis or while it is down."""
+    if not redis_url:
+        return Limiter(key_func=_get_user_or_ip)
+    return Limiter(
+        key_func=_get_user_or_ip,
+        storage_uri=redis_url,
+        # The check blocks the event loop, so a Redis that does not answer must fail fast.
+        storage_options={"socket_connect_timeout": 1, "socket_timeout": 1},  # type: ignore[dict-item]
+        in_memory_fallback_enabled=True,
+    )
+
+
+limiter = _create_limiter(os.getenv("REDIS_URL"))
