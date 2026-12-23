@@ -445,6 +445,25 @@ def test_chat_stream_uses_the_buffered_answer_when_streaming_is_down(client, db)
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("ending", [
+    [_sse("[ERROR] private upstream address"), "data: [DONE]"],
+    [],  # the connection closed without the end marker
+])
+def test_interrupted_chat_stream_reports_it_and_is_not_restarted(client, db, ending):
+    """The text already on screen cannot be taken back: a second, complete
+    answer appended to half of the first one reads as nonsense."""
+    with patch("app.services.cache_service.set_cached") as cache:
+        frames, qvac = _stream(client, db, lines=[_sse("Half an ans"), *ending])
+
+    assert [json.loads(f) for f in frames[:-1]] == [
+        "Half an ans", "[ERROR] Answer interrupted. Please retry.",
+    ]
+    assert frames[-1] == "[DONE]"
+    assert [call.args[0] for call in qvac.post.call_args_list] == ["/retrieve"]
+    cache.assert_not_called()
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("error", [RuntimeError("db-host:5432"), TimeoutError("db-host:5432")])
 def test_unexpected_error_ends_the_chat_stream_with_an_error_frame(client, db, error):
     async def broken(**kwargs):

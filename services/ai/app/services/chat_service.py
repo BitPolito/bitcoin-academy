@@ -232,7 +232,8 @@ async def stream_answer(
 
     Yields raw token strings.  Ends with a special "\x00CITATIONS\x00<json>"
     sentinel so the client can render citations after streaming completes.
-    Falls back to buffered /generate when QVAC /stream is unavailable.
+    Falls back to buffered /generate when QVAC /stream fails before the first token;
+    after it, ends with INTERRUPTED and caches nothing.
     Serves cached answer as a single burst when a near-duplicate query hits the cache.
     """
     import json as _json  # noqa: PLC0415
@@ -271,7 +272,7 @@ async def stream_answer(
     ]
 
     accumulated: list[str] = []
-    stream_failed = False
+    stream_failed = True  # until QVAC sends its end marker
 
     try:
         stream_route = await qvac_router.resolve_async("chat_fast")
@@ -287,22 +288,26 @@ async def stream_answer(
                     continue
                 payload = line[6:]
                 if payload == "[DONE]":
+                    stream_failed = False
                     break
                 try:
                     token = _json.loads(payload)
                 except Exception:
                     token = payload
                 # QVAC returns "[ERROR] ..." as a regular token when the LLM is busy.
-                # Treat any error token as a stream failure and fall back to /generate.
+                # Treat any error token as a stream failure.
                 if isinstance(token, str) and token.startswith("[ERROR]"):
                     logger.warning("QVAC /stream error token: %s", token)
-                    stream_failed = True
                     break
                 yield token
                 accumulated.append(token)
     except httpx.HTTPError as exc:
-        logger.warning("QVAC /stream failed (%s) — falling back to buffered generate", exc)
-        stream_failed = True
+        logger.warning("QVAC /stream failed (%s)", exc)
+
+    if stream_failed and accumulated:
+        # The reader already has the first part: a second answer after it would be nonsense.
+        yield INTERRUPTED
+        return
 
     # Fall back to buffered /generate when streaming errored or returned nothing.
     if stream_failed or not accumulated:
