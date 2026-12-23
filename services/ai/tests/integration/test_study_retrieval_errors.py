@@ -139,3 +139,17 @@ def test_an_unknown_course_answers_404_before_retrieval_and_cache(client, db, pa
     assert response.status_code == 404
     cache.assert_not_called()
     retrieval.assert_not_called()
+
+
+@pytest.mark.integration
+def test_an_unexpected_stream_failure_is_logged_but_not_shown(client, db, caplog):
+    course, _ = make_course_with_lessons(db)
+    with patch.object(study_service, "_retrieve_multi", side_effect=RuntimeError("private path")):
+        response = client.post(
+            f"/api/courses/{course.id}/study/stream",
+            json=_study_payload(), headers=_auth(make_user(db).id),
+        )
+
+    assert response.text.split("\n\n") == [
+        'data: "[ERROR] The answer could not be completed. Please retry."', "data: [DONE]", ""]
+    assert "private path" in caplog.text

@@ -1,6 +1,7 @@
 """Study API — action-aware RAG endpoints."""
 import asyncio
 import json
+import logging
 from typing import List
 
 from fastapi import APIRouter, Depends, Path, Request
@@ -8,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.disconnect import until_disconnect
-from app.core.errors import NotFoundError
+from app.core.errors import ExternalServiceError, NotFoundError
 from app.core.rate_limit import limiter
 from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
@@ -21,6 +22,8 @@ from app.schemas.study_schemas import (
     StudyDispatchResponse,
 )
 from app.services import course_service, study_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["Study"])
 
@@ -146,8 +149,11 @@ async def study_stream(
                 finally:
                     pending = None
                 yield f"data: {_sse_encode(chunk)}\n\n"
-        except Exception as exc:
-            yield f"data: {_sse_encode('[ERROR] ' + str(exc))}\n\n"
+        except ExternalServiceError as exc:
+            yield f"data: {_sse_encode('[ERROR] ' + exc.message)}\n\n"
+        except Exception:
+            logger.exception("Study stream failed for course %s", course_id)
+            yield f"data: {_sse_encode('[ERROR] The answer could not be completed. Please retry.')}\n\n"
         finally:
             if pending is not None:
                 pending.cancel()
