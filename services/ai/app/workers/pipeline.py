@@ -1325,6 +1325,8 @@ def reindex_qvac(document_id: str, course_id: str) -> None:
             logger.error("Document %s not found — aborting reindex", document_id)
             return
 
-        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=True)
+        # The workspace holds the whole course: rebuilding it from one document
+        # would drop the vectors of every other document.
+        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=False)
         db.commit()
         logger.info("Reindex QVAC for %s: indexing_status=%s", document_id, doc.indexing_status)

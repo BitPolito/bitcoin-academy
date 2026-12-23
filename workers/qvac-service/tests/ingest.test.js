@@ -6,7 +6,7 @@
  */
 import { describe, it, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,12 +32,16 @@ const mockRagIngest = mock.fn(async () => ({
 }));
 const mockRagDeleteWorkspace = mock.fn(async () => {});
 const mockRagReindex = mock.fn(async () => ({ reindexed: true }));
+const mockRagCloseWorkspace = mock.fn(async () => {});
+const mockRagListWorkspaces = mock.fn(async () => [{ name: "WS1", open: false }]);
 
 await mock.module("@qvac/sdk", {
   namedExports: {
     ragIngest: mockRagIngest,
     ragDeleteWorkspace: mockRagDeleteWorkspace,
     ragReindex: mockRagReindex,
+    ragCloseWorkspace: mockRagCloseWorkspace,
+    ragListWorkspaces: mockRagListWorkspaces,
     ragSearch: mock.fn(),
     completion: mock.fn(),
     loadModel: mock.fn(),
@@ -76,6 +80,10 @@ function writeJsonl(name, chunks) {
   return path;
 }
 
+function readMeta(workspace) {
+  return JSON.parse(readFileSync(join(TMP, `${workspace}_meta.json`), "utf-8"));
+}
+
 const PARA  = { chunk_type: "paragraph", text: "Bitcoin uses UTXO." };
 const PARA2 = { chunk_type: "paragraph", text: "Proof-of-work secures the chain." };
 const TABLE = { chunk_type: "table",     text: "| Col1 | Col2 |\n| A    | B    |" };
@@ -91,6 +99,7 @@ describe("ingestFromJsonl", () => {
     mockRagIngest.mock.resetCalls();
     mockRagDeleteWorkspace.mock.resetCalls();
     mockRagReindex.mock.resetCalls();
+    mockRagCloseWorkspace.mock.resetCalls();
     mockGetEmbeddingModelId.mock.resetCalls();
     // Restore default implementation after any per-test override
     mockGetEmbeddingModelId.mock.restore?.();
@@ -247,6 +256,56 @@ describe("ingestFromJsonl", () => {
     await assert.rejects(() => ingestFromJsonl(path, "WS_REINDEX"), /disk full/);
     assert.ok(existsSync(join(TMP, "WS_REINDEX_meta.json")));
   });
+
+  it("keeps citation metadata when an open workspace is rebuilt", async (t) => {
+    // Same rules as the SDK: an ingest opens the workspace, an open workspace
+    // cannot be deleted, and a stored document is rejected as a duplicate.
+    let exists = false;
+    let open = false;
+    mockRagListWorkspaces.mock.mockImplementation(async () => (exists ? [{ name: "WS_OPEN", open }] : []));
+    mockRagDeleteWorkspace.mock.mockImplementation(async () => {
+      if (open) throw new Error("RAG workspace 'WS_OPEN' is currently in use. Close it first.");
+      if (!exists) throw new Error("RAG workspace not found: WS_OPEN");
+      exists = false;
+    });
+    mockRagCloseWorkspace.mock.mockImplementation(async ({ deleteOnClose }) => {
+      if (!open) throw new Error("RAG workspace 'WS_OPEN' is not open");
+      open = false;
+      if (deleteOnClose) exists = false;
+    });
+    const ingest = async () => {
+      const status = exists ? "rejected" : "fulfilled";
+      exists = open = true;
+      return { processed: [{ status, id: "id-1" }], droppedIndices: [] };
+    };
+    t.after(() => {
+      mockRagListWorkspaces.mock.mockImplementation(async () => [{ name: "WS1", open: false }]);
+      mockRagDeleteWorkspace.mock.mockImplementation(async () => {});
+      mockRagCloseWorkspace.mock.mockImplementation(async () => {});
+    });
+
+    const path = writeJsonl("rebuild-open.jsonl", [{ ...PARA, id: "chunk-1", doc_id: "doc-1" }]);
+    for (let i = 0; i < 2; i++) {
+      mockRagIngest.mock.mockImplementationOnce(ingest);
+      await ingestFromJsonl(path, "WS_OPEN", true);
+      assert.equal(readMeta("WS_OPEN")["id-1"]?.chunk_id, "chunk-1");
+    }
+  });
+
+  for (const [open, drop] of [[true, mockRagCloseWorkspace], [false, mockRagDeleteWorkspace]]) {
+    it(`fails and keeps the metadata when a workspace with open=${open} cannot be dropped`, async () => {
+      const path = writeJsonl("drop-fails.jsonl", [{ ...PARA, id: "chunk-1" }]);
+      await ingestFromJsonl(path, "WS1");
+      const before = readMeta("WS1");
+      mockRagIngest.mock.resetCalls();
+      mockRagListWorkspaces.mock.mockImplementationOnce(async () => [{ name: "WS1", open }]);
+      drop.mock.mockImplementationOnce(async () => { throw new Error("disk failure"); });
+
+      await assert.rejects(ingestFromJsonl(path, "WS1", true), /disk failure/);
+      assert.equal(mockRagIngest.mock.calls.length, 0);
+      assert.deepEqual(readMeta("WS1"), before);
+    });
+  }
 
   // --- guard: model not loaded ---
 
