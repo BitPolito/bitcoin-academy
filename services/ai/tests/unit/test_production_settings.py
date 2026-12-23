@@ -49,6 +49,8 @@ def test_production_starts_without_docs_or_debug_routes():
     # The values published in docker-compose.yml and .env.example.
     ({"SECRET_KEY": "CHANGE-ME-INSECURE-DEFAULT-32-CHARS!!"}, "SECRET_KEY"),
     ({"SECRET_KEY": "change-me-must-be-at-least-32-chars-long"}, "SECRET_KEY"),
+    # /api/debug/* has no login check.
+    ({"DEBUG_MODE": "true"}, "DEBUG_MODE"),
     ({"ENVIRONMENT": "prod"}, "ENVIRONMENT"),
     ({"HARDWARE_TIER": "Z"}, "HARDWARE_TIER"),
     ({"QVAC_LOCAL_URL": ""}, "QVAC_LOCAL_URL"),
