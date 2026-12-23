@@ -30,8 +30,11 @@ jest.mock('@/lib/services/courseBuilder', () => ({
 }));
 
 import { getCourse } from '@/lib/services/courses';
+import { ApiError } from '@/lib/api';
 import {
   editOutline,
+  generateContent,
+  generateOutline,
   getLessonContent,
   getOutline,
   publishCourse,
@@ -102,5 +105,35 @@ describe('course review page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Publish course' }));
     await waitFor(() => expect(publishCourse).toHaveBeenCalledWith('course-1', 'token'));
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining('1 pending review'), 'warn');
+  });
+
+  it.each([
+    ['↺ Regenerate outline', generateOutline],
+    ['Generate content', generateContent],
+    ['↺ Regenerate', generateContent],
+  ])('%s explains why a second run is refused', async (button, request) => {
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+    (request as jest.Mock).mockRejectedValue(new ApiError(409, 'A generation is already running.'));
+    render(<CourseReviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'What is Bitcoin?' }));
+    await screen.findByDisplayValue('Reviewed content');
+
+    fireEvent.click(screen.getByRole('button', { name: button }));
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('A generation is already running.', 'err')
+    );
+  });
+
+  it('keeps its own message when a run cannot start for another reason', async () => {
+    (generateContent as jest.Mock).mockRejectedValue(new ApiError(500, 'Internal error'));
+    render(<CourseReviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate content' }));
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.stringContaining('Could not start content generation'), 'err'
+      )
+    );
   });
 });

@@ -194,11 +194,8 @@ async def generate_outline(
         prompt_version=OUTLINE_PROMPT_VERSION,
         options_json=json.dumps(body.options) if body.options else None,
     )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
     arq_pool = getattr(request.app.state, "arq_pool", None)
+    await generation_run_service.start_run(db, run, arq_pool)
     if arq_pool is not None:
         await arq_pool.enqueue_job(
             "generate_course_outline",

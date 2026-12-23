@@ -11,7 +11,8 @@ from redis.exceptions import RedisError
 from sqlalchemy import ColumnElement
 from sqlalchemy.orm import Session
 
-from app.db.models import GenerationRun, GenerationRunStatus
+from app.core.errors import ConflictError
+from app.db.models import Course, GenerationRun, GenerationRunStatus
 
 logger = logging.getLogger(__name__)
 
@@ -117,3 +118,21 @@ async def close_lost_runs(db: Session, queue: Optional[ArqRedis]) -> None:
         return
     if lost:
         fail_interrupted_runs(db, GenerationRun.id.in_(lost))
+
+
+async def start_run(db: Session, run: GenerationRun, queue: Optional[ArqRedis]) -> None:
+    """Save *run*, unless its course already has an unfinished one."""
+    await close_lost_runs(db, queue)
+    # The lock makes two requests at the same moment take turns. No await until it is
+    # released: a second request waiting for it blocks this event loop.
+    db.query(Course.id).filter(Course.id == run.course_id).with_for_update(key_share=True).one()
+    if db.query(GenerationRun.id).filter(
+        GenerationRun.course_id == run.course_id, GenerationRun.status.in_(UNFINISHED)
+    ).first():
+        db.rollback()
+        raise ConflictError(
+            "A generation is already running for this course. Wait until it ends, then start a new one."
+        )
+    db.add(run)
+    db.commit()
+    db.refresh(run)

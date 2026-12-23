@@ -6,6 +6,7 @@ import { useSession } from 'next-auth/react';
 import { SplitPane } from '@/components/study/SplitPane';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { useToast } from '@/components/ui/Toast';
+import { ApiError } from '@/lib/api';
 import { getCourse, type Course } from '@/lib/services/courses';
 import { generateChapterTest } from '@/lib/services/chapterTests';
 import {
@@ -38,6 +39,11 @@ const STATUS_LABEL: Record<string, string> = {
   needs_review: 'Needs review',
   draft: 'Draft',
 };
+
+/** The API explains a refused run (409: another one is active); other errors use *fallback*. */
+function startErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError && err.status === 409 ? err.message : fallback;
+}
 
 function StatusChip({ status }: { status?: string }) {
   const s = status || 'draft';
@@ -181,8 +187,8 @@ export default function CourseReviewPage() {
       const { run_id } = await generateOutline(courseId, accessToken, !!hasHumanEdits);
       outlinePoll.start(run_id);
       showToast('Outline generation started…', 'ok');
-    } catch {
-      showToast('Could not start outline generation.', 'err');
+    } catch (err) {
+      showToast(startErrorMessage(err, 'Could not start outline generation.'), 'err');
     }
   }
 
@@ -191,8 +197,11 @@ export default function CourseReviewPage() {
       const { run_id } = await generateContent(courseId, undefined, accessToken);
       contentPoll.start(run_id);
       showToast('Content generation started…', 'ok');
-    } catch {
-      showToast('Could not start content generation. Generate an outline first.', 'err');
+    } catch (err) {
+      showToast(
+        startErrorMessage(err, 'Could not start content generation. Generate an outline first.'),
+        'err'
+      );
     }
   }
 
@@ -212,8 +221,8 @@ export default function CourseReviewPage() {
       );
       contentPoll.start(run_id);
       showToast('Regenerating lesson…', 'ok');
-    } catch {
-      showToast('Could not start regeneration.', 'err');
+    } catch (err) {
+      showToast(startErrorMessage(err, 'Could not start regeneration.'), 'err');
     }
   }
 

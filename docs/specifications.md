@@ -483,6 +483,7 @@ human-edited content requires explicit overwrite confirmation. Edits made while 
 in progress are kept, and a run that fails leaves the existing outline unchanged. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
 
+A course has one generation run at a time: a second request is refused until the first run ends.
 A generation run ends with the worker that executes it: the queue does not retry it, and the reviewer
 starts it again (lessons already written are kept). While a job runs, its worker renews a two-minute
 mark in Redis. When the mark expires, the API closes the run the next time the outline or the run is
