@@ -419,7 +419,7 @@ def _models_not_ready_error() -> ExternalServiceError:
 # shortcut: only these English forms, ask a model for the two names if students write others.
 _TWO_SIDES = re.compile(
     r"(?:.*\b(?:compare|between) )?(.+?) (?:vs\.?|versus|compared (?:to|with)) (.+)"
-    r"|(?:how do(?:es)? )?(.+?) differs? from (.+)"
+    r"|(?:how do(?:es)? )?(.+?) (?:differs? from|compares? (?:to|with)) (.+)"
     r"|.*\b(?:compare|between) (.+?) (?:and|with|to) (.+)",
     re.IGNORECASE,
 )

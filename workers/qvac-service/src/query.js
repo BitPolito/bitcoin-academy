@@ -23,7 +23,7 @@ function loadMeta(workspace) {
  * @param {string} question   student's question
  * @param {string} workspace  QVAC workspace name
  * @param {number} topK       chunks to retrieve
- * @returns {{ chunks: { id, chunk_id, content, score, label, page, slide, section, doc_id, parent_id }[] }}
+ * @returns {{ chunks: { id, chunk_id, content, score, label, page, slide, section, doc_id, parent_id, shared_with }[] }}
  */
 export async function retrieveChunks(question, workspace, topK = 20) {
   const embModelId = getEmbeddingModelId();
@@ -47,6 +47,7 @@ export async function retrieveChunks(question, workspace, topK = 20) {
       section: m.section ?? "",
       doc_id: m.doc_id ?? "",
       parent_id: m.parent_id ?? "",
+      shared_with: m.shared_with ?? [], // the other documents with this text
     };
   });
 
