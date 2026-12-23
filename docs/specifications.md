@@ -179,9 +179,12 @@ Partial answers are not cached or reported as completed action results. The UI
 marks the partial output interrupted and offers Retry for the same action and
 question. A browser connection ending without `[DONE]` also triggers this retry
 path instead of silently accepting the truncated answer. A generation that hangs or
-breaks before its first token is reported the same way, without a second attempt.
-A QVAC service that refuses the stream retains the existing buffered/evidence
-fallback. During Quiz and
+breaks before its first token is reported the same way, without a second attempt. If
+the QVAC service refuses the stream, the server tries buffered generation once. If that
+also fails or returns an empty answer, the stream emits an `[ERROR]` frame with "Answer
+generation failed. Please try again." followed by `[DONE]`, and the UI offers the same
+Retry. Buffered Study requests return HTTP 503 with `GENERATION_FAILED`. The failure is
+not cached, and source passages are never presented as the generated answer. During Quiz and
 Oral generation, the UI shows a progress message and displays the practice cards
 on completion. Interrupted Quiz and Oral streams display the interruption and
 retry option without exposing unfinished questions or answers.
@@ -237,8 +240,8 @@ retrieval + generation flows, fallback handling on failure, and structured reque
 handling.
 
 **Implementation.** The dispatcher routes by registry metadata, supports a retrieval-only mode for
-every action, falls back to raw retrieval when generation is unavailable, validates input, and
-emits a structured trace per request.
+every action, reports generation failures as errors, validates input, and emits a structured
+trace per request.
 
 ---
 
@@ -544,7 +547,8 @@ The system must avoid recomputing identical work, degrade gracefully, and collec
 
 **Implementation.** A semantic cache keyed by query, action and course short-circuits near-identical
 requests. The cache of a course is cleared when a document is ingested, re-indexed or deleted.
-Background ingestion runs on a queue. Generation failures fall back to raw retrieval.
+Background ingestion runs on a queue. Generation failures are reported with a retry
+option and are not cached; retrieval-only mode keeps working without generation.
 Students can submit feedback on answer quality, persisted for later analysis.
 
 ---

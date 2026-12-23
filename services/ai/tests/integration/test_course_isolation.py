@@ -204,13 +204,9 @@ async def test_retrieval_failure_reports_service_unavailability():
 
 
 @pytest.mark.asyncio
-async def test_generation_failure_falls_back_to_retrieved_context():
-    """When retrieval succeeds but generation fails, the student should still
-    get the source passages rather than an error page."""
-    call_count = {"n": 0}
-
+async def test_generation_failure_reports_service_unavailability():
+    """Source passages must not be returned as if they were the answer (#316)."""
     async def _post(url, json=None, **kwargs):
-        call_count["n"] += 1
         if str(url).endswith("/generate"):
             raise httpx.ConnectError("LLM unreachable")
         return _qvac_response([_source("a1", "docA", "Bitcoin uses proof of work.")])
@@ -220,12 +216,11 @@ async def test_generation_failure_falls_back_to_retrieved_context():
          patch("app.services.cache_service.set_cached", side_effect=lambda *a, **k: None), \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)):
 
-        result = await study_service.dispatch(
-            question="Explain proof of work", course_id=COURSE_A, action=StudyAction.EXPLAIN
-        )
-
-    assert result.answer, "Fallback must still produce an answer"
-    assert result.citations, "Fallback must surface the retrieved passages as citations"
+        with pytest.raises(ExternalServiceError) as error:
+            await study_service.dispatch(
+                question="Explain proof of work", course_id=COURSE_A, action=StudyAction.EXPLAIN
+            )
+    assert error.value.code == "GENERATION_FAILED"
 
 
 @pytest.mark.asyncio

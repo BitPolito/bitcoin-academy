@@ -307,6 +307,18 @@ describe('OutputPane', () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
 
+    it('offers a retry when generation fails before any output', async () => {
+      const onActionResult = jest.fn();
+      mockStudyStream.mockRejectedValueOnce(new Error('Answer generation failed. Please try again.'));
+      render(<OutputPane {...defaultProps} onActionResult={onActionResult} />);
+      fireEvent.click(screen.getAllByRole('button', { name: /derive/i })[0]);
+      expect(await screen.findByText('Error: Answer generation failed. Please try again.')).toBeInTheDocument();
+      expect(onActionResult).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+      await waitFor(() => expect(mockStudyStream).toHaveBeenCalledTimes(2));
+      expect(mockStudyStream.mock.calls[1][1]).toBe('derive');
+    });
+
     it('renders the streamed answer under React StrictMode', async () => {
       // StrictMode invokes state updaters twice in development. An updater with
       // side effects dropped every token and showed "No response received.".

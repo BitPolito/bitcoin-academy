@@ -6,6 +6,7 @@ All QVAC HTTP calls are mocked; no external services needed.
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from app.core.errors import ExternalServiceError
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk, EvidencePack
 from app.schemas.study_schemas import StudyAction
 from app.services.study_service import (
@@ -157,26 +158,24 @@ async def test_generate_passes_action_specific_system_prompt():
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_generate_returns_none_on_qvac_http_error():
+async def test_generate_raises_on_qvac_http_error():
     import httpx
     with patch("app.services.study_service._qvac_gen_client") as mock_client:
         mock_client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
         from app.services.study_service import _generate
-        result = await _generate(StudyAction.EXPLAIN, "question", "context")
-
-    assert result is None
+        with pytest.raises(ExternalServiceError, match="Answer generation failed"):
+            await _generate(StudyAction.EXPLAIN, "question", "context")
 
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_generate_returns_none_on_empty_answer():
+async def test_generate_raises_on_empty_answer():
     resp = _make_httpx_resp({"answer": ""})
     with patch("app.services.study_service._qvac_gen_client") as mock_client:
         mock_client.post = AsyncMock(return_value=resp)
         from app.services.study_service import _generate
-        result = await _generate(StudyAction.EXPLAIN, "question", "context")
-
-    assert result is None
+        with pytest.raises(ExternalServiceError, match="Answer generation failed"):
+            await _generate(StudyAction.EXPLAIN, "question", "context")
 
 
 # ---------------------------------------------------------------------------
@@ -238,23 +237,6 @@ async def test_route_retrieve_action_never_calls_generation():
 
     mock_gen.assert_not_called()
 
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_route_generation_fallback_prefers_evidence_pack():
-    pack = _make_pack()
-    expected_block = pack.context_block()
-
-    # Mock retrieval returning a populated pack AND a raw answer
-    with patch("app.services.study_service._retrieve_multi", new_callable=AsyncMock, return_value=("raw answer", pack)), \
-         patch("app.services.study_service._generate", new_callable=AsyncMock, return_value=None):
-        trace = MagicMock()
-        from app.services.study_service import _route
-        result = await _route("Q", "COURSE1", StudyAction.EXPLAIN, trace, rag_only=False)
-
-    # The fix: it should use the evidence pack context block, not the raw answer
-    assert result.answer == expected_block
-    assert trace.fallback_used is True
 
 @pytest.mark.asyncio
 @pytest.mark.unit

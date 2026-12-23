@@ -261,7 +261,7 @@ def test_study_returns_citations_on_hit(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "How does consensus work?"),
+            json=_study_payload("retrieve", "How does consensus work?"),
             headers=_auth(user.id),
         )
 
@@ -284,7 +284,7 @@ def test_study_citation_schema(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "Explain mining."),
+            json=_study_payload("retrieve", "Explain mining."),
             headers=_auth(user.id),
         )
 
@@ -309,7 +309,7 @@ def test_study_citation_scores_preserved(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "Explain proof-of-work."),
+            json=_study_payload("retrieve", "Explain proof-of-work."),
             headers=_auth(user.id),
         )
 

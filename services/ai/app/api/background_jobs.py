@@ -9,13 +9,13 @@ from typing import Any
 from fastapi import BackgroundTasks, Request
 from redis.exceptions import RedisError
 
-from app.workers.arq_worker import heartbeat
-
 logger = logging.getLogger(__name__)
 
 
 async def _run_marked(redis: Any, job_id: str, in_process: Callable[..., Awaitable[None]], **kwargs: Any) -> None:
     """Show the job as in progress in the queue, or its run looks lost once Redis is back."""
+    from app.workers.arq_worker import heartbeat  # noqa: PLC0415 - reads REDIS_URL when imported
+
     beat = asyncio.create_task(heartbeat({"redis": redis, "job_id": job_id}))
     try:
         await in_process(**kwargs)
