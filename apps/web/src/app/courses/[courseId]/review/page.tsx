@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { SplitPane } from '@/components/study/SplitPane';
@@ -40,6 +40,8 @@ const STATUS_LABEL: Record<string, string> = {
   draft: 'Draft',
 };
 
+const PROGRESS_WARNING = 'Students also lose their progress on it. ';
+
 /** The API explains a refused run (409: another one is active); other errors use *fallback*. */
 function startErrorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiError && err.status === 409 ? err.message : fallback;
@@ -63,11 +65,16 @@ function StatusChip({ status }: { status?: string }) {
 // Run polling — reused for outline generation and content generation
 // ---------------------------------------------------------------------------
 
-function usePollRun(accessToken: string | undefined, onDone: () => void) {
+function usePollRun(accessToken: string | undefined, onEnd: (succeeded: boolean) => void) {
   const [runId, setRunId] = useState<string | null>(null);
   const [run, setRun] = useState<{ status: string; stage?: string; error_message?: string } | null>(
     null
   );
+  // The run can end long after it starts: call what the page needs then, not at the start.
+  const onEndRef = useRef(onEnd);
+  useEffect(() => {
+    onEndRef.current = onEnd;
+  });
 
   const start = useCallback((id: string) => {
     setRunId(id);
@@ -82,18 +89,15 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
       try {
         const updated = await getGenerationRun(runId, accessToken);
         setRun(updated);
-        if (updated.status === 'done') {
+        if (updated.status === 'done' || updated.status === 'error') {
           clearInterval(id);
-          onDone();
-        } else if (updated.status === 'error') {
-          clearInterval(id);
+          onEndRef.current(updated.status === 'done');
         }
       } catch {
         /* transient — keep polling */
       }
     }, POLL_INTERVAL_MS);
     return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId, run?.status, accessToken]);
 
   return { runId, run, start };
@@ -113,7 +117,13 @@ export default function CourseReviewPage() {
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
   const [lesson, setLesson] = useState<LessonContent | null>(null);
   const [lessonLoading, setLessonLoading] = useState(false);
+  // The lesson chosen last: answers about any other one must not change the panel.
+  const openLessonId = useRef<string | null>(null);
+  const lastLoad = useRef(0);
+  const regenerated = useRef<{ lessonId: string; text: string } | null>(null);
   const [editedContent, setEditedContent] = useState('');
+  const hasUnsavedText =
+    !!lesson && lesson.id === selectedLessonId && editedContent !== lesson.content;
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
@@ -126,14 +136,21 @@ export default function CourseReviewPage() {
     }
   }, [courseId, accessToken, showToast]);
 
-  const outlinePoll = usePollRun(accessToken, () => {
+  const outlinePoll = usePollRun(accessToken, (succeeded) => {
+    if (!succeeded) return;
     showToast('Outline generated.', 'ok');
     refreshOutline();
   });
-  const contentPoll = usePollRun(accessToken, () => {
-    showToast('Content generation finished.', 'ok');
+  const contentPoll = usePollRun(accessToken, (succeeded) => {
+    if (succeeded) showToast('Content generation finished.', 'ok');
     refreshOutline();
-    if (selectedLessonId) loadLesson(selectedLessonId);
+    if (!selectedLessonId) return;
+    // A run that fails may have written this lesson already. Unsaved text gives way only to
+    // the regeneration of this lesson, and only if it is what the reviewer agreed to replace.
+    const replaced = regenerated.current;
+    const replaceText =
+      succeeded && replaced?.lessonId === selectedLessonId && replaced.text === editedContent;
+    loadLesson(selectedLessonId, { keepText: hasUnsavedText && !replaceText });
   });
 
   useEffect(() => {
@@ -153,24 +170,32 @@ export default function CourseReviewPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [courseId, accessToken]);
 
-  async function loadLesson(lessonId: string) {
+  async function loadLesson(lessonId: string, { keepText = false } = {}) {
+    const load = ++lastLoad.current;
+    openLessonId.current = lessonId;
     setSelectedLessonId(lessonId);
-    setLessonLoading(true);
+    if (!keepText) setLessonLoading(true);
+    let data: LessonContent | null = null;
     try {
-      const data = await getLessonContent(lessonId, accessToken);
-      setLesson(data);
-      setEditedContent(data.content);
+      data = await getLessonContent(lessonId, accessToken);
     } catch {
       showToast('Could not load lesson.', 'err');
-    } finally {
-      setLessonLoading(false);
     }
+    if (load !== lastLoad.current) return;
+    setLessonLoading(false);
+    if (keepText) {
+      if (data) setLesson(data);
+      return;
+    }
+    setLesson(data);
+    setEditedContent(data?.content ?? '');
   }
 
   async function handleGenerateOutline() {
     const hasHumanEdits = outline?.chapters.some(
       (chapter) =>
-        chapter.is_human_modified || chapter.lessons.some((item) => item.is_human_modified)
+        chapter.status === 'draft' &&
+        (chapter.is_human_modified || chapter.lessons.some((item) => item.is_human_modified))
     );
     if (hasHumanEdits && !window.confirm('Regenerate the full outline and replace manual edits?'))
       return;
@@ -186,6 +211,7 @@ export default function CourseReviewPage() {
   async function handleGenerateContent() {
     try {
       const { run_id } = await generateContent(courseId, undefined, accessToken);
+      regenerated.current = null;
       contentPoll.start(run_id);
       showToast('Content generation started…', 'ok');
     } catch (err) {
@@ -198,11 +224,16 @@ export default function CourseReviewPage() {
 
   async function handleRegenerateLesson() {
     if (!selectedLessonId) return;
-    const selected = outline?.chapters
-      .flatMap((chapter) => chapter.lessons)
-      .find((item) => item.id === selectedLessonId);
-    if (selected?.is_human_modified && !window.confirm('Replace the manual edits to this lesson?'))
-      return;
+    const chapter = outline?.chapters.find((item) =>
+      item.lessons.some(({ id }) => id === selectedLessonId)
+    );
+    const selected = chapter?.lessons.find((item) => item.id === selectedLessonId);
+    const warnings = [
+      (selected?.is_human_modified || hasUnsavedText) && 'Replace the manual edits to this lesson?',
+      chapter?.status === 'published' &&
+        'Students cannot read this lesson if the new text needs a review, until you approve it. Continue?',
+    ].filter(Boolean);
+    if (warnings.length && !window.confirm(warnings.join('\n\n'))) return;
     try {
       const { run_id } = await generateContent(
         courseId,
@@ -211,6 +242,7 @@ export default function CourseReviewPage() {
         !!selected?.is_human_modified
       );
       contentPoll.start(run_id);
+      regenerated.current = { lessonId: selectedLessonId, text: editedContent };
       showToast('Regenerating lesson…', 'ok');
     } catch (err) {
       showToast(startErrorMessage(err, 'Could not start regeneration.'), 'err');
@@ -222,8 +254,10 @@ export default function CourseReviewPage() {
     setSaving(true);
     try {
       const updated = await patchLesson(selectedLessonId, { content: editedContent }, accessToken);
-      setLesson(updated);
-      setEditedContent(updated.content);
+      if (openLessonId.current === selectedLessonId) {
+        setLesson(updated);
+        setEditedContent(updated.content);
+      }
       showToast('Saved.', 'ok');
       refreshOutline();
     } catch {
@@ -238,7 +272,7 @@ export default function CourseReviewPage() {
     try {
       await approveLesson(selectedLessonId, accessToken);
       showToast('Lesson approved.', 'ok');
-      if (selectedLessonId) loadLesson(selectedLessonId);
+      if (openLessonId.current === selectedLessonId) loadLesson(selectedLessonId);
       refreshOutline();
     } catch {
       showToast('Could not approve lesson.', 'err');
@@ -304,6 +338,7 @@ export default function CourseReviewPage() {
   }
 
   const hasChapters = (outline?.chapters.length ?? 0) > 0;
+  const hasDrafts = !!outline?.chapters.some((chapter) => chapter.status === 'draft');
   const isOutlineRunning = outlinePoll.run && !['done', 'error'].includes(outlinePoll.run.status);
   const isContentRunning = contentPoll.run && !['done', 'error'].includes(contentPoll.run.status);
 
@@ -339,7 +374,7 @@ export default function CourseReviewPage() {
           <button
             className="btn-ghost"
             onClick={handleGenerateContent}
-            disabled={!hasChapters || !!isContentRunning}
+            disabled={!hasDrafts || !!isContentRunning}
           >
             {isContentRunning
               ? `Generating content… (${contentPoll.run?.stage || 'init'})`
@@ -472,8 +507,10 @@ function OutlineTree({
     try {
       onOutlineChange(await editOutline(courseId, action, accessToken));
       showToast('Outline saved.', 'ok');
-    } catch {
-      showToast('Could not update outline.', 'err');
+    } catch (err) {
+      // The API explains an edit that it refuses.
+      const refused = err instanceof ApiError && err.status === 422;
+      showToast(refused ? err.message : 'Could not update outline.', 'err');
     } finally {
       setEditing(false);
     }
@@ -592,7 +629,7 @@ function OutlineTree({
               onClick={() => {
                 if (
                   window.confirm(
-                    `Delete “${chapter.title}” and all its lessons and generated content? This cannot be undone.`
+                    `Delete “${chapter.title}” and all its lessons and generated content? ${chapter.status === 'published' ? PROGRESS_WARNING : ''}This cannot be undone.`
                   )
                 )
                   apply({
@@ -743,7 +780,7 @@ function OutlineTree({
                   onClick={() => {
                     if (
                       window.confirm(
-                        `Delete “${lsn.title}”, including its content and quiz? This cannot be undone.`
+                        `Delete “${lsn.title}”, including its content and quiz? ${chapter.status === 'published' ? PROGRESS_WARNING : ''}This cannot be undone.`
                       )
                     )
                       apply({ action: 'delete_lesson', lesson_id: lsn.id });
@@ -829,7 +866,8 @@ function LessonPanel({
   }
 
   const isDirty = editedContent !== lesson.content;
-  const canApprove = lesson.status !== 'published' && !!lesson.content.trim();
+  // Approving publishes the stored text, so it must be the one on screen.
+  const canApprove = lesson.status !== 'published' && !!lesson.content.trim() && !isDirty;
 
   return (
     <div className="flex flex-col h-full">
@@ -873,6 +911,7 @@ function LessonPanel({
         <textarea
           value={editedContent}
           onChange={(e) => onContentChange(e.target.value)}
+          readOnly={saving}
           className="flex-1 min-h-[240px] w-full resize-none rounded-md b-thin px-3 py-2 text-[13px] font-mono leading-relaxed bg-transparent outline-hidden focus:ring-1 focus:ring-blue-dark"
           placeholder="No content generated yet."
         />
