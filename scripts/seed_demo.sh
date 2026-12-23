@@ -235,7 +235,9 @@ PUBLISHED_LS=$(echo "$PUBLISH_RESP" | jq -r '.published_lessons // 0')
 SKIPPED_CH=$(echo "$PUBLISH_RESP" | jq -r '.skipped_chapters // 0')
 
 # Courses start as private: let every demo student enrol.
-call PATCH "/api/courses/$COURSE_ID/enrolment" -d '{"access": "open"}' >/dev/null
+call PATCH "/api/courses/$COURSE_ID/enrolment" \
+  -H "Content-Type: application/json" \
+  -d '{"access": "open"}' >/dev/null
 
 log "Published $PUBLISHED_CH chapter(s), $PUBLISHED_LS lesson(s). $SKIPPED_CH chapter(s) need review."
 
