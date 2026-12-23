@@ -111,22 +111,6 @@ def count_started_lessons(db: Session, user_id: str, course_id: str) -> int:
     )
 
 
-def count_completed_lessons(db: Session, user_id: str, course_id: str) -> int:
-    return (
-        db.query(func.count(UserLessonProgress.lesson_id))
-        .join(Lesson, UserLessonProgress.lesson_id == Lesson.id)
-        .join(Chapter, Lesson.chapter_id == Chapter.id)
-        .filter(
-            Chapter.course_id == course_id,
-            *STUDENT_VISIBLE,
-            UserLessonProgress.user_id == user_id,
-            UserLessonProgress.status == "completed",
-        )
-        .scalar()
-        or 0
-    )
-
-
 def get_completed_lesson_ids(db: Session, user_id: str, course_id: str) -> list[str]:
     rows = (
         db.query(UserLessonProgress.lesson_id)

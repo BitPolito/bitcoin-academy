@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.core.config import create_access_token
-from app.db.models import Quiz, QuizScope
+from app.db.models import Certificate, Lesson, Quiz, QuizScope
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk, EvidencePack
 from app.services.quiz_generation import persist_quiz
 from app.services.study_service import DispatchResult, SourceChunk
@@ -433,3 +433,87 @@ class TestVerifyCertificate:
         assert "course_name" in data
         assert "issued_at" in data
         assert "revoked" in data
+
+
+def _complete(client, user, course, lessons) -> None:
+    for lesson in lessons:
+        resp = client.post(
+            "/api/progress/update",
+            json={"lesson_id": lesson.id, "course_id": course.id, "status": "completed"},
+            headers=_auth(user.id),
+        )
+        assert resp.status_code == 200
+
+
+def _issue(client, user, course):
+    return client.post(
+        f"/api/courses/{course.id}/certificates/issue", headers=_auth(user.id)
+    )
+
+
+def _add_lesson(db, chapter_id) -> None:
+    db.add(Lesson(chapter_id=chapter_id, title="Added later", content="New"))
+    db.commit()
+
+
+class TestIssueCertificate:
+    @pytest.mark.integration
+    def test_requires_auth(self, client, db):
+        course, _ = make_course_with_lessons(db)
+        assert client.post(f"/api/courses/{course.id}/certificates/issue").status_code == 401
+
+    @pytest.mark.integration
+    def test_refused_until_every_lesson_is_completed(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db, n_lessons=2)
+        _complete(client, user, course, lessons[:1])
+
+        resp = _issue(client, user, course)
+
+        assert resp.status_code == 403
+        assert "not yet completed" in resp.json()["error"]["message"]
+        assert db.query(Certificate).count() == 0
+
+    @pytest.mark.integration
+    def test_refused_for_a_course_without_lessons(self, client, db):
+        user = make_user(db)
+        course, _ = make_course_with_lessons(db, n_lessons=0)
+        assert _issue(client, user, course).status_code == 403
+
+    @pytest.mark.integration
+    def test_issued_certificate_is_listed_for_its_owner_only(self, client, db):
+        user, other = make_user(db), make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+
+        resp = _issue(client, user, course)
+
+        assert resp.status_code == 201
+        assert resp.json()["course_name"] == course.title
+        mine = client.get("/api/users/me/certificates", headers=_auth(user.id)).json()["items"]
+        theirs = client.get("/api/users/me/certificates", headers=_auth(other.id)).json()["items"]
+        assert [c["code"] for c in mine] == [resp.json()["code"]]
+        assert theirs == []
+
+    @pytest.mark.integration
+    def test_refused_when_a_lesson_was_added_after_completion(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db, n_lessons=3)
+        _complete(client, user, course, lessons)
+        _add_lesson(db, lessons[0].chapter_id)
+
+        assert _issue(client, user, course).status_code == 403
+
+    @pytest.mark.integration
+    def test_certificate_stays_valid_when_a_lesson_is_added(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        _complete(client, user, course, lessons)
+        code = _issue(client, user, course).json()["code"]
+        _add_lesson(db, lessons[0].chapter_id)
+
+        again = _issue(client, user, course)
+
+        assert (again.status_code, again.json()["code"]) == (201, code)
+        assert client.get(f"/api/certificates/verify/{code}").json()["valid"] is True
+        assert db.query(Certificate).count() == 1
