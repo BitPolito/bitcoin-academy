@@ -202,6 +202,14 @@ def test_http_errors_keep_their_headers(error_app):
     assert error_app.get("/boom/http/401").headers["WWW-Authenticate"] == "Bearer"
 
 
+@pytest.mark.parametrize("path", ["/boom/app-exception", "/boom/http/404"])
+def test_error_body_and_header_carry_the_same_request_id(error_app, path):
+    """The id shown to the user must be the one in the logs, also when the
+    server generated it."""
+    response = error_app.get(path)
+    assert response.json()["error"]["request_id"] == response.headers["X-Request-ID"]
+
+
 # ---------------------------------------------------------------------------
 # Security headers
 # ---------------------------------------------------------------------------

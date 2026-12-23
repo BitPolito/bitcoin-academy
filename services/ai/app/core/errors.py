@@ -223,8 +223,8 @@ def build_error_response(
 # =============================================================================
 
 def get_request_id(request: Request) -> Optional[str]:
-    """Extract request ID from headers if present."""
-    return request.headers.get("X-Request-ID")
+    """The ID set by RequestIDMiddleware, whether sent by the client or generated."""
+    return getattr(request.state, "request_id", None)
 
 
 def is_production() -> bool:
