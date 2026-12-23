@@ -12,6 +12,7 @@ from app.core.config import create_access_token
 from app.db.models import (
     Certificate,
     Chapter,
+    ChapterTest,
     Lesson,
     Quiz,
     QuizAttempt,
@@ -641,6 +642,76 @@ def _issue(client, user, course):
 def _add_lesson(db, chapter_id) -> None:
     db.add(Lesson(chapter_id=chapter_id, title="Added later", content="New"))
     db.commit()
+
+
+def _add_chapter_test(db, chapter_id) -> str:
+    """Add a version of the chapter's test and return the id of its quiz."""
+    quiz = Quiz(scope=QuizScope.CHAPTER_TEST)
+    db.add(ChapterTest(chapter_id=chapter_id, title="Test", quizzes=[quiz]))
+    db.commit()
+    return quiz.id
+
+
+def _add_attempt(db, user, quiz_id, score) -> None:
+    db.add(QuizAttempt(user_id=user.id, quiz_id=quiz_id, score_pct=score, passed=score >= 70))
+    db.commit()
+
+
+def _add_chapter(db, course, title, status="published") -> str:
+    chapter = Chapter(course_id=course.id, title=title, status=status, order_index=1)
+    db.add(chapter)
+    db.commit()
+    return chapter.id
+
+
+class TestCertificateAndChapterTests:
+    @pytest.mark.integration
+    def test_every_existing_test_must_be_passed_and_sets_the_grade(self, client, db):
+        user, other = make_user(db), make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
+        first = _add_chapter_test(db, lessons[0].chapter_id)
+        second_chapter = _add_chapter(db, course, "Second")
+        second = _add_chapter_test(db, second_chapter)
+        _add_chapter(db, course, "Without a test")
+        _complete(client, user, course, lessons)
+        for score in (80, 90, 60):
+            _add_attempt(db, user, first, score)
+        _add_attempt(db, user, second, 60)
+        _add_attempt(db, other, second, 100)
+
+        refused = _issue(client, user, course)
+        assert refused.status_code == 403
+        assert refused.json()["error"]["message"].endswith("certificate: Second.")
+        progress = client.get(f"/api/progress/{course.id}", headers=_auth(user.id)).json()
+        assert progress["chapter_tests"] == [
+            {"chapter_id": lessons[0].chapter_id, "title": "Test Chapter", "score": 90},
+            {"chapter_id": second_chapter, "title": "Second", "score": None},
+        ]
+
+        _add_attempt(db, user, second, 71)
+        issued = _issue(client, user, course)
+        assert (issued.status_code, issued.json()["grade_pct"]) == (201, 80)
+
+    @pytest.mark.integration
+    def test_a_new_version_of_a_test_does_not_take_a_pass_away(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
+        _add_attempt(db, user, _add_chapter_test(db, lessons[0].chapter_id), 75)
+        _add_chapter_test(db, lessons[0].chapter_id)
+        _complete(client, user, course, lessons)
+        assert _issue(client, user, course).json()["grade_pct"] == 75
+
+    @pytest.mark.integration
+    def test_a_course_without_tests_gives_a_certificate_without_a_grade(self, client, db):
+        user = make_user(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
+        _add_chapter_test(db, _add_chapter(db, course, "Draft", status="draft"))
+        _complete(client, user, course, lessons)
+        issued = _issue(client, user, course)
+        assert (issued.status_code, issued.json()["grade_pct"]) == (201, None)
 
 
 class TestIssueCertificate:

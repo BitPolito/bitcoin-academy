@@ -169,6 +169,19 @@ Docker Compose reads its own variables from `infra/.env`, next to the Compose fi
 
 Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
 
+### Email variables
+
+Users who forget their password receive a link by email. Any SMTP service works. In Docker set
+these in the root `.env`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SMTP_HOST` | unset | SMTP server. Without it, or without `SMTP_FROM`, password recovery is off |
+| `SMTP_PORT` | `587` | `465` uses TLS from the start, any other port STARTTLS |
+| `SMTP_USER`, `SMTP_PASSWORD` | unset | Credentials, if the server asks for them |
+| `SMTP_FROM` | unset | Sender address |
+| `WEB_URL` | `http://localhost:3000` | Address of the web app in the links. In Docker it is `NEXTAUTH_URL` |
+
 ### RAG variables
 
 | Variable | Default | Description |

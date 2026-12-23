@@ -164,6 +164,11 @@ function LoginForm() {
               {errors.password}
             </p>
           )}
+          <p className="mt-2 text-right text-[13px]">
+            <Link href="/forgot-password" className="underline">
+              Forgot password?
+            </Link>
+          </p>
         </div>
 
         <div>

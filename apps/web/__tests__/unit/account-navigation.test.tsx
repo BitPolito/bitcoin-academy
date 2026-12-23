@@ -36,3 +36,10 @@ it.each([
   render(<SessionErrorGuard />);
   expect(signOut).toHaveBeenCalledWith({ callbackUrl });
 });
+
+it('leaves the page of a reset link open when the session cannot be renewed', () => {
+  window.history.replaceState(null, '', '/reset-password#TOKEN');
+  (useSession as jest.Mock).mockReturnValue({ data: { error: 'RefreshAccessTokenError' } });
+  render(<SessionErrorGuard />);
+  expect(signOut).not.toHaveBeenCalled();
+});

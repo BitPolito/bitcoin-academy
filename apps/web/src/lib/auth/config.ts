@@ -141,6 +141,7 @@ export const authOptions: AuthOptions = {
       session.user.role = token.role;
       session.user.displayName = token.displayName;
       session.error = token.error;
+      session.accessTokenExpires = token.accessTokenExpires;
       return session;
     },
   },

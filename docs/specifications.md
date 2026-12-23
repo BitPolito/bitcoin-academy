@@ -385,7 +385,24 @@ address of the connection. Do not publish the port of `web` in production: its c
 then choose the address that the API counts. With a CDN or load balancer in front of Caddy, set
 Caddy's `trusted_proxies`, or all users count as one.
 
-The authenticated top bar offers Sign out using the existing NextAuth session flow.
+The authenticated top bar offers Sign out using the existing NextAuth session flow. The initials
+next to it open the account page, where users change their password or delete their account:
+
+- **Change the password.** It needs the current one. The user's other sessions end, this one stays.
+- **Recover a forgotten password.** The login page links to a form that asks for the address. If an
+  account has it, an email brings a link that works once and for 30 minutes. The answer is the same
+  without an account, and an address gets at most 3 emails in 30 minutes. Setting the new password ends
+  every session and the lockout. Without the SMTP settings the form says that recovery is not
+  available, and there is no other way to set a forgotten password.
+- **Delete the account.** It needs the password and cannot be undone. Quiz attempts, progress,
+  badges, enrolments and certificates are deleted, so the codes of those certificates stop being valid. The
+  courses the user created stay online without an owner: only instructors and admins can manage
+  them. Ratings of answers stay, because they do not say who gave them. The only administrator
+  cannot delete their account.
+
+Wrong passwords on the account page count for the same lockout as the login. Redis keeps the time
+from which older tokens of a user are refused.
+
 Login distinguishes account lockout from general request throttling without promising
 a retry in seconds; server diagnostics are not shown in the login error.
 
@@ -556,10 +573,14 @@ implementation, tracked in #134.
 
 The system must issue completion certificates and allow public verification by code.
 
-**Implementation.** A student who has completed every published lesson of a course can claim a
-certificate on the study page, which then shows its code, also after a reload. Progress is computed
-when the certificate is requested. A certificate that was already issued stays valid when lessons
-are added later, and asking again returns the same one.
+**Implementation.** A student who has completed every published lesson of a course, and passed the
+test of every published chapter that has one, can claim a certificate on the study page, which then
+shows its code, also after a reload. The study page links to the chapter tests and shows which ones
+are still to pass. The grade on the certificate is the average of the best passing scores; without
+chapter tests there is no grade. A pass on an earlier version of a test counts. Progress is computed
+when the certificate is requested. A certificate that was already issued stays valid when lessons or
+tests are added later, and asking again returns the same one. Every course can give certificates,
+whoever created it.
 
 `GET /certificates/verify/{code}` is public and ignores letter case. It returns whether the
 certificate is valid or revoked, the course name and the issue date, and nothing about the student.
@@ -568,8 +589,7 @@ Codes are 16 random hexadecimal characters.
 Only admins can revoke a certificate. Deleting a course revokes all of its certificates. A student
 whose certificate was revoked cannot get a new one for that course: the request fails with `409`.
 
-**Gap.** The only criterion is 100% lesson progress. Whether quizzes or chapter tests must also be
-passed is still to be decided (#71). The web app has no page to verify a code, only the API does.
+**Gap.** The web app has no page to verify a code, only the API does.
 
 ---
 
