@@ -111,7 +111,6 @@ export default function StudyPage() {
     }
 
     async function loadProgress() {
-      if (!accessToken) return;
       try {
         // Loaded together, so the claim button does not flash before the certificate.
         const [p, certificates] = await Promise.all([
@@ -128,7 +127,8 @@ export default function StudyPage() {
       }
     }
 
-    if (courseId) {
+    // After a reload the session is still loading: a request without a token only gets a 401.
+    if (courseId && accessToken) {
       load();
       loadProgress();
     }

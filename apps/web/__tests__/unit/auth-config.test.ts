@@ -59,7 +59,7 @@ describe('login', () => {
 
   it('does not blame the password for a server failure', async () => {
     respond(500, {});
-    await expect(authorize(credentials)).rejects.toThrow();
+    await expect(authorize(credentials)).rejects.toThrow('ServiceUnavailable');
   });
 
   it('does not call the API without a password', async () => {

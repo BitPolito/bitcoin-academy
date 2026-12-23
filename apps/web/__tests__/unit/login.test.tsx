@@ -190,8 +190,11 @@ describe('LoginPage', () => {
       await waitFor(() => expect(mockRouter.push).toHaveBeenCalledWith(target));
     });
 
-    it('displays error message on failed login', async () => {
-      (signIn as jest.Mock).mockResolvedValue({ ok: false, error: 'CredentialsSignin' });
+    it.each([
+      ['CredentialsSignin', /invalid email or password/i],
+      ['ServiceUnavailable', /temporarily unavailable/i],
+    ])('displays error message on failed login: %s', async (error, message) => {
+      (signIn as jest.Mock).mockResolvedValue({ ok: false, error });
 
       render(<LoginPage />);
 
@@ -200,7 +203,7 @@ describe('LoginPage', () => {
       fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
       await waitFor(() => {
-        expect(screen.getByText(/invalid email or password/i)).toBeInTheDocument();
+        expect(screen.getByText(message)).toBeInTheDocument();
       });
     });
 

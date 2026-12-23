@@ -117,6 +117,19 @@ describe('Study Flow Integration', () => {
   });
 
   describe('initial load', () => {
+    it('waits for the session before it asks for the course', async () => {
+      (useSession as jest.Mock).mockReturnValue({ data: null, status: 'loading' });
+      const { rerender } = render(<StudyPage />);
+      expect(getCourse).not.toHaveBeenCalled();
+      expect(getCourseLessons).not.toHaveBeenCalled();
+      expect(getDocumentListRows).not.toHaveBeenCalled();
+
+      setupMocks();
+      rerender(<StudyPage />);
+      expect(await screen.findByText('Bitcoin Fundamentals')).toBeInTheDocument();
+      expect(getCourse).toHaveBeenCalledWith('course-123', 'test-token');
+    });
+
     it('shows course title after data loads', async () => {
       render(<StudyPage />);
 

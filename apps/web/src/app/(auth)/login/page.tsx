@@ -77,9 +77,11 @@ function LoginForm() {
             ? 'Your account is temporarily locked after repeated failed sign-in attempts. Please try again later.'
             : result.error === 'TooManyRequests'
               ? 'Too many sign-in attempts. Please try again later.'
-              : result.error === 'CredentialsSignin'
-                ? 'Invalid email or password. Please try again.'
-                : 'An unexpected error occurred. Please try again.';
+              : result.error === 'ServiceUnavailable'
+                ? 'The service is temporarily unavailable. Please try again in a few minutes.'
+                : result.error === 'CredentialsSignin'
+                  ? 'Invalid email or password. Please try again.'
+                  : 'An unexpected error occurred. Please try again.';
         setErrors({ general: friendlyError });
       } else if (result?.ok) {
         router.push(callbackUrl);
