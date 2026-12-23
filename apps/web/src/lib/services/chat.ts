@@ -68,11 +68,15 @@ export async function sendChatMessageStream(
         } catch { /* ignore */ }
         continue;
       }
+      let token: string;
       try {
-        onToken(JSON.parse(payload) as string);
+        token = JSON.parse(payload) as string;
       } catch {
-        onToken(payload);
+        token = payload;
       }
+      // The server reports a failure half way as an "[ERROR] ..." token.
+      if (token.startsWith('[ERROR]')) throw new Error(token.slice('[ERROR]'.length).trim());
+      onToken(token);
     }
   }
 }

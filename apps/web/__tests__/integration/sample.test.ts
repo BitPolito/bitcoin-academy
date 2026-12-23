@@ -132,6 +132,18 @@ describe('sendChatMessageStream', () => {
     expect(onToken).toHaveBeenCalledWith('Half an');
   });
 
+  it('reports a failure sent by the server, without adding it to the answer', async () => {
+    mockFetch.mockResolvedValue(
+      makeStreamResponse(['data: "Half an"', 'data: "[ERROR] Please retry."', 'data: [DONE]'])
+    );
+    const onToken = jest.fn();
+
+    await expect(sendChatMessageStream('c1', 'q', onToken, jest.fn())).rejects.toThrow(
+      /^Please retry\.$/
+    );
+    expect(onToken.mock.calls).toEqual([['Half an']]);
+  });
+
   it('reports a connection lost while reading', async () => {
     const read = jest.fn().mockRejectedValue(new TypeError('network error'));
     mockFetch.mockResolvedValue({ ok: true, body: { getReader: () => ({ read }) } });
