@@ -1,7 +1,12 @@
 """Changing and recovering a password, and deleting an account."""
 import pytest
 
-from app.core.config import create_password_reset_token, get_password_hash, settings
+from app.core.config import (
+    create_access_token,
+    create_password_reset_token,
+    get_password_hash,
+    settings,
+)
 from app.core.rate_limit import limiter
 from app.core.token_blacklist import token_blacklist
 from app.db.models import (
@@ -19,7 +24,7 @@ from app.db.models import (
     UserRole,
 )
 from app.middleware.security import lockout_manager
-from app.services import email_service
+from app.services import auth_service, email_service
 from tests.conftest import make_course_with_lessons
 
 EMAIL = "learner@example.com"
@@ -100,6 +105,60 @@ class TestChangePassword:
         assert _login(client, OLD).status_code == 401
         assert _is_open(client, _login(client, NEW).json())
 
+    def test_a_sign_in_during_the_change_does_not_survive_it(self, client, monkeypatch):
+        """Whoever knows the old password could otherwise keep a session by insisting."""
+        here = _register(client)
+        check = auth_service.verify_password
+
+        def change_then_check(password, stored):
+            monkeypatch.setattr(auth_service, "verify_password", check)
+            assert _change(client, here, OLD, NEW).status_code == 200
+            return check(password, stored)
+
+        monkeypatch.setattr(auth_service, "verify_password", change_then_check)
+        opened = _login(client, OLD).json()
+
+        assert not _is_open(client, opened)
+        assert _is_open(client, here)
+
+    def test_a_sign_in_just_before_the_commit_does_not_survive_it(self, client, monkeypatch):
+        """Until the commit other requests still read the old password."""
+        here = _register(client)
+        revoke = token_blacklist.revoke_user
+        opened: list[str] = []
+
+        def revoke_then_sign_in(*args):
+            revoke(*args)
+            if not opened:
+                opened.append(create_access_token(here["user"]["id"], EMAIL, "student"))
+
+        monkeypatch.setattr(token_blacklist, "revoke_user", revoke_then_sign_in)
+        assert _change(client, here, OLD, NEW).status_code == 200
+        headers = {"Authorization": f"Bearer {opened[0]}"}
+        assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+    def test_a_refresh_during_the_change_does_not_survive_it(self, client, monkeypatch):
+        here = _register(client)
+        elsewhere = _login(client, OLD).json()
+        is_revoked = auth_service.is_token_family_revoked
+
+        def change_then_check(family_id):
+            monkeypatch.setattr(auth_service, "is_token_family_revoked", is_revoked)
+            get_user = auth_service.UserRepository.get_by_id
+
+            def change_then_read(repo, user_id):
+                monkeypatch.setattr(auth_service.UserRepository, "get_by_id", get_user)
+                assert _change(client, here, OLD, NEW).status_code == 200
+                return get_user(repo, user_id)
+
+            monkeypatch.setattr(auth_service.UserRepository, "get_by_id", change_then_read)
+            return is_revoked(family_id)
+
+        monkeypatch.setattr(auth_service, "is_token_family_revoked", change_then_check)
+        refresh_token = elsewhere["tokens"]["refresh_token"]
+        renewed = client.post("/api/auth/refresh", json={"refresh_token": refresh_token})
+        assert not _is_open(client, {"tokens": renewed.json()})
+
     def test_a_wrong_current_password_counts_for_the_lockout(self, client):
         session = _register(client)
         for _ in range(4):
@@ -132,13 +191,28 @@ class TestRecoverPassword:
         assert again.status_code == 400
         assert "Ask for a new one" in again.json()["error"]["message"]
 
+    def test_two_uses_at_the_same_moment_leave_one_password(self, client, db, monkeypatch):
+        _register(client)
+        user = db.query(User).filter_by(email=EMAIL).one()
+        token = create_password_reset_token(user.id, user.password_hash)
+        hash_password = auth_service.get_password_hash
+
+        def reset_then_hash(password):
+            monkeypatch.setattr(auth_service, "get_password_hash", hash_password)
+            assert _reset(client, token, NEW).status_code == 200
+            return hash_password(password)
+
+        monkeypatch.setattr(auth_service, "get_password_hash", reset_then_hash)
+        assert _reset(client, token, "Th1rd-Lighthouse!").status_code == 409
+        assert _login(client, NEW).status_code == 200
+
     def test_the_answer_does_not_tell_if_the_account_exists(self, client, outbox):
         _register(client)
         known, unknown = _forgot(client), _forgot(client, "nobody@example.com")
         assert (known.status_code, known.json()) == (unknown.status_code, unknown.json())
         assert [to for to, _ in outbox] == [EMAIL]
 
-    def test_an_address_gets_a_few_emails_an_hour(self, client, outbox):
+    def test_an_address_gets_a_few_emails(self, client, outbox):
         _register(client)
         assert {_forgot(client).status_code for _ in range(5)} == {200}
         assert len(outbox) == 3
@@ -179,7 +253,7 @@ class TestDeleteAccount:
             "DELETE", "/api/auth/me", json={"password": password}, headers=_bearer(session)
         )
 
-    def test_personal_data_goes_and_courses_stay(self, client, db, enforce_foreign_keys):
+    def test_personal_data_goes_and_courses_stay(self, client, db):
         session = _register(client)
         user_id = session["user"]["id"]
         course, lessons = make_course_with_lessons(db)

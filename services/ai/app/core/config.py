@@ -191,6 +191,7 @@ def create_access_token(
     role: str,
     expires_delta: Optional[timedelta] = None,
     family_id: Optional[str] = None,
+    issued_at: Optional[datetime] = None,
 ) -> str:
     """
     Create a JWT access token.
@@ -215,7 +216,7 @@ def create_access_token(
         "email": email,
         "role": role,
         "exp": expire,
-        "iat": now.timestamp(),  # with fractions, for revoke_user
+        "iat": (issued_at or now).timestamp(),  # with fractions, for revoke_user
         "type": "access",
         "jti": str(uuid.uuid4()),
         "family_id": family_id or "",
@@ -230,6 +231,7 @@ def create_refresh_token(
     role: str,
     expires_delta: Optional[timedelta] = None,
     family_id: Optional[str] = None,
+    issued_at: Optional[datetime] = None,
 ) -> str:
     """
     Create a JWT refresh token.
@@ -254,7 +256,7 @@ def create_refresh_token(
         "email": email,
         "role": role,
         "exp": expire,
-        "iat": now.timestamp(),  # with fractions, for revoke_user
+        "iat": (issued_at or now).timestamp(),  # with fractions, for revoke_user
         "type": "refresh",
         "jti": str(uuid.uuid4()),
         "family_id": family_id or str(uuid.uuid4()),

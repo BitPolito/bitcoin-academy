@@ -116,7 +116,8 @@ class AuthService:
         Raises:
             HTTPException: 401 if credentials are invalid.
         """
-        # Find user by email
+        # Before the password is read: if it changes meanwhile, these tokens are refused.
+        issued_at = datetime.now(timezone.utc)
         user = self.user_repo.get_by_email(request.email)
 
         if user is None:
@@ -135,7 +136,7 @@ class AuthService:
             )
 
         # Generate tokens
-        tokens = self._create_tokens(user)
+        tokens = self._create_tokens(user, issued_at=issued_at)
 
         return AuthResponse(
             user=UserResponse(
@@ -161,7 +162,8 @@ class AuthService:
         Raises:
             HTTPException: 401 if refresh token is invalid.
         """
-        # Validate the refresh token
+        # Before the revocation is read: if the sessions end meanwhile, the new tokens are refused.
+        issued_at = datetime.now(timezone.utc)
         payload = validate_refresh_token(refresh_token)
 
         # Without a jti the token cannot be told apart from other sessions.
@@ -207,7 +209,7 @@ class AuthService:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        replacement = self._create_tokens(user, family_id=family_id)
+        replacement = self._create_tokens(user, family_id=family_id, issued_at=issued_at)
         family_expires_at = max(
             payload.exp,
             datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
@@ -265,10 +267,12 @@ class AuthService:
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Password should not contain your email address",
             )
-        user.password_hash = get_password_hash(new_password)
-        self.db.flush()
-        self._end_sessions(user.id, keep_family)
-        self.db.commit()
+        if not self.user_repo.replace_password(user, get_password_hash(new_password)):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The password was changed in the meantime. Please try again.",
+            )
+        self._commit_and_end_sessions(user.id, keep_family)
 
     def delete_account(self, user: User) -> None:
         """Delete the user with their personal data and end their sessions."""
@@ -279,16 +283,19 @@ class AuthService:
             )
         user_id = user.id
         self.user_repo.delete(user)
-        self._end_sessions(user_id)
+        self._commit_and_end_sessions(user_id)
+
+    def _commit_and_end_sessions(self, user_id: str, keep_family: str = "") -> None:
+        lifetime = timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+        # First, so that nothing changes when Redis is down.
+        token_blacklist.revoke_user(user_id, lifetime, keep_family)
         self.db.commit()
+        # Again, for who signed in with the old password before the commit.
+        token_blacklist.revoke_user(user_id, lifetime, keep_family)
 
-    def _end_sessions(self, user_id: str, keep_family: str = "") -> None:
-        # Before the commit: if Redis is down nothing changes, and no old session survives.
-        token_blacklist.revoke_user(
-            user_id, timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), keep_family
-        )
-
-    def _create_tokens(self, user: User, family_id: str | None = None) -> TokenResponse:
+    def _create_tokens(
+        self, user: User, family_id: str | None = None, issued_at: datetime | None = None
+    ) -> TokenResponse:
         """
         Create access and refresh tokens for a user.
 
@@ -307,6 +314,7 @@ class AuthService:
             email=user.email,  # type: ignore[arg-type]
             role=role,
             family_id=effective_family_id,
+            issued_at=issued_at,
         )
 
         refresh_token = create_refresh_token(
@@ -314,6 +322,7 @@ class AuthService:
             email=user.email,  # type: ignore[arg-type]
             role=role,
             family_id=effective_family_id,
+            issued_at=issued_at,
         )
 
         return TokenResponse(

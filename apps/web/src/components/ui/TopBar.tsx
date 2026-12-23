@@ -142,7 +142,7 @@ export function TopBar() {
             href="/account"
             className="h-8 w-8 b-thin rounded-md flex items-center justify-center font-mono text-[11px] font-semibold hover:bg-blue-dark/5 dark:hover:bg-white/10"
             title={name}
-            aria-label="Your account"
+            aria-label={`${initials}, your account`}
             aria-current={isAccount ? 'page' : undefined}
           >
             {initials}

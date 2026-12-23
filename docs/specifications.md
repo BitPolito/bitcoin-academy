@@ -391,7 +391,7 @@ next to it open the account page, where users change their password or delete th
 - **Change the password.** It needs the current one. The user's other sessions end, this one stays.
 - **Recover a forgotten password.** The login page links to a form that asks for the address. If an
   account has it, an email brings a link that works once and for 30 minutes. The answer is the same
-  without an account, and an address gets at most 3 emails an hour. Setting the new password ends
+  without an account, and an address gets at most 3 emails in 30 minutes. Setting the new password ends
   every session and the lockout. Without the SMTP settings the form says that recovery is not
   available, and there is no other way to set a forgotten password.
 - **Delete the account.** It needs the password and cannot be undone. Quiz attempts, progress,

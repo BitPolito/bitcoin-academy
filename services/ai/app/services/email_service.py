@@ -12,7 +12,8 @@ from app.core.rate_limit import limiter
 logger = logging.getLogger(__name__)
 
 # Anyone can ask for an email to any account: do not let them fill its inbox.
-_RESET_EMAILS_PER_ADDRESS = limits.parse("3/hour")
+# The links live as long, so the owner is never left without one that works.
+_RESET_EMAILS_PER_ADDRESS = limits.parse("3/30 minutes")
 
 
 def is_configured() -> bool:

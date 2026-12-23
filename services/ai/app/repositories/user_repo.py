@@ -7,6 +7,7 @@ from sqlalchemy.orm import Query, Session
 from app.db.models import (
     AttemptAnswer,
     Certificate,
+    Course,
     QuizAttempt,
     Resource,
     User,
@@ -110,13 +111,20 @@ class UserRepository:
         """Whether no administrator would be left without this user."""
         if user.role != UserRole.ADMIN:
             return False
-        return self.db.query(User).filter(User.role == UserRole.ADMIN).count() == 1
+        # Locked, so that two administrators cannot leave at the same moment.
+        return len(self.db.query(User).filter(User.role == UserRole.ADMIN).with_for_update().all()) == 1
+
+    def replace_password(self, user: User, new_hash: str) -> bool:
+        """Store a new hash, without committing. False if the password is no longer the one read."""
+        result = self.db.execute(
+            update(User)
+            .where(User.id == user.id, User.password_hash == user.password_hash)
+            .values(password_hash=new_hash)
+        )
+        return bool(result.rowcount == 1)  # type: ignore[attr-defined]
 
     def delete(self, user: User) -> None:
-        """Delete the user and their personal data, without committing.
-
-        The database clears the owner of their courses, which stay online.
-        """
+        """Delete the user and their personal data, without committing. Their courses stay online."""
         user_id = user.id
         attempts = select(QuizAttempt.id).where(QuizAttempt.user_id == user_id)
         self.db.execute(delete(AttemptAnswer).where(AttemptAnswer.attempt_id.in_(attempts)))
@@ -129,5 +137,6 @@ class UserRepository:
             Certificate,
         ):
             self.db.execute(delete(model).where(model.user_id == user_id))
+        self.db.execute(update(Course).where(Course.owner_id == user_id).values(owner_id=None))
         self.db.execute(update(Resource).where(Resource.created_by == user_id).values(created_by=None))
         self.db.execute(delete(User).where(User.id == user_id))
