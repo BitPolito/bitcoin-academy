@@ -9,7 +9,7 @@ export interface HealthStatus {
   status: 'healthy' | 'degraded';
   database: 'connected' | 'disconnected' | 'unknown';
   qvac: 'connected' | 'unreachable' | 'unknown';
-  cache: 'redis' | 'in-memory' | 'unknown';
+  cache: 'redis' | 'in-memory' | 'unreachable' | 'unknown';
 }
 
 export async function fetchHealthStatus(): Promise<HealthStatus> {

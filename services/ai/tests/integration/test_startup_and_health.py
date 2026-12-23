@@ -1,4 +1,5 @@
 """Startup, shutdown and /health with Redis or QVAC present and missing."""
+import asyncio
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -70,3 +71,32 @@ def test_health_follows_the_qvac_answer(client, monkeypatch, qvac_status, expect
 
     assert body["qvac"] == expected
     assert body["status"] == overall
+
+
+@pytest.mark.parametrize("ping,cache", [
+    (None, "in-memory"),
+    (AsyncMock(return_value=True), "redis"),
+    (AsyncMock(side_effect=ConnectionError("refused")), "unreachable"),
+])
+def test_health_asks_redis_instead_of_trusting_the_setting(client, monkeypatch, ping, cache):
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw))
+    main.app.state.arq_pool = ping and SimpleNamespace(ping=ping)
+    if ping:
+        monkeypatch.setenv("REDIS_URL", "redis://cache:6379/0")
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["cache"] == cache
+    assert response.json()["status"] == ("degraded" if cache == "unreachable" else "healthy")
+
+
+def test_health_does_not_wait_for_a_redis_that_never_answers(client, monkeypatch):
+    async def hang():
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(main, "_REDIS_PING_SECONDS", 0.01)
+    main.app.state.arq_pool = SimpleNamespace(ping=hang)
+    assert client.get("/health").json()["cache"] == "unreachable"
