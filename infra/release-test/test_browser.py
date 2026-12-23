@@ -77,6 +77,10 @@ def test_a_user_studies_a_document_in_the_browser(page: Page, errors, tmp_path, 
     sources.click()
     expect(page.get_by_text("View in source →").first).to_be_visible()
 
+    # After a reload the page has to wait for its session before it asks for the course.
+    page.reload(wait_until="networkidle")
+    expect(page.get_by_text(title).first).to_be_visible()
+
     page.get_by_role("button", name="Sign out").click()
     expect(page).to_have_url(f"{SITE}/login")
     expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
