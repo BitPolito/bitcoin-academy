@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from limits.storage import RedisStorage
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 from starlette.requests import Request
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -136,3 +137,5 @@ def test_development_does_not_trust_the_web_server(status):
 def test_a_class_behind_one_address_can_sign_in_together(endpoint):
     limit, = limiter._route_limits[f"{auth_api.__name__}.{endpoint}"]
     assert (limit.limit.amount, limit.limit.get_expiry()) == (120, 60)
+    # Per address even with a token: each account would add another 120 requests.
+    assert limit.key_func is get_remote_address

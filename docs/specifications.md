@@ -51,7 +51,8 @@ from them.
 Deleting a document removes its original file, its extracted text, its BM25 entries and its QVAC
 vectors, and clears the cached answers of the course. If QVAC does not confirm, the deletion still
 succeeds and a warning is logged: retrieval drops any chunk whose document no longer exists. A text
-that two documents share is stored once in QVAC and stays until both are deleted.
+that several documents share is stored once in QVAC, stays until all are deleted and is cited from one
+that still exists. Reindexing a document replaces its vectors.
 
 ---
 
