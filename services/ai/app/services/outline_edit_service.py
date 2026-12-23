@@ -177,6 +177,7 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
             lesson.chapter = new
             lesson.order_index = index
             _mark(lesson)
+        db.flush()  # the session does not autoflush: the query below must not see the moved lessons
         _normalize_lessons(db, source.id)
         _normalize_chapters(db, course_id)
     elif action == "delete_lesson":
