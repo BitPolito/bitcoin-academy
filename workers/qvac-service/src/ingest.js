@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import path from "path";
-import { ragIngest, ragDeleteWorkspace } from "@qvac/sdk";
+import { ragIngest, ragReindex, ragDeleteWorkspace } from "@qvac/sdk";
 import { getEmbeddingModelId, reloadEmbeddingModel } from "./models.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
@@ -124,6 +124,9 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
     }
   });
   saveMeta(workspace, existingMeta);
+
+  // The SDK searches only the last 50 vectors added to each of its 16 groups, until a reindex.
+  await ragReindex({ workspace });
 
   console.log(`[ingest] done. processed: ${result.processed.length}`);
   return result;
