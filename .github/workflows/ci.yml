@@ -6,9 +6,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, release/v1.0]
   pull_request:
-    branches: [master]
+    branches: [master, release/v1.0]
 
 # No job writes to the repository; the repo default token is write-capable.
 permissions:
