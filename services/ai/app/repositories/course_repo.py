@@ -1,7 +1,7 @@
 """Course repository - data access for course aggregate."""
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.db.models import Chapter, Course, Enrolment, Lesson, Section
@@ -124,15 +124,19 @@ def readable_by(user_id: str) -> ColumnElement[bool]:
 
 def get_courses_page(
     db: Session, *, after_id: str | None, limit: int, reader_id: str | None = None
-) -> tuple[List[Course], bool]:
-    """Pass `reader_id` to list only the courses that user owns or is enrolled in."""
-    query = db.query(Course).filter(Course.is_active == True)
-    if reader_id is not None:
-        query = query.filter(readable_by(reader_id))
+) -> tuple[List[tuple[Course, bool]], bool]:
+    """Courses, each with whether the user can read it.
+
+    Pass `reader_id` to list only the courses that user owns or is enrolled in, and the open ones.
+    """
+    can_read = true() if reader_id is None else readable_by(reader_id)
+    query = db.query(Course, can_read).filter(
+        Course.is_active == True, or_(can_read, Course.access == "open")
+    )
     if after_id is not None:
         query = query.filter(Course.id > after_id)
     rows = query.order_by(Course.id.asc()).limit(limit + 1).all()
-    return rows[:limit], len(rows) > limit
+    return [(course, bool(readable)) for course, readable in rows[:limit]], len(rows) > limit
 
 
 def get_course_by_id(db: Session, course_id: str) -> Optional[Course]:

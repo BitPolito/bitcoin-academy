@@ -5,15 +5,27 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Course, Lesson
 from app.repositories import course_repo
+from app.schemas.course_schemas import CourseSchema
 from app.schemas.pagination import encode_cursor
 
 
 def list_courses_page(
     db: Session, *, after_id: str | None, limit: int, reader_id: str | None = None
-) -> tuple[List[Course], str | None]:
-    courses, has_more = course_repo.get_courses_page(
+) -> tuple[List[CourseSchema], str | None]:
+    """Of an open course that the user has not joined, show only what is needed to choose it."""
+    rows, has_more = course_repo.get_courses_page(
         db, after_id=after_id, limit=limit, reader_id=reader_id
     )
+    courses = [
+        CourseSchema(
+            id=course.id,
+            title=course.title,
+            description=course.description,
+            owner_id=course.owner_id if can_read else None,
+            can_read=can_read,
+        )
+        for course, can_read in rows
+    ]
     next_cursor = encode_cursor(courses[-1].id) if has_more and courses else None
     return courses, next_cursor
 

@@ -40,7 +40,7 @@ ALIASES = {
     "target_chapter_id": "chapter_id",
 }
 # Ids that do not. A new name must go in one of these three groups.
-OTHER_IDS = {"certificate_id", "session_id"}
+OTHER_IDS = {"certificate_id", "session_id", "user_id"}
 # They only return what the caller did, so they answer everybody.
 OWN_HISTORY = {("GET", "/api/users/me/quiz-attempts")}
 
@@ -101,15 +101,19 @@ ENDPOINTS = sorted(
 )
 MANAGED = [
     ("DELETE", "/api/courses/{course_id}"),
+    ("DELETE", "/api/courses/{course_id}/enrolment/students/{user_id}"),
     ("DELETE", "/api/documents/{document_id}"),
+    ("GET", "/api/courses/{course_id}/enrolment"),
     ("GET", "/api/courses/{course_id}/outline"),
     ("GET", "/api/lessons/{lesson_id}/content"),
     ("PATCH", "/api/courses/{course_id}"),
+    ("PATCH", "/api/courses/{course_id}/enrolment"),
     ("PATCH", "/api/courses/{course_id}/outline"),
     ("PATCH", "/api/lessons/{lesson_id}"),
     ("POST", "/api/chapters/{chapter_id}/test/generate"),
     ("POST", "/api/courses/{course_id}/content/generate"),
     ("POST", "/api/courses/{course_id}/documents"),
+    ("POST", "/api/courses/{course_id}/enrolment/link"),
     ("POST", "/api/courses/{course_id}/outline/actions"),
     ("POST", "/api/courses/{course_id}/outline/generate"),
     ("POST", "/api/courses/{course_id}/publish"),
@@ -187,6 +191,7 @@ def _make_course(db, owner: User) -> tuple[Course, dict[str, str]]:
         "lesson_id": lesson.id,
         "quiz_id": quiz.id,
         "run_id": run.id,
+        "user_id": owner.id,
     }
 
 

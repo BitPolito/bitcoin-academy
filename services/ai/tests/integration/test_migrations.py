@@ -198,6 +198,9 @@ def test_students_who_already_used_a_course_are_enrolled_in_it(migrated):
     with engine.connect() as connection:
         rows = connection.exec_driver_sql(
             "SELECT user_id, course_id, enrolled_at FROM course_enrolment").all()
+        assert set(connection.exec_driver_sql("SELECT access, join_code FROM course")) == {
+            ("private", None)
+        }
     assert sorted((user, course) for user, course, _ in rows) == [
         ("certificate", "c"), ("chapter", "c"), ("chapter-test", "c"), ("course", "c"),
         ("course", "ownerless"), ("course-quiz", "c"), ("lesson", "c"), ("lesson-quiz", "c"),

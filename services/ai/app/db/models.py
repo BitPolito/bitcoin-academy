@@ -119,7 +119,10 @@ class Section(Base):
 
 class Course(Base):
     __tablename__ = "course"
-    __table_args__ = (Index("ix_course_active_id", "is_active", "id"),)
+    __table_args__ = (
+        Index("ix_course_active_id", "is_active", "id"),
+        Index("ix_course_join_code", "join_code", unique=True),
+    )
 
     id: Mapped[str] = mapped_column(
         String, primary_key=True, default=lambda: str(uuid.uuid4())
@@ -135,6 +138,9 @@ class Course(Base):
     owner_id: Mapped[Optional[str]] = mapped_column(
         ForeignKey("app_user.id", name="fk_course_owner_id", ondelete="SET NULL")
     )
+    # Who can enrol: "private" nobody, "link" who has the link, "open" every signed-in user.
+    access: Mapped[str] = mapped_column(String, default="private", server_default="private")
+    join_code: Mapped[Optional[str]] = mapped_column(String)
 
     section: Mapped["Section"] = relationship(back_populates="courses")
     chapters: Mapped[List["Chapter"]] = relationship(back_populates="course")

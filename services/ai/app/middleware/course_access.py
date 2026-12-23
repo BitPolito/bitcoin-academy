@@ -104,6 +104,8 @@ def require_course_manager(
     An unknown id is also a 403 for a user who is not a reviewer, so the check
     runs before the body is validated and before any 404.
     """
-    if not can_manage_course(db, current_user, **request.path_params):
+    # The student of an enrolment does not lead to a course.
+    ids = {name: value for name, value in request.path_params.items() if name != "user_id"}
+    if not can_manage_course(db, current_user, **ids):
         raise AuthorizationError("Only the course owner, an instructor or an admin can do this")
     return current_user

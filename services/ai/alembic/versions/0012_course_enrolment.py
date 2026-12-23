@@ -1,8 +1,9 @@
-"""add course_enrolment
+"""add course_enrolment and who can enrol in a course
 
 Students who already have progress, attempts or a certificate in a course are
 enrolled in it, so that they can still read it. Deleted courses are left out,
-and so are owners, who read their course without an enrolment.
+and so are owners, who read their course without an enrolment. Existing courses
+start as private.
 
 Revision ID: 0012
 Revises: 0011
@@ -47,6 +48,11 @@ WHERE course.is_active AND (course.owner_id IS NULL OR course.owner_id <> seen.u
 
 
 def upgrade() -> None:
+    op.add_column(
+        "course", sa.Column("access", sa.String(), nullable=False, server_default="private")
+    )
+    op.add_column("course", sa.Column("join_code", sa.String(), nullable=True))
+    op.create_index("ix_course_join_code", "course", ["join_code"], unique=True)
     op.create_table(
         "course_enrolment",
         sa.Column("user_id", sa.String(), primary_key=True),
@@ -62,3 +68,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("course_enrolment")
+    op.drop_index("ix_course_join_code", table_name="course")
+    op.drop_column("course", "join_code")
+    op.drop_column("course", "access")

@@ -19,6 +19,8 @@ class CourseSchema(BaseModel):
     title: str
     description: Optional[str] = None
     owner_id: Optional[str] = None
+    # False only in the list, for an open course that the user has not joined.
+    can_read: bool = True
 
 
 class CourseWithLessonsSchema(CourseSchema):
