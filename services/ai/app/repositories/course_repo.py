@@ -9,8 +9,11 @@ from app.db.models import Chapter, Course, Lesson, Section
 _DEFAULT_SECTION_TITLE = "User Courses"
 
 
-def _delete_quizzes(db: Session, quiz_ids: List[str]) -> None:
-    """Delete quizzes with their questions, attempts and chapter test links."""
+def delete_quizzes_cascade(db: Session, quiz_ids: List[str]) -> None:
+    """Delete quizzes with their questions, attempts and chapter test links.
+
+    Does NOT commit — the caller owns the transaction boundary.
+    """
     from app.db.models import (
         AttemptAnswer,
         ChapterTestQuiz,
@@ -52,7 +55,7 @@ def delete_lessons_cascade(db: Session, lesson_ids: List[str]) -> None:
     if not lesson_ids:
         return
 
-    _delete_quizzes(
+    delete_quizzes_cascade(
         db, [row.id for row in db.query(Quiz.id).filter(Quiz.lesson_id.in_(lesson_ids)).all()]
     )
     db.query(UserLessonProgress).filter(
@@ -80,7 +83,7 @@ def delete_chapters_cascade(db: Session, chapter_ids: List[str]) -> None:
     test_ids = [
         row.id for row in db.query(ChapterTest.id).filter(ChapterTest.chapter_id.in_(chapter_ids)).all()
     ]
-    _delete_quizzes(db, [
+    delete_quizzes_cascade(db, [
         row.quiz_id
         for row in db.query(ChapterTestQuiz.quiz_id)
         .filter(ChapterTestQuiz.chapter_test_id.in_(test_ids))
@@ -109,10 +112,6 @@ def create_course(db: Session, title: str, description: Optional[str] = None) ->
     db.commit()
     db.refresh(course)
     return course
-
-
-def get_all_courses(db: Session, skip: int = 0, limit: int = 100) -> List[Course]:
-    return db.query(Course).filter(Course.is_active == True).offset(skip).limit(limit).all()
 
 
 def get_courses_page(

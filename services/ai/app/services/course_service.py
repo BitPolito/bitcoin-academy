@@ -8,10 +8,6 @@ from app.repositories import course_repo
 from app.schemas.pagination import encode_cursor
 
 
-def list_courses(db: Session, skip: int = 0, limit: int = 100) -> List[Course]:
-    return course_repo.get_all_courses(db, skip=skip, limit=limit)
-
-
 def list_courses_page(
     db: Session, *, after_id: str | None, limit: int
 ) -> tuple[List[Course], str | None]:
