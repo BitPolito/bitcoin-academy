@@ -6,6 +6,7 @@ from typing import List
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import StreamingResponse
 
+from app.core.disconnect import until_disconnect
 from app.core.rate_limit import limiter
 from app.middleware.auth import CurrentUser, get_current_user
 from app.schemas.study_schemas import (
@@ -44,12 +45,12 @@ async def study(
     course_id: str = Path(..., description="Course whose documents to search"),
     _current_user: CurrentUser = Depends(get_current_user),
 ) -> StudyDispatchResponse:
-    result = await study_service.dispatch(
+    result = await until_disconnect(request, study_service.dispatch(
         question=body.query,
         course_id=course_id,
         action=body.action,
         rag_only=body.rag_only,
-    )
+    ))
     return StudyDispatchResponse(
         answer=result.answer,
         citations=[
@@ -135,10 +136,9 @@ async def study_stream(
         finally:
             if pending is not None:
                 pending.cancel()
-                try:
-                    await pending
-                except (asyncio.CancelledError, StopAsyncIteration, Exception):
-                    pass
+                # Not `await pending`: when the client leaves, this task is cancelled
+                # again, which would cancel pending too, before it closes its connection.
+                await asyncio.wait({pending})
             await gen.aclose()
         yield "data: [DONE]\n\n"
 

@@ -159,6 +159,26 @@ async def test_a_dead_generation_is_reported_once_and_not_started_again(post_to,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path,first_token", [
+    ("study/stream", None),
+    ("study/stream", "Blocks"),
+    ("study", None),
+    ("chat", None),
+])
+async def test_generation_stops_when_the_reader_leaves(post_to, path, first_token):
+    async with _worker("busy", first_token=first_token) as worker, _api() as http:
+        request = asyncio.ensure_future(http.post(**post_to(path)))
+        await asyncio.wait_for(worker.received.wait(), 5)
+        await asyncio.sleep(0.2)
+        assert not worker.caller_left.is_set()
+        request.cancel()  # closes the connection, like a closed tab
+        await asyncio.wait_for(worker.caller_left.wait(), 3)
+
+    assert len(worker.paths) == 1
+    post_to.cache.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_structured_generation_waits_for_a_working_model():
     async with _worker("slow") as worker:
         assert await qvac_structured.generate_json("x", {}, task_type="judge") == {"ok": 1}
