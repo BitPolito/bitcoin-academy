@@ -259,8 +259,9 @@ results, evidence-pack examples, and parser quality notes.
 
 **Implementation.** A dedicated debug API (parsed output, chunks, retrieval candidates, evidence
 packs, pipeline health) is exposed in development, backed by a debug page in the UI. A structured
-dispatch trace is logged per request. An end-to-end RAG suite scores curated queries across
-categories for baseline comparison.
+dispatch trace is logged per request. An end-to-end RAG suite scores curated queries, and CI fails a
+pull request whose retrieval quality drops clearly below the committed baseline
+([`rag-quality-gate.md`](rag-quality-gate.md)). The gate does not cover generated answers.
 
 ---
 

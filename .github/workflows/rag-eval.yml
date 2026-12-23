@@ -1,15 +1,15 @@
 name: RAG evaluation
 
-# Runs the technical query set of services/ai/tests/test_rag.py against the
-# open corpus (Mastering Bitcoin 3rd ed., CC BY-SA 4.0). Retrieval only: the
-# suite scores retrieval confidence, so the QVAC LLM stays disabled. Manual
-# (workflow_dispatch) or on pull requests labelled `rag`. It reports and
-# uploads the results; deciding what counts as a regression is #157.
+# Retrieval quality gate. Runs the technical query set of
+# services/ai/tests/test_rag.py against the open corpus (Mastering Bitcoin 3rd
+# ed., CC BY-SA 4.0) and fails when mean relevance drops below the committed
+# baseline by more than the threshold. Retrieval only: the QVAC LLM stays
+# disabled. ci.yml calls it on pull requests that can change retrieval; start it
+# by hand (workflow_dispatch) for any other branch. See docs/rag-quality-gate.md.
 
 on:
   workflow_dispatch:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
+  workflow_call:
 
 permissions:
   contents: read
@@ -20,10 +20,14 @@ concurrency:
 
 jobs:
   rag-benchmark:
-    name: RAG benchmark (technical set)
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'rag')
+    name: RAG benchmark (run ${{ matrix.run }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # Indexing the same corpus twice gives different results, so one run is too
+    # noisy to judge: the gate uses the mean of three.
+    strategy:
+      matrix:
+        run: [1, 2, 3]
 
     env:
       # The backend sends QVAC the absolute path of each chunk file, so the
@@ -104,39 +108,15 @@ jobs:
           uv run --no-sync python tests/test_rag.py \
             --set technical \
             --metrics-only \
-            --output rag_report_technical.json
-
-      - name: Compare with the committed baseline
-        run: |
-          uv run --no-sync python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          from collections import Counter
-
-          def summary(path):
-              data = json.load(open(path, encoding="utf-8"))
-              results = data["results"]
-              verdicts = Counter(r["verdict"] for r in results)
-              scores = [r["top_score"] for r in results if r.get("top_score") is not None]
-              avg = sum(scores) / len(scores) if scores else 0.0
-              return verdicts, avg, len(results)
-
-          rows = [("Baseline", "tests/data/rag_baseline_technical.json"),
-                  ("This run", "rag_report_technical.json")]
-          print("### RAG evaluation (technical set)\n")
-          print("| | PASS | WARN | FAIL | ERROR | Avg top score | Queries |")
-          print("|---|---|---|---|---|---|---|")
-          for name, path in rows:
-              v, avg, n = summary(path)
-              print(f"| {name} | {v['PASS']} | {v['WARN']} | {v['FAIL']} | {v['ERROR']} | {avg:.4f} | {n} |")
-          EOF
-          cat "$GITHUB_STEP_SUMMARY"
+            --output rag_report_${{ matrix.run }}.json
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rag-evaluation-report
-          path: services/ai/rag_report_technical.json
+          name: rag-report-${{ matrix.run }}
+          path: services/ai/rag_report_${{ matrix.run }}.json
+          overwrite: true
           if-no-files-found: ignore
           retention-days: 14
 
@@ -151,3 +131,25 @@ jobs:
         if: always()
         working-directory: .
         run: sudo chown -R "$(id -u):$(id -g)" .rag || true
+
+  gate:
+    name: RAG quality gate
+    needs: rag-benchmark
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rag-report-*
+          path: reports
+          merge-multiple: true
+
+      - name: Compare with the committed baseline
+        run: |
+          status=0
+          python3 scripts/compare_rag_reports.py reports/*.json > summary.md || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < summary.md
+          exit $status

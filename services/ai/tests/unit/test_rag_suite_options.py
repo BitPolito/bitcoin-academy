@@ -51,3 +51,47 @@ def test_metrics_only_report_carries_no_corpus_text(suite):
     assert "snippet" not in metrics["citations"][0]
     assert metrics["citations"][0]["section"] == "Transactions"
     assert metrics["num_citations"] == 1
+
+
+@pytest.mark.unit
+def test_keywords_match_ignoring_case_and_punctuation(suite):
+    assert suite.is_relevant("Uses SHA256 (SHA-256) twice.", ["sha 256"])
+    assert suite.is_relevant("Many UTXOs are spent.", ["UTXO"])
+    assert not suite.is_relevant("A blockchain explorer", ["block height", "mempool"])
+
+
+@pytest.mark.unit
+async def test_run_query_marks_each_ranked_passage_as_relevant_or_not(suite):
+    from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk
+    from app.services import chat_service
+
+    # The keyword sits past the 200-character snippet: the full text counts.
+    texts = ["x " * 200 + "a Merkle root", "nothing useful"]
+    chunks = [
+        EvidenceChunk(chunk_id=str(i), text=t, score=0.5, anchor=CitationAnchor(
+            doc_id="d", doc_name="b", chunk_id=str(i), chunk_type="paragraph",
+        ))
+        for i, t in enumerate(texts)
+    ]
+
+    async def retrieval(*args, **kwargs):
+        return chunks, chunks
+
+    with patch.object(chat_service, "unified_retrieval", retrieval):
+        result = await suite.run_query(
+            "What is the Merkle tree and why is it used in Bitcoin?", "course", 1, "technical"
+        )
+
+    assert result.error is None
+    assert [c.relevant for c in result.citations] == [True, False]
+    assert [c["relevant"] for c in suite._to_dict(result, metrics_only=True)["citations"]] == [True, False]
+
+
+@pytest.mark.unit
+def test_report_environment_records_models_versions_and_settings(suite):
+    env = suite.environment()
+
+    assert env["settings"]["RAG_RETRIEVE_K"] and env["settings"]["RAG_TOP_K"]
+    assert env["models"]["reranker"] and env["models"]["embedding"]
+    assert env["packages"]["flashrank"] and env["packages"]["@qvac/sdk"]
+    assert len(env["corpus_commit"]) == 40

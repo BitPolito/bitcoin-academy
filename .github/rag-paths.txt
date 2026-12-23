@@ -1,0 +1,10 @@
+^services/ai/app/rag/
+^services/ai/app/workers/pipeline\.py$
+^services/ai/app/services/(hybrid_search|parent_expansion|reranker)\.py$
+^services/ai/app/schemas/(evidence_pack|normalized_document)\.py$
+^services/ai/(pyproject\.toml|uv\.lock)$
+^services/ai/tests/test_rag\.py$
+^services/ai/tests/data/rag_
+^workers/qvac-service/(src/(ingest|models|query|worker\.slim)\.js$|Dockerfile$|package.*\.json$)
+^scripts/.*rag_
+^\.github/(rag-paths\.txt|workflows/rag-eval\.yml)$
