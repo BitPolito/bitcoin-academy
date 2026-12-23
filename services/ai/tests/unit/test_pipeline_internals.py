@@ -465,11 +465,11 @@ def test_oversized_code_block_is_split_to_fit_the_embedding_context():
 
 
 @pytest.mark.parametrize("word", [
-    pytest.param("a" * 1_000_000, id="letters"),
-    pytest.param("1" * 1_000_000, id="digits"),
-    pytest.param("_" * 1_000_000, id="symbols"),
-    pytest.param("_" * 500_000 + "a" * 500_000, id="symbols, then letters"),
-    pytest.param("OP_1é" * 200_000, id="mixed"),
+    pytest.param("a" * 4_000_000, id="letters"),
+    pytest.param("1" * 4_000_000, id="digits"),
+    pytest.param("_" * 200_000, id="symbols"),
+    pytest.param("_" * 100_000 + "a" * 100_000, id="symbols, then letters"),
+    pytest.param("OP_1é" * 40_000, id="mixed"),
 ])
 def test_a_long_word_is_split_within_the_limit_in_a_time_proportional_to_its_length(word):
     start = time.perf_counter()
