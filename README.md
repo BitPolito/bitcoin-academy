@@ -148,6 +148,10 @@ The production base needs `SECRET_KEY`, `NEXTAUTH_SECRET`, `POSTGRES_PASSWORD` a
 in `infra/.env`, with values of your own: the API and the web app do not start with the
 published defaults. See `.env.example`.
 
+The site is then at http://localhost, where Caddy is the only entrance. To use another address, set
+`NEXT_PUBLIC_API_BASE_URL`, `NEXTAUTH_URL`, `CORS_ORIGINS` and `ALLOWED_HOSTS` in `infra/.env` before
+the build, and the domain in `infra/Caddyfile`.
+
 The production base does not publish the QVAC port: only the API reaches it, over the Compose
 network. The dev command above (with `docker-compose.override.yml`) maps it to `localhost:3001`,
 for example to run the backend natively against the QVAC container.
