@@ -217,6 +217,8 @@ def test_owner_sees_drafts_and_other_students_do_not(client, db, seed):
     other = _headers(student)
     assert client.get(lessons, headers=other).json() == []
     assert client.get(draft, headers=other).status_code == 404
+    # Published, but its chapter is still a draft.
+    assert client.get(f"/api/lessons/{ids.lesson_id}", headers=other).status_code == 404
 
 
 @pytest.mark.parametrize("path", [

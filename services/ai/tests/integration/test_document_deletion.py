@@ -115,6 +115,23 @@ async def test_leftover_vectors_do_not_take_the_place_of_valid_chunks(env, monke
     assert await _retrieved_documents(course_id, "seed", dense) == {wallets}
 
 
+@pytest.mark.asyncio
+async def test_a_shared_text_is_cited_from_the_document_that_still_exists(env):
+    """A file deleted while QVAC was down, then uploaded again: QVAC still names the first copy."""
+    _, course_id, _ = env
+    mining, wallets, _ = (_ingest(env, topic) for topic in _TOPICS)
+    copy = {**_dense(mining), "page": 2}
+    dense = [{**_dense("deleted"), "page": 1, "shared_with": [copy]}, _dense(wallets)]
+
+    client = MagicMock()
+    client.post = AsyncMock(return_value=httpx.Response(
+        200, json={"chunks": dense}, request=httpx.Request("POST", "http://qvac/retrieve")))
+    _, cited = await retriever.unified_retrieval("unrelated", course_id, "unrelated", client=client)
+
+    assert {(c.chunk_id, c.anchor.doc_id, c.anchor.page) for c in cited} == {
+        (f"{mining}_dense", mining, 2), (f"{wallets}_dense", wallets, None)}
+
+
 def test_course_cache_is_cleared_by_deletion_ingest_and_reindex(env, monkeypatch):
     db, course_id, _ = env
     cleared = []

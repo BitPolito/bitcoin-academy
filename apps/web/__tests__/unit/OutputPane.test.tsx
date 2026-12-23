@@ -217,6 +217,7 @@ describe('OutputPane', () => {
       await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'New question{Enter}');
 
       expect(mockSend.mock.calls[0][5]).toEqual([]);
+      expect(localStorage.getItem('study:course-123')).toBeNull();
     });
 
     it('starts over when asked, for this user only', async () => {
