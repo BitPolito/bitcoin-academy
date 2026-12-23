@@ -62,6 +62,16 @@ _DEFAULT_INSUFFICIENT_TEXT_ERROR = (
 )
 
 
+UNREADABLE_FILE_ERROR = (
+    "This file could not be read. It may be damaged, incomplete or protected by a password. "
+    "Open it on your computer, remove any password, save it again and upload the new copy."
+)
+PROCESSING_FAILED_ERROR = (
+    "Something went wrong on our side while processing this document. "
+    "Retry it, and contact an administrator if it fails again."
+)
+
+
 def _no_text_error_for_ext(ext: str, *, filtered_out: bool = False) -> str:
     key = ext.lower()
     if filtered_out:
@@ -1305,7 +1315,8 @@ def run(
 
         except Exception as exc:
             logger.exception("Pipeline failed for %s: %s", document_id, exc)
-            _mark_error(doc, str(exc), db)
+            unreadable = doc.processing_stage == DocumentProcessingStage.PARSING
+            _mark_error(doc, UNREADABLE_FILE_ERROR if unreadable else PROCESSING_FAILED_ERROR, db)
 
 
 # ---------------------------------------------------------------------------
