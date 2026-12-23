@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the state and the logs of the containers to the folder $1, without the secrets of .env.
+# Writes the state and the logs of the containers to the folder $1, without the secrets of infra/.env.
 set -uo pipefail
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 cd "$(dirname "$0")/../.."
@@ -17,5 +17,5 @@ while IFS='=' read -r name value; do
   case $name in
     SECRET_KEY | NEXTAUTH_SECRET | POSTGRES_PASSWORD) perl -pi -e "s|$value|[$name]|g" "$out"/* ;;
   esac
-done < .env
+done < infra/.env
 cat "$out/containers.txt"

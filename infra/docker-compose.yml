@@ -8,7 +8,7 @@
 #
 # With the development overrides every setting has a working default, so
 # `docker compose up` succeeds on a fresh clone with no .env file present.
-# Override anything via the root .env — see .env.example. For a real deployment
+# Override anything in infra/.env — see .env.example. For a real deployment
 # you MUST set SECRET_KEY, NEXTAUTH_SECRET, POSTGRES_PASSWORD and the password in
 # DATABASE_URL to values of your own: in production the API and the web app do
 # not start with the defaults.

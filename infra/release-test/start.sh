@@ -4,19 +4,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-if [ -e .env ]; then
-  echo "This script writes the root .env, and there is one already: move it away first." >&2
+if [ -e infra/.env ]; then
+  echo "This script writes infra/.env, and there is one already: move it away first." >&2
   exit 1
 fi
 password=$(openssl rand -hex 24)
 (
   umask 077
-  cat > .env <<EOF
-SECRET_KEY=$(openssl rand -hex 32)
-NEXTAUTH_SECRET=$(openssl rand -hex 32)
-POSTGRES_PASSWORD=$password
-DATABASE_URL=postgresql+psycopg2://bitcoin_academy:$password@postgres:5432/bitcoin_academy
-EOF
+  sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(openssl rand -hex 32)|" \
+    -e "s|^NEXTAUTH_SECRET=.*|NEXTAUTH_SECRET=$(openssl rand -hex 32)|" \
+    -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$password|" \
+    -e "s|:bitcoin_academy@|:$password@|" .env.example > infra/.env
 )
 
 start=$SECONDS
