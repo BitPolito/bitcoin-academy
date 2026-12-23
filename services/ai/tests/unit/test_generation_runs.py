@@ -297,3 +297,13 @@ async def test_a_lesson_deleted_during_the_run_does_not_stop_the_others(db, cour
     db.expire_all()
     assert db.get(GenerationRun, "run").status == GenerationRunStatus.DONE
     assert db.get(Lesson, "l1").status == "published"
+
+
+async def test_a_malformed_quiz_leaves_the_lesson_without_half_a_quiz(db, course):
+    question = {"prompt": "Q?", "correct_key": "A", "options": [{"key": "A", "text": "x"}, {"key": "B"}]}
+
+    run = await _generate_content(db, _CONTENT, _PASS, _CONTENT, _PASS, quiz={"questions": [question]})
+
+    assert run.status == GenerationRunStatus.DONE
+    assert db.get(Lesson, "l1").status == "published"
+    assert (db.query(Quiz).count(), db.query(Question).count()) == (0, 0)

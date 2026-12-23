@@ -384,6 +384,7 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     except LlmDisabledError:
         raise
     except Exception as exc:
+        db.rollback()  # otherwise the next commit would save half a quiz
         logger.warning("lesson %s: quiz generation failed: %s", lesson_id, exc)
 
     logger.info(
