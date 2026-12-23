@@ -11,6 +11,8 @@ import type { DocumentListRow } from '@/lib/api/types';
 import { DocumentProcessingPanel } from '@/components/documents/DocumentProcessingPanel';
 import { useToast } from '@/components/ui/Toast';
 import { EditCourseModal } from '@/components/courses/EditCourseModal';
+import { EnrolmentModal } from '@/components/courses/EnrolmentModal';
+import { ApiError } from '@/lib/api';
 import { canEditCourse } from '@/lib/auth/roles';
 
 type DocFilter = 'all' | 'ready' | 'processing' | 'error';
@@ -198,6 +200,7 @@ export default function CourseWorkspacePage() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [reindexing, setReindexing] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
+  const [showEnrolment, setShowEnrolment] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pollTimedOut, setPollTimedOut] = useState(false);
   const pollStartRef = useRef<number | null>(null);
@@ -258,7 +261,13 @@ export default function CourseWorkspacePage() {
         setCourse(courseData);
         setError(null);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load course');
+        setError(
+          err instanceof ApiError && err.status === 404
+            ? 'This course does not exist, or you are not enrolled in it. Ask its owner for the link.'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to load course'
+        );
       } finally {
         setLoading(false);
       }
@@ -460,6 +469,13 @@ export default function CourseWorkspacePage() {
                 title="Edit course title and description"
               >
                 Edit
+              </button>
+              <button
+                className="btn-ghost"
+                onClick={() => setShowEnrolment(true)}
+                title="Choose who can enrol and see the enrolled students"
+              >
+                Students
               </button>
               <button
                 className="btn-ghost"
@@ -709,6 +725,13 @@ export default function CourseWorkspacePage() {
 
       {showEdit && course && (
         <EditCourseModal course={course} onClose={() => setShowEdit(false)} onSave={handleEdit} />
+      )}
+      {showEnrolment && (
+        <EnrolmentModal
+          course={course}
+          accessToken={accessToken}
+          onClose={() => setShowEnrolment(false)}
+        />
       )}
     </main>
   );
