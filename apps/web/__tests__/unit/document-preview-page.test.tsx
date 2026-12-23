@@ -133,13 +133,16 @@ it.each(['slide=7', 'page=7'])('asks the server for the cited slide (%s)', async
   mockPreview.mockResolvedValue(
     preview({
       filename: 'deck.pptx',
-      sampleChunks: [{ text: 'Lightning', label: 'Slide 7', section: null }],
+      sampleChunks: [
+        { text: 'Lightning', label: 'Slide 7', section: null },
+        { text: 'Channels', label: 'Slide 7', section: null },
+      ],
     })
   );
   render(<DocumentPreviewPage />);
   expect((await screen.findAllByText('Slide 7')).length).toBeGreaterThan(0);
   expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', 7);
-  await waitFor(() => expect(position()).toBe('1 / 1'));
+  await waitFor(() => expect(position()).toBe('1 / 2'));
 });
 
 it('explains a failure, and can try again or go back', async () => {
