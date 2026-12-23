@@ -289,7 +289,10 @@ const _FOLLOW_UP_RE =
 
 function parseOralOutput(text: string): OralQuestion[] {
   // Accept Q<n>: and Q<n>. as block delimiters.
-  const blocks = text.split(/\n\s*\n(?=Q\d+[:.])|\n(?=Q\d+[:.])/g).filter((b) => b.trim());
+  // Text before the first question, or without any, is not a question.
+  const blocks = text
+    .split(/\n\s*\n(?=Q\d+[:.])|\n(?=Q\d+[:.])/g)
+    .filter((b) => /^\s*Q\d+[:.]/.test(b));
   if (blocks.length === 0) return [];
 
   return blocks.map((block) => {

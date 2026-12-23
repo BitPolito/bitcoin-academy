@@ -108,6 +108,17 @@ describe('oral exam', () => {
     expect(screen.getByText('What if hashing got cheaper?')).toBeInTheDocument();
     expect(screen.queryByText('Two valid tips.')).not.toBeInTheDocument();
   });
+
+  it('shows an answer without questions, such as a refusal, as text', () => {
+    show('oral', 'The topic is not covered in the course material.');
+    expect(screen.getByText(/not covered in the course material/)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/type your answer/i)).not.toBeInTheDocument();
+  });
+
+  it('does not turn an introduction into a question', () => {
+    show('oral', `Here are your questions.\n\n${oral}`);
+    expect(screen.getAllByPlaceholderText(/type your answer/i)).toHaveLength(2);
+  });
 });
 
 describe('sources and other answers', () => {
