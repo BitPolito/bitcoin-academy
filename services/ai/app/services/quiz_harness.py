@@ -410,6 +410,9 @@ async def run(
         trace["calls_used"] += 1
 
         if repaired_question is None:
+            if _only_too_general(verdict):
+                accepted.append(question)
+                continue
             # A None from a repair generate must not trigger an extra critique call.
             trace["rejected"].append(_rejection(
                 stage="generate", chunk_id=target["chunk_id"],

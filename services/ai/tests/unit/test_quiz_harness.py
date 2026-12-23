@@ -319,7 +319,9 @@ async def test_run_retry_limit_reached_drops_the_question_with_reasons():
 @pytest.mark.parametrize("first, second, kept", [
     (["requires_course_material"], ["requires_course_material"], "repaired"),
     (["requires_course_material"], ["entailed"], "first"),
+    (["requires_course_material"], None, "first"),  # the repair wrote no question
     (["entailed"], ["requires_course_material"], "repaired"),
+    (["entailed"], None, None),
     (["entailed"], ["entailed", "requires_course_material"], None),
     (["requires_course_material", "duplicate"], ["critic unavailable"], None),
 ])
@@ -329,7 +331,7 @@ async def test_run_keeps_a_correct_question_that_general_knowledge_can_answer(fi
          patch("app.services.quiz_harness._generate_one", new_callable=AsyncMock) as mock_gen, \
          patch("app.services.quiz_harness._critique_one", new_callable=AsyncMock) as mock_crit:
         mock_plan.return_value = [{"chunk_id": "c1", "cognitive_level": "recall"}]
-        mock_gen.side_effect = [{**_QUESTION, "prompt": "first"}, {**_QUESTION, "prompt": "repaired"}]
+        mock_gen.side_effect = [{**_QUESTION, "prompt": "first"}, second and {**_QUESTION, "prompt": "repaired"}]
         mock_crit.side_effect = [{"passed": False, "failed_criteria": criteria} for criteria in (first, second)]
 
         result = await run("UTXO model", _CONTEXT, target_count=1)
