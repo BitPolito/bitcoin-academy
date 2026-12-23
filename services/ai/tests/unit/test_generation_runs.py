@@ -428,6 +428,30 @@ async def test_course_wide_generation_keeps_a_lesson_edited_by_hand(db, course):
     assert "Blocks hold transactions" in db.get(Lesson, "l2").content
 
 
+@pytest.mark.parametrize("edited_during_the_run", [False, True])
+async def test_a_named_lesson_is_replaced_unless_edited_during_the_run(db, course, edited_during_the_run):
+    def edit(lesson_id):
+        apply_action(db, "c", OutlineActionBody(action="rename_lesson", lesson_id=lesson_id, title="By hand"))
+        lesson = db.get(Lesson, lesson_id)
+        lesson.content = "By hand"
+        lesson.content_hash = lesson_service.compute_content_hash(lesson)
+        db.commit()
+        # The new title changes the hash, so the cache alone would not protect the text.
+        apply_action(db, "c", OutlineActionBody(action="rename_lesson", lesson_id=lesson_id, title="Again"))
+
+    def answer(prompt, schema, **_kwargs):
+        if edited_during_the_run and db.get(Lesson, "l2").content != "By hand":
+            edit("l2")
+        return _PASS if "faithful" in schema["properties"] else _CONTENT
+
+    if not edited_during_the_run:
+        edit("l2")
+    await _generate_content(db, side_effect=answer, lesson_ids=["l1", "l2"])
+
+    assert "Blocks hold transactions" in db.get(Lesson, "l1").content
+    assert (db.get(Lesson, "l2").content == "By hand") is edited_during_the_run
+
+
 async def test_a_renamed_lesson_without_content_is_still_generated(db, course):
     apply_action(db, "c", OutlineActionBody(action="rename_lesson", lesson_id="l1", title="New title"))
     await _generate_content(db, _CONTENT, _PASS, _CONTENT, _PASS)

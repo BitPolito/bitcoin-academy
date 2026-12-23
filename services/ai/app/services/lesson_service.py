@@ -292,7 +292,8 @@ async def process_lesson(lesson_id: str, db: Session, replace_edited: bool = Fal
     The lesson is skipped if:
       - it no longer exists
       - its content_hash is unchanged (already generated from the same sources)
-      - its content was edited by hand, unless *replace_edited* is set
+      - its content was edited by hand, unless *replace_edited* is set and the edit is
+        older than the run
     """
     lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
     if lesson is None:
@@ -301,7 +302,9 @@ async def process_lesson(lesson_id: str, db: Session, replace_edited: bool = Fal
 
     initial_content = lesson.content
     title = lesson.title  # the row may be gone at the end
-    if lesson.is_human_modified and initial_content and not replace_edited:
+    # Naming a lesson clears its hash, and saving an edit during the run sets it again.
+    replace = replace_edited and lesson.content_hash is None
+    if lesson.is_human_modified and initial_content and not replace:
         logger.info("lesson %s: edited by hand — skipping", lesson_id)
         return "skipped"
 
