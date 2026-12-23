@@ -269,6 +269,27 @@ class TestTokenLifecycle:
 
         assert [r.status_code for r in responses] == [401, 401]
 
+    def test_redis_outage_is_a_retryable_error_not_a_crash(self, monkeypatch):
+        """Login and refresh cannot check lockout or revocation without Redis:
+        they must refuse, and say that the service is unavailable."""
+        refresh_token = _register("locktest@example.com")["tokens"]["refresh_token"]
+        down = MagicMock()
+        down.ttl.side_effect = RedisConnectionError("redis:6379 refused")
+        down.exists.side_effect = RedisTimeoutError("redis:6379 timed out")
+        monkeypatch.setattr(lockout_manager, "_redis", down)
+        monkeypatch.setattr(token_blacklist, "_redis", down)
+        safe_client = TestClient(app, raise_server_exceptions=False)
+
+        login = safe_client.post(
+            "/api/auth/login", json={"email": "locktest@example.com", "password": VALID_PASSWORD}
+        )
+        refresh = safe_client.post("/api/auth/refresh", json={"refresh_token": refresh_token})
+        monkeypatch.undo()
+
+        for response in (login, refresh):
+            assert response.status_code == 503, response.text
+            assert "6379" not in response.text
+
     def test_an_access_token_cannot_be_used_to_refresh(self):
         """Token types must not be interchangeable: an access token leaked from
         a log would otherwise mint unlimited new sessions."""

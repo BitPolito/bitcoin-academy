@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, Union
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger(__name__)
@@ -324,6 +325,17 @@ async def sqlalchemy_exception_handler(
     )
 
 
+async def redis_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Session and lockout checks need Redis: refuse the request, but as a retryable error."""
+    logger.error("Redis unavailable on %s: %s", request.url.path, exc)
+    return build_error_response(
+        message="The service is temporarily unavailable. Please retry.",
+        code="SERVICE_UNAVAILABLE",
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        request_id=get_request_id(request),
+    )
+
+
 async def generic_exception_handler(
     request: Request,
     exc: Exception,
@@ -424,6 +436,10 @@ def register_exception_handlers(app: Any) -> None:
 
     # SQLAlchemy database errors
     app.add_exception_handler(SQLAlchemyError, sqlalchemy_exception_handler)
+
+    # Redis outage
+    app.add_exception_handler(RedisConnectionError, redis_exception_handler)
+    app.add_exception_handler(RedisTimeoutError, redis_exception_handler)
 
     # FastAPI HTTP exceptions
     app.add_exception_handler(HTTPException, http_exception_handler)
