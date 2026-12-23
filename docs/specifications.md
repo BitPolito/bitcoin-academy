@@ -496,7 +496,9 @@ schema-validated model call. For a target of `N` questions, the harness runs:
    failed.
 4. **Repair** (up to `2N` calls) — a question that fails critique is
    regenerated once, with the failed criteria fed back as explicit feedback,
-   then re-critiqued; whatever that second verdict is, it is final.
+   then re-critiqued. A question whose only fault is that general knowledge can
+   answer it is kept: introductory lessons would have no quiz otherwise. Any other
+   failure is final.
 
 The loop is bounded by construction at `4*N + 1` calls (17 for the default
 `N=4`), never unbounded. Every returned question carries a resolvable source

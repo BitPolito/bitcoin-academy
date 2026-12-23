@@ -316,6 +316,29 @@ async def test_run_retry_limit_reached_drops_the_question_with_reasons():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first, second, kept", [
+    (["requires_course_material"], ["requires_course_material"], "repaired"),
+    (["requires_course_material"], ["entailed"], "first"),
+    (["entailed"], ["requires_course_material"], "repaired"),
+    (["entailed"], ["entailed", "requires_course_material"], None),
+    (["requires_course_material", "duplicate"], ["critic unavailable"], None),
+])
+async def test_run_keeps_a_correct_question_that_general_knowledge_can_answer(first, second, kept):
+    """The critic said so of every question on introductory lessons, which got no quiz."""
+    with patch("app.services.quiz_harness._plan_targets", new_callable=AsyncMock) as mock_plan, \
+         patch("app.services.quiz_harness._generate_one", new_callable=AsyncMock) as mock_gen, \
+         patch("app.services.quiz_harness._critique_one", new_callable=AsyncMock) as mock_crit:
+        mock_plan.return_value = [{"chunk_id": "c1", "cognitive_level": "recall"}]
+        mock_gen.side_effect = [{**_QUESTION, "prompt": "first"}, {**_QUESTION, "prompt": "repaired"}]
+        mock_crit.side_effect = [{"passed": False, "failed_criteria": criteria} for criteria in (first, second)]
+
+        result = await run("UTXO model", _CONTEXT, target_count=1)
+
+    assert [q["prompt"] for q in result["questions"]] == ([kept] if kept else [])
+    assert len(result["trace"]["rejected"]) == (0 if kept else 1)
+
+
+@pytest.mark.asyncio
 async def test_run_propagates_llm_disabled_at_plan_stage():
     with patch("app.services.quiz_harness._plan_targets", new_callable=AsyncMock) as mock_plan:
         mock_plan.side_effect = LlmDisabledError("disabled")

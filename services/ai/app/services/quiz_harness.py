@@ -282,6 +282,12 @@ async def _critique_one(
     return {"passed": not failed_criteria, "failed_criteria": failed_criteria}
 
 
+def _only_too_general(verdict: CritiqueVerdict) -> bool:
+    """A correct question that general knowledge can answer, as most are in an
+    introductory lesson. It is worth one repair, but better than no quiz."""
+    return bool(verdict["failed_criteria"] == ["requires_course_material"])
+
+
 HarnessResult = Dict[str, Any]
 
 DEFAULT_TARGET_COUNT = 4
@@ -328,7 +334,8 @@ async def run(
     Produces at most `target_count` questions, each one passing through at
     most two generate+critique rounds (an initial attempt and, on a failed
     critique, exactly one repair attempt built from the critique's
-    `failed_criteria`). The call budget is therefore bounded by
+    `failed_criteria`). A question whose only fault, after the repair, is that
+    general knowledge can answer it is kept. The call budget is therefore bounded by
     `4 * target_count + 1` (plan, plus up to generate+critique twice per
     target) — see `trace["calls_budget"]`.
 
@@ -417,6 +424,10 @@ async def run(
         if repaired_verdict["passed"]:
             accepted.append(repaired_question)
             trace["repaired"] += 1
+        elif _only_too_general(repaired_verdict):
+            accepted.append(repaired_question)
+        elif _only_too_general(verdict):
+            accepted.append(question)
         else:
             trace["rejected"].append(_rejection(
                 stage="critique", chunk_id=target["chunk_id"],
