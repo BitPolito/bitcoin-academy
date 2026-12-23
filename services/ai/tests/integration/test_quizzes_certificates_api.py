@@ -9,7 +9,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.core.config import create_access_token
-from app.db.models import Certificate, Lesson, Quiz, QuizScope, UserRole
+from app.db.models import (
+    Certificate,
+    Chapter,
+    Lesson,
+    Quiz,
+    QuizAttempt,
+    QuizScope,
+    UserRole,
+)
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk, EvidencePack
 from app.services.quiz_generation import persist_quiz
 from app.services.study_service import DispatchResult, SourceChunk
@@ -221,6 +229,114 @@ class TestGetQuiz:
         for question in resp.json()["questions"]:
             for opt in question["options"]:
                 assert "is_correct" not in opt
+
+
+def _lesson_quiz(db, lesson):
+    return persist_quiz(
+        db, _QUESTIONS, scope=QuizScope.LESSON, title="Lesson quiz", lesson_id=lesson.id
+    )
+
+
+def _hide(db, lesson, level) -> None:
+    target = lesson if level == "lesson" else db.get(Chapter, lesson.chapter_id)
+    target.status = "draft"
+    db.commit()
+
+
+class TestLessonQuizForStudents:
+    @pytest.mark.integration
+    def test_requires_auth(self, client, db):
+        _, lessons = make_course_with_lessons(db)
+        _lesson_quiz(db, lessons[0])
+        assert client.get(f"/api/lessons/{lessons[0].id}/quiz").status_code == 401
+
+    @pytest.mark.integration
+    def test_student_takes_the_quiz_without_seeing_the_answers(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        quiz = _lesson_quiz(db, lessons[0])
+
+        body = client.get(f"/api/lessons/{lessons[0].id}/quiz", headers=_auth(user.id)).json()
+
+        assert body["id"] == quiz.id
+        question = body["questions"][0]
+        assert question["prompt"] == "What is a UTXO?"
+        assert set(question) == {"id", "prompt", "qtype", "order_index", "options"}
+        assert all(set(option) == {"id", "label"} for option in question["options"])
+
+        right = next(o for o in question["options"] if "unspent" in o["label"])
+        attempt = client.post(
+            f"/api/quizzes/{body['id']}/attempts",
+            json={"answers": {question["id"]: right["id"]}},
+            headers=_auth(user.id),
+        )
+        assert attempt.json()["score_pct"] == 100
+
+    @pytest.mark.integration
+    def test_newest_quiz_is_served_after_regeneration(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        old = _lesson_quiz(db, lessons[0])
+        db.add(QuizAttempt(quiz_id=old.id, user_id=user.id))  # keeps the old version
+        db.commit()
+        new = _lesson_quiz(db, lessons[0])
+
+        body = client.get(f"/api/lessons/{lessons[0].id}/quiz", headers=_auth(user.id)).json()
+
+        assert body["id"] == new.id
+
+    @pytest.mark.integration
+    def test_404_when_the_lesson_has_no_quiz(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        resp = client.get(f"/api/lessons/{lessons[0].id}/quiz", headers=_auth(user.id))
+        assert resp.status_code == 404
+
+
+class TestUnpublishedQuizzes:
+    @pytest.mark.integration
+    @pytest.mark.parametrize("level", ["lesson", "chapter"])
+    def test_lesson_quiz_is_hidden_from_students_only(self, client, db, level):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        quiz = _lesson_quiz(db, lessons[0])
+        _hide(db, lessons[0], level)
+
+        for url in (f"/api/lessons/{lessons[0].id}/quiz", f"/api/quizzes/{quiz.id}"):
+            assert client.get(url, headers=_auth(user.id)).status_code == 404
+            assert client.get(url, headers=_auth(user.id, "instructor")).status_code == 200
+
+    @pytest.mark.integration
+    def test_hidden_quiz_cannot_be_attempted_to_read_its_answers(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        quiz = _lesson_quiz(db, lessons[0])
+        _hide(db, lessons[0], "lesson")
+
+        resp = client.post(
+            f"/api/quizzes/{quiz.id}/attempts",
+            json={"answers": {"any": "any"}},
+            headers=_auth(user.id),
+        )
+
+        assert resp.status_code == 404
+        assert "correct_option_id" not in resp.text
+        assert db.query(QuizAttempt).count() == 0
+
+    @pytest.mark.integration
+    def test_test_of_a_draft_chapter_is_hidden_from_students_only(self, client, db):
+        user = make_user(db)
+        _, lessons = make_course_with_lessons(db)
+        _lesson_quiz(db, lessons[0])
+        chapter_id = lessons[0].chapter_id
+        built = client.post(
+            f"/api/chapters/{chapter_id}/test/generate", headers=_auth(user.id, "instructor")
+        ).json()
+        _hide(db, lessons[0], "chapter")
+
+        for url in (f"/api/chapters/{chapter_id}/test", f"/api/quizzes/{built['quiz_id']}"):
+            assert client.get(url, headers=_auth(user.id)).status_code == 404
+            assert client.get(url, headers=_auth(user.id, "instructor")).status_code == 200
 
 
 class TestSubmitQuiz:

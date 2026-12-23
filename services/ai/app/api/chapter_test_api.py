@@ -14,6 +14,8 @@ from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.quizzes_api import require_visible_quiz
+from app.core.config import TokenPayload
 from app.core.errors import NotFoundError, ValidationError_
 from app.db.models import Chapter, OptionChoice, Question, UserRole
 from app.db.session import get_db
@@ -104,7 +106,7 @@ def generate_chapter_test(
 def get_chapter_test(
     chapter_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: TokenPayload = Depends(get_current_user),
 ):
     chapter = db.query(Chapter).filter(Chapter.id == chapter_id).first()
     if chapter is None:
@@ -114,7 +116,10 @@ def get_chapter_test(
     if chapter_test is None:
         raise NotFoundError("ChapterTest", chapter_id)
 
-    quiz = chapter_test_service.get_chapter_test_quiz(db, chapter_test)
-    if quiz is None:
-        raise NotFoundError("ChapterTest", chapter_id)
+    quiz = require_visible_quiz(
+        chapter_test_service.get_chapter_test_quiz(db, chapter_test),
+        current_user,
+        "ChapterTest",
+        chapter_id,
+    )
     return _to_out(chapter_test, quiz, db)
