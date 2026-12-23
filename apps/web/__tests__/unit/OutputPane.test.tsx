@@ -147,6 +147,24 @@ describe('OutputPane', () => {
       );
     });
 
+    it('keeps the history of a long chat within the limits of the API', async () => {
+      mockSend.mockImplementation(async () => {});
+      const stored = Array.from({ length: 12 }, (_, i) => ({
+        role: i % 2 ? 'assistant' : 'user',
+        content: `${i} `.padEnd(2500, 'x'),
+      }));
+      localStorage.setItem('study:course-123', JSON.stringify(stored));
+
+      render(<OutputPane {...defaultProps} />);
+      await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'And then?{Enter}');
+
+      const history = mockSend.mock.calls[0][5] ?? [];
+      expect(history).toHaveLength(10);
+      expect(history[0].content).toMatch(/^2 /);
+      expect(history[9].content).toMatch(/^11 /);
+      expect(history.every((entry) => entry.content.length === 2000)).toBe(true);
+    });
+
     it('calls sendChatMessageStream with correct courseId and accessToken', async () => {
       mockSend.mockImplementation(async () => {});
 
