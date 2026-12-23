@@ -56,7 +56,7 @@ extracted text, page/slide segmentation, document hierarchy, source anchors, and
 for downstream chunking, retrieval, and source-grounded UI.
 
 **Implementation.** `pymupdf4llm` (PDF, page-chunked), `python-pptx` (per slide) and DOCX parsers
-feed a normalisation stage. Parser-specific artefacts (LaTeX running headers, typesetting noise,
+feed a normalisation stage. Tables in all three formats are kept in document order as Markdown rows. Parser-specific artefacts (LaTeX running headers, typesetting noise,
 OCR noise) are cleaned. Docling is available as an opt-in parser — see requirement 25.
 
 ---

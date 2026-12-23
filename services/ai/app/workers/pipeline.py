@@ -324,6 +324,12 @@ def parse_pdf_pages(file_path: str) -> tuple[list[dict], int]:
     return pages, page_count
 
 
+def _table_rows(table: Any) -> list[str]:
+    """Markdown rows of a python-pptx or python-docx table, keeping empty cells aligned."""
+    rows = ([" ".join(cell.text.split()) for cell in row.cells] for row in table.rows)
+    return ["| " + " | ".join(cells) + " |" for cells in rows if any(cells)]
+
+
 def _extract_pptx_shape_text(
     shapes: Iterable[Any], skip_shape_id: int | None = None
 ) -> list[str]:
@@ -337,10 +343,7 @@ def _extract_pptx_shape_text(
             if text:
                 parts.append(text)
         elif shape.has_table:
-            for row in shape.table.rows:
-                cells = [" ".join(cell.text.split()) for cell in row.cells]
-                if any(cells):
-                    parts.append("| " + " | ".join(cells) + " |")
+            parts.extend(_table_rows(shape.table))
         elif hasattr(shape, "shapes"):
             parts.extend(_extract_pptx_shape_text(shape.shapes, skip_shape_id=skip_shape_id))
     return parts
@@ -383,10 +386,16 @@ def parse_pptx_pages(file_path: str) -> tuple[list[dict], int]:
 def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
     """python-docx → singola entry [{page=1, text}] (nessun page count affidabile)."""
     from docx import Document
+    from docx.table import Table
 
     doc = Document(file_path)
     lines = []
-    for para in doc.paragraphs:
+    for para in doc.iter_inner_content():
+        if isinstance(para, Table):
+            rows = _table_rows(para)
+            if rows:
+                lines.append("\n".join(rows))
+            continue
         if not para.text.strip():
             continue
         style_name = (para.style.name or "") if para.style is not None else ""
