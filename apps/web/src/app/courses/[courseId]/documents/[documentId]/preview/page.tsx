@@ -92,10 +92,12 @@ function ViewerPane({
   chunks,
   activeIndex,
   fallbackText,
+  emptyMessage,
 }: {
   chunks: ApiPreviewChunk[];
   activeIndex: number;
   fallbackText: string | null;
+  emptyMessage: string;
 }) {
   const activeRef = useRef<HTMLDivElement | null>(null);
 
@@ -114,7 +116,7 @@ function ViewerPane({
           <div className="flex items-center justify-center h-full">
             <div className="text-center">
               <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
-              <p className="font-mono text-[11px] opacity-60">No content available yet.</p>
+              <p className="font-mono text-[11px] opacity-60">{emptyMessage}</p>
             </div>
           </div>
         )}
@@ -184,7 +186,7 @@ function ChunkBrowser({
       </div>
       {chunks.length === 0 ? (
         <div className="flex-1 flex items-center justify-center">
-          <p className="font-mono text-[11px] opacity-50 text-center px-4">No chunks indexed</p>
+          <p className="font-mono text-[11px] opacity-50 text-center px-4">No chunks to show</p>
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto ws-scroll p-2 space-y-1">
@@ -262,7 +264,7 @@ function PreviewContent() {
   const [preview, setPreview] = useState<DocumentPreviewView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeIndex, setActiveIndex] = useState(pageParam - 1);
+  const [activeIndex, setActiveIndex] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>('chunks');
   const didSetInitialView = useRef(false);
 
@@ -292,17 +294,8 @@ function PreviewContent() {
     }
   }, [preview]);
 
-  // Sync ?page= to activeIndex once chunks are loaded.
-  useEffect(() => {
-    if (preview?.sampleChunks) {
-      if (preview.filename.toLowerCase().endsWith('.pptx')) {
-        setActiveIndex(0);
-        return;
-      }
-      const clamped = Math.min(pageParam - 1, preview.sampleChunks.length - 1);
-      setActiveIndex(Math.max(0, clamped));
-    }
-  }, [preview, pageParam]);
+  // The server sends only the chunks of a cited page or slide, so the first one is on it.
+  useEffect(() => setActiveIndex(0), [preview]);
 
   if (loading) return <Spinner />;
 
@@ -422,6 +415,11 @@ function PreviewContent() {
               chunks={chunks}
               activeIndex={activeIndex}
               fallbackText={preview.extractedTextPreview}
+              emptyMessage={
+                sourcePage
+                  ? `No extracted text for page ${sourcePage}.`
+                  : 'No content available yet.'
+              }
             />
           </div>
           <div className="col-span-3">

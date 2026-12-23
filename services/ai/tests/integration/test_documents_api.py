@@ -11,13 +11,14 @@ The pipeline background task is patched so tests remain fast and deterministic.
 Real file bytes from docs/src/ are used for the upload payload.
 """
 import io
+import json
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from app.core.config import create_access_token
-from app.db.models import UserRole
+from app.db.models import ChunkParent, CourseDocument, DocumentStatus, UserRole
 from tests.conftest import make_course_with_lessons, make_user
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -305,3 +306,35 @@ def test_delete_document(client, db, auth_headers):
 def test_delete_nonexistent_returns_404(client, db, auth_headers):
     resp = client.delete("/api/documents/nonexistent-id", headers=auth_headers)
     assert resp.status_code == 404
+
+
+@pytest.mark.integration
+def test_pdf_preview_shows_the_cited_page(client, db, auth_headers):
+    """A citation can point past the sample, which holds only the first five chunks."""
+    course, _ = make_course_with_lessons(db)
+    sample = [{"text": "Introduction", "label": "p. 1", "section": ""}]
+    db.add(CourseDocument(
+        id="book", course_id=course.id, filename="Book.PDF", size=1,
+        status=DocumentStatus.READY, extracted_text_preview="Introduction",
+        sample_chunks_json=json.dumps(sample),
+    ))
+    for page, text in [(1, "Introduction"), (40, "Mining rewards")]:
+        db.add(ChunkParent(
+            id=f"book_{page}", doc_id="book", course_id=course.id, text=text,
+            citation_label=f"p. {page}", citation_page=page, citation_section="",
+        ))
+    db.commit()
+
+    def preview(query: str) -> dict:
+        response = client.get(f"/api/documents/book/preview{query}", headers=auth_headers)
+        assert response.status_code == 200
+        return response.json()
+
+    assert preview("")["sample_chunks"] == sample
+    assert preview("?page=40")["sample_chunks"] == [
+        {"text": "Mining rewards", "label": "p. 40", "section": ""}
+    ]
+    empty = preview("?page=41")
+    assert empty["sample_chunks"] == []
+    # The text preview is the start of the document, not of the cited page.
+    assert empty["extracted_text_preview"] is None

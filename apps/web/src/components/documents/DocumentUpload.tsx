@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useSession } from 'next-auth/react';
 import {
   uploadDocumentWithProgress,
   fetchDocumentStatus,
@@ -65,6 +66,9 @@ interface DocumentUploadProps {
   onUploadComplete?: () => void;
 }
 
+/** Read through a ref: a job can outlive the access token it started with. */
+type CurrentSession = RefObject<{ accessToken?: string; renew: () => Promise<unknown> }>;
+
 // ── Validation ─────────────────────────────────────────────────────────────
 
 function isSupportedType(file: File): boolean {
@@ -82,13 +86,54 @@ function validateFile(file: File): string | null {
 
 // ── Standalone async runners (no stale closures) ───────────────────────────
 
+/** Follow a document until it is processed, fails, or `isActive` turns false. */
+async function followProcessing(
+  docId: string,
+  session: CurrentSession,
+  patch: (p: Partial<UploadJob>) => void,
+  isActive: () => boolean
+): Promise<void> {
+  let refused = false;
+  for (let i = 0; i < 120; i++) {
+    if (!isActive()) return;
+    try {
+      const s = await fetchDocumentStatus(docId, session.current.accessToken);
+      refused = false;
+      patch({ processingStage: s.processing_stage });
+      if (s.status === 'ready') {
+        patch({ status: 'indexed' });
+        return;
+      }
+      if (s.status === 'error') {
+        patch({
+          status: 'failed',
+          errorKind: 'processing',
+          errorMessage: s.error_message ?? 'Processing failed',
+        });
+        return;
+      }
+    } catch (err) {
+      // Processing continues on the server through an outage: only a refusal is final.
+      if (err instanceof ApiError && err.status < 500) {
+        if (err.status !== 401 || refused) throw err;
+        // The access token may have expired: renew it once before giving up.
+        refused = true;
+        await session.current.renew();
+      }
+    }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+  patch({ status: 'failed', errorKind: 'timeout', errorMessage: 'Processing timed out' });
+}
+
 async function runUpload(
   jobId: string,
   file: File,
   documentType: string,
   courseId: string,
-  accessToken: string | undefined,
+  session: CurrentSession,
   setJobs: React.Dispatch<React.SetStateAction<UploadJob[]>>,
+  isActive: () => boolean,
   onRelease: () => void,
   onComplete?: () => void
 ): Promise<void> {
@@ -96,35 +141,15 @@ async function runUpload(
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...p } : j)));
 
   try {
-    const doc = await uploadDocumentWithProgress(courseId, file, accessToken, documentType, (pct) =>
-      patch({ uploadPct: pct })
+    const doc = await uploadDocumentWithProgress(
+      courseId,
+      file,
+      session.current.accessToken,
+      documentType,
+      (pct) => patch({ uploadPct: pct })
     );
     patch({ docId: doc.id, status: 'processing', uploadPct: 100 });
-
-    for (let i = 0; i < 120; i++) {
-      try {
-        const s = await fetchDocumentStatus(doc.id, accessToken);
-        patch({ processingStage: s.processing_stage });
-        if (s.status === 'ready') {
-          patch({ status: 'indexed' });
-          onComplete?.();
-          return;
-        }
-        if (s.status === 'error') {
-          patch({
-            status: 'failed',
-            errorKind: 'processing',
-            errorMessage: s.error_message ?? 'Processing failed',
-          });
-          onComplete?.();
-          return;
-        }
-      } catch (err) {
-        if (!(err instanceof ApiError && err.status >= 500)) throw err;
-      }
-      await new Promise((r) => setTimeout(r, 5000));
-    }
-    patch({ status: 'failed', errorKind: 'timeout', errorMessage: 'Processing timed out' });
+    await followProcessing(doc.id, session, patch, isActive);
     onComplete?.();
   } catch (err) {
     patch({
@@ -140,8 +165,9 @@ async function runUpload(
 async function runRetry(
   jobId: string,
   docId: string,
-  accessToken: string | undefined,
+  session: CurrentSession,
   setJobs: React.Dispatch<React.SetStateAction<UploadJob[]>>,
+  isActive: () => boolean,
   onComplete?: () => void
 ): Promise<void> {
   setJobs((prev) =>
@@ -163,41 +189,16 @@ async function runRetry(
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...p } : j)));
 
   try {
-    await retryDocument(docId, accessToken);
-
-    for (let i = 0; i < 120; i++) {
-      try {
-        const s = await fetchDocumentStatus(docId, accessToken);
-        patch({ processingStage: s.processing_stage });
-        if (s.status === 'ready') {
-          patch({ status: 'indexed' });
-          onComplete?.();
-          return;
-        }
-        if (s.status === 'error') {
-          patch({
-            status: 'failed',
-            errorKind: 'processing',
-            errorMessage: s.error_message ?? 'Processing failed',
-          });
-          onComplete?.();
-          return;
-        }
-      } catch (err) {
-        if (!(err instanceof ApiError && err.status >= 500)) throw err;
-      }
-      await new Promise((r) => setTimeout(r, 5000));
-    }
-    patch({ status: 'failed', errorKind: 'timeout', errorMessage: 'Processing timed out' });
-    onComplete?.();
+    await retryDocument(docId, session.current.accessToken);
+    await followProcessing(docId, session, patch, isActive);
   } catch (err) {
     patch({
       status: 'failed',
       errorKind: 'processing',
       errorMessage: err instanceof Error ? err.message : 'Retry failed',
     });
-    onComplete?.();
   }
+  onComplete?.();
 }
 
 // ── JobRow ─────────────────────────────────────────────────────────────────
@@ -377,6 +378,20 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
   const inputRef = useRef<HTMLInputElement>(null);
   const activeRef = useRef(0);
   const pendingRef = useRef<Array<() => void>>([]);
+  const mountedRef = useRef(true);
+  const { update: renew } = useSession();
+  const sessionRef = useRef({ accessToken, renew });
+  useEffect(() => {
+    sessionRef.current = { accessToken, renew };
+  }, [accessToken, renew]);
+  const isMounted = useCallback(() => mountedRef.current, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const release = useCallback(() => {
     activeRef.current--;
@@ -438,22 +453,31 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
             file,
             documentType,
             courseId,
-            accessToken,
+            sessionRef,
             setJobs,
+            isMounted,
             release,
             onUploadComplete
           );
         });
       }
     },
-    [selectedType, courseId, accessToken, enqueue, release, onUploadComplete, showToast]
+    [
+      selectedType,
+      courseId,
+      enqueue,
+      release,
+      isMounted,
+      onUploadComplete,
+      showToast,
+    ]
   );
 
   const handleRetry = useCallback(
     (jobId: string, docId: string) => {
-      void runRetry(jobId, docId, accessToken, setJobs, onUploadComplete);
+      void runRetry(jobId, docId, sessionRef, setJobs, isMounted, onUploadComplete);
     },
-    [accessToken, onUploadComplete]
+    [isMounted, onUploadComplete]
   );
 
   const dismissJob = useCallback((jobId: string) => {

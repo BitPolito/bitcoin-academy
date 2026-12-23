@@ -166,6 +166,30 @@ describe('LoginPage', () => {
       });
     });
 
+    it.each([
+      ['https://evil.example/phish', '/courses'],
+      ['//evil.example', '/courses'],
+      ['/\\evil.example', '/courses'],
+      ['/\t/evil.example', '/courses'],
+      ['javascript:alert(1)', '/courses'],
+      ['http://', '/courses'],
+      ['/x/..//evil.example', '/courses'],
+      ['/courses/c1/study?q=utxo', '/courses/c1/study?q=utxo'],
+      ['http://localhost/courses/c1', '/courses/c1'],
+    ])('after login, callbackUrl %j leads to %s', async (callbackUrl, target) => {
+      mockSearchParams.get.mockImplementation((key: string) =>
+        key === 'callbackUrl' ? callbackUrl : null
+      );
+      (signIn as jest.Mock).mockResolvedValue({ ok: true });
+      render(<LoginPage />);
+
+      fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'test@example.com' } });
+      fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'Password123' } });
+      fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+
+      await waitFor(() => expect(mockRouter.push).toHaveBeenCalledWith(target));
+    });
+
     it('displays error message on failed login', async () => {
       (signIn as jest.Mock).mockResolvedValue({ ok: false, error: 'CredentialsSignin' });
 

@@ -15,8 +15,12 @@ async function refreshAccessToken(token: JWT): Promise<JWT> {
       body: JSON.stringify({ refresh_token: token.refreshToken }),
     });
 
+    if (!res.ok) {
+      // Only a refusal ends the session: after an outage the next session read tries again.
+      const isTemporary = res.status >= 500 || res.status === 429;
+      return isTemporary ? token : { ...token, error: 'RefreshAccessTokenError' };
+    }
     const data = await res.json();
-    if (!res.ok) throw data;
 
     return {
       ...token,
@@ -26,7 +30,7 @@ async function refreshAccessToken(token: JWT): Promise<JWT> {
       error: undefined,
     };
   } catch {
-    return { ...token, error: 'RefreshAccessTokenError' };
+    return token;
   }
 }
 
@@ -75,8 +79,9 @@ export const authOptions: AuthOptions = {
                 error.error?.code === 'ACCOUNT_LOCKED' ? 'AccountLocked' : 'TooManyRequests'
               );
             }
-            const error = await res.json().catch(() => ({}));
-            throw new Error(error.detail || 'Invalid email or password');
+            // NextAuth reports null as CredentialsSignin, the code the login page explains.
+            if (res.status === 401) return null;
+            throw new Error('Authentication failed');
           }
 
           const data = await res.json();

@@ -1,0 +1,192 @@
+/** Document preview: PDF or extracted chunks, opened at the cited page or slide. */
+import '@testing-library/jest-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useSession } from 'next-auth/react';
+
+import DocumentPreviewPage from '@/app/courses/[courseId]/documents/[documentId]/preview/page';
+import { getDocumentPreviewView } from '@/lib/api/documents';
+
+const push = jest.fn();
+let query = '';
+jest.mock('next/navigation', () => ({
+  useParams: () => ({ courseId: 'c1', documentId: 'd1' }),
+  useRouter: () => ({ push }),
+  useSearchParams: () => new URLSearchParams(query),
+}));
+jest.mock('next-auth/react', () => ({ useSession: jest.fn() }));
+jest.mock('@/lib/api/documents', () => ({ getDocumentPreviewView: jest.fn() }));
+// The PDF viewer has its own tests; here only the page it is asked for matters.
+jest.mock('@/components/documents/PdfPreview', () => ({
+  PdfPreview: ({ documentId, page }: { documentId: string; page: number }) => (
+    <div>{`PDF ${documentId} page ${page}`}</div>
+  ),
+}));
+
+const mockPreview = getDocumentPreviewView as jest.Mock;
+const chunk = (n: number, section: string | null) => ({ text: `Text ${n}`, label: null, section });
+const preview = (over = {}) => ({
+  id: 'd1',
+  filename: 'notes.md',
+  extractedTextPreview: null,
+  pageCount: null,
+  chunkCount: 3,
+  sections: null,
+  sampleChunks: [chunk(1, 'Keys'), chunk(2, 'Keys'), chunk(3, 'Blocks & fees')],
+  ...over,
+});
+const position = () => screen.getByText(/^\d+ \/ \d+$/).textContent;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  query = '';
+  window.HTMLElement.prototype.scrollIntoView = jest.fn();
+  (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'tok' } } });
+  mockPreview.mockReset().mockResolvedValue(preview());
+});
+
+describe('text documents', () => {
+  it('moves through the chunks and stops at both ends', async () => {
+    render(<DocumentPreviewPage />);
+    const previous = await screen.findByLabelText('Previous chunk');
+    const next = screen.getByLabelText('Next chunk');
+    expect(position()).toBe('1 / 3');
+    expect(previous).toBeDisabled();
+
+    fireEvent.click(next);
+    fireEvent.click(next);
+    expect(position()).toBe('3 / 3');
+    expect(next).toBeDisabled();
+    fireEvent.click(previous);
+    expect(position()).toBe('2 / 3');
+  });
+
+  it('jumps to a section and studies it', async () => {
+    render(<DocumentPreviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Blocks & fees' }));
+    expect(position()).toBe('3 / 3');
+
+    const explain = new URL(
+      screen.getByRole('link', { name: /explain/ }).getAttribute('href')!,
+      'http://x'
+    );
+    expect(explain.pathname).toBe('/courses/c1/study');
+    expect(explain.searchParams.get('q')).toBe('Explain: Blocks & fees');
+    expect(explain.searchParams.get('action')).toBe('explain');
+    expect(screen.getByRole('link', { name: /quiz/ })).toHaveAttribute(
+      'href',
+      expect.stringContaining('action=quiz')
+    );
+  });
+
+  it('opens a chunk from the chunk list', async () => {
+    render(<DocumentPreviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /Chunk 2/ }));
+    expect(position()).toBe('2 / 3');
+  });
+
+  it('has no PDF view', async () => {
+    render(<DocumentPreviewPage />);
+    expect(await screen.findByText('notes.md')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'PDF' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['The raw text', 'The raw text'],
+    [null, 'No content available yet.'],
+  ])('without chunks, shows the extracted text %j', async (extractedTextPreview, shown) => {
+    mockPreview.mockResolvedValue(preview({ sampleChunks: null, extractedTextPreview }));
+    render(<DocumentPreviewPage />);
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Next chunk')).not.toBeInTheDocument();
+  });
+});
+
+describe('PDF documents', () => {
+  beforeEach(() => mockPreview.mockResolvedValue(preview({ filename: 'Book.PDF', pageCount: 9 })));
+
+  it('opens the original at the cited page and can switch to the chunks', async () => {
+    query = 'page=5';
+    render(<DocumentPreviewPage />);
+    expect(await screen.findByText('PDF d1 page 5')).toBeInTheDocument();
+    expect(screen.getByText('9 pages · 3 chunks')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chunks' }));
+    expect(screen.queryByText('PDF d1 page 5')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Next chunk')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+    expect(screen.getByText('PDF d1 page 5')).toBeInTheDocument();
+  });
+
+  it('highlights a chunk of the cited page', async () => {
+    query = 'page=40';
+    mockPreview.mockResolvedValue(
+      preview({
+        filename: 'Book.pdf',
+        sampleChunks: [
+          { text: 'Mining rewards', label: 'p. 40', section: null },
+          { text: 'Halving', label: 'p. 40', section: null },
+        ],
+      })
+    );
+    render(<DocumentPreviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Chunks' }));
+    expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', 40);
+    expect(position()).toBe('1 / 2');
+  });
+
+  it('says when the cited page has no text', async () => {
+    query = 'page=40';
+    mockPreview.mockResolvedValue(preview({ filename: 'Book.pdf', sampleChunks: [] }));
+    render(<DocumentPreviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Chunks' }));
+    expect(screen.getByText('No extracted text for page 40.')).toBeInTheDocument();
+  });
+
+  it.each(['page=0', 'page=-2', 'page=1.5', 'page=abc', 'page=99999999999', ''])(
+    'opens the first page for %j',
+    async (value) => {
+      query = value;
+      render(<DocumentPreviewPage />);
+      expect(await screen.findByText('PDF d1 page 1')).toBeInTheDocument();
+      expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', undefined);
+    }
+  );
+});
+
+it.each(['slide=7', 'page=7'])('asks the server for the cited slide (%s)', async (value) => {
+  query = value;
+  mockPreview.mockResolvedValue(
+    preview({
+      filename: 'deck.pptx',
+      sampleChunks: [
+        { text: 'Lightning', label: 'Slide 7', section: null },
+        { text: 'Channels', label: 'Slide 7', section: null },
+      ],
+    })
+  );
+  render(<DocumentPreviewPage />);
+  expect((await screen.findAllByText('Slide 7')).length).toBeGreaterThan(0);
+  expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', 7);
+  await waitFor(() => expect(position()).toBe('1 / 2'));
+});
+
+it('explains a failure, and can try again or go back', async () => {
+  mockPreview.mockRejectedValueOnce(new Error('Document not found'));
+  render(<DocumentPreviewPage />);
+  expect(await screen.findByText('Document not found')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('← Back'));
+  expect(push).toHaveBeenCalledWith('/courses/c1');
+
+  fireEvent.click(screen.getByText('Retry'));
+  expect(await screen.findByText('notes.md')).toBeInTheDocument();
+});
+
+it('waits for the session before asking for a protected document', async () => {
+  (useSession as jest.Mock).mockReturnValue({ data: null });
+  const { rerender } = render(<DocumentPreviewPage />);
+  expect(mockPreview).not.toHaveBeenCalled();
+  (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'tok' } } });
+  rerender(<DocumentPreviewPage />);
+  await waitFor(() => expect(mockPreview).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText('notes.md')).toBeInTheDocument();
+});

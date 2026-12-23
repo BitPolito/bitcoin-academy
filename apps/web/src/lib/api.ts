@@ -46,7 +46,7 @@ export function errorMessageFromBody(body: unknown): string | null {
   return null;
 }
 
-async function handleResponse<T>(response: Response): Promise<T> {
+export async function handleResponse<T>(response: Response): Promise<T> {
   if (response.status === 429) {
     throw new ApiError(429, 'Troppe richieste — riprova tra qualche secondo');
   }

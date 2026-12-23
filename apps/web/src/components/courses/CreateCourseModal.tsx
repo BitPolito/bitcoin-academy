@@ -16,6 +16,9 @@ export function CreateCourseModal({ onClose, onCreate }: CreateCourseModalProps)
 
   useEffect(() => {
     inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
     }
