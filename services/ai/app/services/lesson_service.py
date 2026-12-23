@@ -32,6 +32,9 @@ from app.db.models import (
     QuizScope,
 )
 from app.services import quiz_generation
+from app.services.generation_run_service import ends_run
+from app.services.generation_run_service import update_run as _update_run
+from app.services.outline_staleness_service import accept_item, clear_resolved, source_snapshot
 from app.services.qvac_structured import (
     LlmDisabledError,
     StructuredGenerationError,
@@ -196,24 +199,6 @@ def _load_context(lesson: Lesson, db: Session) -> Tuple[List[str], List[Dict[str
     return used_ids, context_items
 
 
-def _now_iso() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _update_run(run: GenerationRun, db: Session, status: str, stage: Optional[str] = None, error: Optional[str] = None) -> None:
-    run.status = status
-    if stage is not None:
-        run.stage = stage
-    if error is not None:
-        run.error_message = error
-    if status == GenerationRunStatus.RUNNING and run.started_at is None:
-        run.started_at = _now_iso()
-    if status in (GenerationRunStatus.DONE, GenerationRunStatus.ERROR):
-        run.finished_at = _now_iso()
-    db.commit()
-
-
 # ---------------------------------------------------------------------------
 # Content generation
 # ---------------------------------------------------------------------------
@@ -296,12 +281,15 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
 
     Returns the final lesson status: "published", "needs_review", or "skipped".
     The lesson is skipped if:
-      - it has no source refs (can't generate grounded content)
+      - it no longer exists
       - its content_hash is unchanged (already generated from the same sources)
     """
     lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
     if lesson is None:
-        raise ValueError(f"Lesson {lesson_id} not found")
+        logger.info("lesson %s: deleted since the run started — skipping", lesson_id)
+        return "skipped"
+
+    initial_content = lesson.content
 
     # ---- Cache check ----
     current_hash = compute_content_hash(lesson)
@@ -376,6 +364,12 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     faithful = faithful and not issues
     final_status = "published" if faithful else "needs_review"
 
+    # The model takes minutes: someone may have written or deleted the lesson meanwhile.
+    stored = db.query(Lesson.content).filter(Lesson.id == lesson_id).first()
+    if stored is None or stored.content != initial_content:
+        logger.info("lesson %s: changed during generation — keeping the stored version", lesson_id)
+        return "skipped"
+
     # ---- Persist content ----
     if issues:
         issues_lines = "\n".join(f"- {iss}" for iss in issues)
@@ -384,11 +378,10 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     lesson.content = full_content
     lesson.content_hash = current_hash
     lesson.status = final_status
-    from app.services.outline_staleness_service import source_snapshot
     lesson.source_snapshot_json = json.dumps(source_snapshot(db, used_ids))
-    lesson.is_stale = False
-    lesson.stale_reason = None
-    lesson.stale_at = None
+    if lesson.is_stale:
+        accept_item(lesson)
+        clear_resolved(db, lesson.chapter.course_id)
     db.commit()
 
     # ---- Quiz ----
@@ -399,6 +392,7 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     except LlmDisabledError:
         raise
     except Exception as exc:
+        db.rollback()  # otherwise the next commit would save half a quiz
         logger.warning("lesson %s: quiz generation failed: %s", lesson_id, exc)
 
     logger.info(
@@ -415,6 +409,7 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
 # Course-level orchestrator
 # ---------------------------------------------------------------------------
 
+@ends_run
 async def generate_course_content(
     course_id: str,
     db: Session,
@@ -427,8 +422,9 @@ async def generate_course_content(
     its content_hash cleared first — this is the "regenerate this lesson"
     path from the review UI, and must bypass the cache-hit skip in
     process_lesson() or a re-request would be a silent no-op. Without
-    lesson_ids, all draft lessons in the course are processed (the initial
-    generation path from POST /content/generate).
+    lesson_ids, all draft lessons in the course are processed except those
+    with content edited by hand (the initial generation path from
+    POST /content/generate).
 
     Updates GenerationRun status/stage at each step for frontend polling.
     """
@@ -450,21 +446,31 @@ async def generate_course_content(
             lesson.content_hash = None
         db.commit()
     else:
-        lessons = query.filter(Chapter.status == "draft").all()
+        # Content edited by hand is replaced only when its lesson is named explicitly
+        # (the API asks for confirmation then).
+        lessons = [
+            lesson for lesson in query.filter(Chapter.status == "draft").all()
+            if not (lesson.is_human_modified and lesson.content)
+        ]
 
     if not lessons:
-        _update_run(run, db, GenerationRunStatus.ERROR, error="No draft lessons found for this course")
+        _update_run(
+            run, db, GenerationRunStatus.ERROR,
+            error="No lessons to generate: the course has no drafts, or all were edited by hand",
+        )
         return
 
-    total = len(lessons)
+    # Plain IDs: a lesson deleted during the run cannot be read from its row any more.
+    pending_ids = [lesson.id for lesson in lessons]
+    total = len(pending_ids)
     published = 0
     needs_review = 0
     skipped = 0
 
-    for idx, lesson in enumerate(lessons):
+    for idx, lesson_id in enumerate(pending_ids):
         _update_run(run, db, GenerationRunStatus.RUNNING, f"lesson_{idx + 1}/{total}")
         try:
-            result = await process_lesson(lesson.id, db)
+            result = await process_lesson(lesson_id, db)
             if result == "published":
                 published += 1
             elif result == "needs_review":
@@ -475,7 +481,7 @@ async def generate_course_content(
             _update_run(run, db, GenerationRunStatus.ERROR, error=f"LLM disabled: {exc}")
             return
         except Exception as exc:
-            logger.exception("lesson %s: unexpected error", lesson.id)
+            logger.exception("lesson %s: unexpected error", lesson_id)
             _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
             return
 

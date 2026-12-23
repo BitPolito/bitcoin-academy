@@ -35,6 +35,7 @@ from app.db.models import (
     QuizScope,
     Section,
     User,
+    UserChapterProgress,
     UserCourseProgress,
     UserLessonProgress,
     UserRole,
@@ -49,6 +50,9 @@ def _make_db():
         poolclass=StaticPool,
     )
     Base.metadata.create_all(engine)
+    # Reject orphan rows, as Postgres does in production.
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
     Session = sessionmaker(bind=engine)
     return Session()
 
@@ -119,6 +123,7 @@ def _full_course(db):
 
     db.add(UserCourseProgress(user_id=user.id, course_id=course.id, percent=100))
     db.add(UserLessonProgress(user_id=user.id, lesson_id=lesson.id, status="completed"))
+    db.add(UserChapterProgress(user_id=user.id, chapter_id=chapter.id))
 
     unique = uuid.uuid4().hex[:8]
     cert = Certificate(
@@ -169,6 +174,9 @@ def test_delete_course_removes_all_child_rows(mock_qvac, tmp_path):
     assert db.query(UserCourseProgress).filter(UserCourseProgress.course_id == course_id).first() is None
     assert db.query(UserLessonProgress).filter(
         UserLessonProgress.lesson_id == ids["lesson"]
+    ).first() is None
+    assert db.query(UserChapterProgress).filter(
+        UserChapterProgress.chapter_id == ids["chapter"]
     ).first() is None
 
 

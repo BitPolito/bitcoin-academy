@@ -369,6 +369,24 @@ async def test_process_lesson_published_when_faithful():
 
 
 @pytest.mark.asyncio
+async def test_regenerating_the_last_stale_lesson_clears_the_course_banner():
+    db, course = _make_db()
+    ch = _add_chapter(db, course.id)
+    _add_parent(db, "p1", course.id)
+    lesson = _add_lesson(db, ch.id, source_refs=["p1"])
+    course.outline_stale = ch.is_stale = lesson.is_stale = True
+    db.commit()
+
+    with patch("app.services.lesson_service.generate_json", new_callable=AsyncMock,
+               side_effect=[_CONTENT_RESULT, _JUDGE_PASS]), \
+         patch("app.services.lesson_service._generate_quiz_data", new_callable=AsyncMock,
+               return_value=None):
+        await process_lesson(lesson.id, db)
+
+    assert (lesson.is_stale, ch.is_stale, course.outline_stale) == (False, False, False)
+
+
+@pytest.mark.asyncio
 async def test_process_lesson_needs_review_when_unfaithful():
     db, course = _make_db()
     ch = _add_chapter(db, course.id)

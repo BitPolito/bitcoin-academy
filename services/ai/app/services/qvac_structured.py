@@ -59,6 +59,15 @@ class StructuredGenerationError(RuntimeError):
         self.raw = raw
 
 
+def _body(resp: httpx.Response) -> Dict[str, Any]:
+    """The response object, or {} when it is not one (e.g. a proxy's HTML error page)."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 async def generate_json(
     prompt: str,
     schema: Dict[str, Any],
@@ -122,12 +131,12 @@ async def generate_json(
             continue
 
         if resp.status_code == 503:
-            error = resp.json()
+            error = _body(resp)
             if error.get("code") == "MODELS_NOT_READY":
                 raise httpx.HTTPStatusError(error["error"], request=resp.request, response=resp)
             raise LlmDisabledError(error.get("error", "LLM disabled"))
         if resp.status_code == 422:
-            body = resp.json()
+            body = _body(resp)
             raise StructuredGenerationError(
                 body.get("error", "schema validation failed"),
                 errors=body.get("errors"),
@@ -148,7 +157,9 @@ async def generate_json(
             continue
 
         resp.raise_for_status()
-        body = resp.json()
+        body = _body(resp)
+        if "json" not in body:
+            raise StructuredGenerationError("QVAC returned no JSON result", raw=resp.text)
         if attempt > 1:
             logger.info("QVAC /generate_json succeeded on transport attempt %d", attempt)
         parsed_json: Dict[str, Any] = body["json"]

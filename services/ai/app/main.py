@@ -65,6 +65,10 @@ async def lifespan(app: FastAPI):
         logger.info("ARQ pool connected to %s", redis_url.rsplit("@")[-1])  # no password
     else:
         app.state.arq_pool = None
+        from app.db.session import get_db_context  # noqa: PLC0415
+        from app.services.generation_run_service import fail_interrupted_runs  # noqa: PLC0415
+        with get_db_context() as db:
+            fail_interrupted_runs(db)
         logger.warning("REDIS_URL not set — document ingestion runs as BackgroundTask (no ARQ)")
     yield
     pool = getattr(app.state, "arq_pool", None)

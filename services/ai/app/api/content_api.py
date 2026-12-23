@@ -373,6 +373,8 @@ def approve_lesson(
     if not (lesson.content or "").strip():
         raise ValidationError_("Cannot approve a lesson with no content. Generate content first.")
 
+    # The reviewer settled the judge's issues; students receive the content as stored.
+    lesson.content, _ = lesson_service.extract_issues(lesson.content)
     lesson.status = "published"
     db.commit()
     return {"id": lesson.id, "status": lesson.status}

@@ -10,7 +10,12 @@ from unittest.mock import patch
 import pytest
 
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk
-from app.services.hybrid_search import bm25_search, load_bm25_index, rrf_fuse
+from app.services.hybrid_search import (
+    bm25_search,
+    load_bm25_index,
+    normalized_hybrid_fuse,
+    rrf_fuse,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -225,3 +230,49 @@ def test_rrf_fuse_bm25_rank_order_preserved():
     result = rrf_fuse([], bm25_hits, corpus, top_k=10)
     ids = [c.chunk_id for c in result]
     assert ids.index("b1") < ids.index("b2")
+
+
+# ---------------------------------------------------------------------------
+# normalized_hybrid_fuse — the fusion used to answer questions
+# ---------------------------------------------------------------------------
+
+def _corpus(*ids: str) -> dict:
+    return {cid: {"text": f"Text of {cid}", "doc_id": "D", "label": "notes.pdf", "page": "3",
+                  "section": "Fees"} for cid in ids}
+
+
+@pytest.mark.unit
+def test_fusion_ranks_a_chunk_found_by_both_searches_first():
+    dense = [_make_evidence_chunk("dense", 0.8), _make_evidence_chunk("both", 0.7)]
+    hits = [("both", 12.0), ("keyword", 6.0)]
+    result = normalized_hybrid_fuse(dense, hits, _corpus("both", "keyword"), top_k=5)
+    assert [(c.chunk_id, c.score) for c in result] == [
+        ("both", pytest.approx(0.82)), ("dense", pytest.approx(0.48)), ("keyword", pytest.approx(0.2))]
+
+
+@pytest.mark.unit
+def test_fusion_gives_keyword_only_chunks_a_complete_citation():
+    [chunk] = normalized_hybrid_fuse([], [("k", 3.0)], _corpus("k"), top_k=5)
+    assert chunk.text == "Text of k"
+    assert (chunk.anchor.doc_id, chunk.anchor.doc_name, chunk.anchor.section, chunk.anchor.page) == (
+        "D", "notes.pdf", "Fees", 3)
+
+
+@pytest.mark.unit
+def test_fusion_drops_keyword_hits_that_have_no_text():
+    result = normalized_hybrid_fuse([], [("gone", 3.0), ("k", 1.0)], _corpus("k"), top_k=5)
+    assert [c.chunk_id for c in result] == ["k"]
+
+
+@pytest.mark.unit
+def test_fusion_of_an_empty_course_is_empty():
+    assert normalized_hybrid_fuse([], [], {}, top_k=5) == []
+
+
+@pytest.mark.unit
+def test_tied_chunks_keep_the_same_order_in_every_process():
+    """String hashes differ between processes: the same question must not get
+    different sources from one API worker to the next."""
+    ids = [f"chunk-{n}" for n in range(20)]
+    result = normalized_hybrid_fuse([], [(cid, 1.0) for cid in ids], _corpus(*ids), top_k=20)
+    assert [c.chunk_id for c in result] == ids
