@@ -43,6 +43,10 @@ cp apps/web/.env.example     apps/web/.env.local
 ```
 
 `--setup` installs dependencies, initialises the SQLite database, and creates the demo accounts.
+After that, `npm run dev` from the repository root starts everything (it runs `./start.sh`; on
+Windows use `.\start.ps1`). The models start loading together with the site, and Ctrl+C stops all
+the services.
+
 On the first run QVAC downloads the embedding model (~670 MB) — expect 2–5 minutes before the
 chat becomes available. You can monitor progress with:
 
