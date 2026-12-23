@@ -119,7 +119,11 @@ export default function CourseReviewPage() {
   const [lessonLoading, setLessonLoading] = useState(false);
   // The lesson chosen last: answers about any other one must not change the panel.
   const openLessonId = useRef<string | null>(null);
+  const lastLoad = useRef(0);
+  const regeneratingLessonId = useRef<string | null>(null);
   const [editedContent, setEditedContent] = useState('');
+  const hasUnsavedText =
+    !!lesson && lesson.id === selectedLessonId && editedContent !== lesson.content;
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
@@ -139,8 +143,11 @@ export default function CourseReviewPage() {
   const contentPoll = usePollRun(accessToken, () => {
     showToast('Content generation finished.', 'ok');
     refreshOutline();
-    const hasUnsavedText = !!lesson && editedContent !== lesson.content;
-    if (selectedLessonId && !hasUnsavedText) loadLesson(selectedLessonId);
+    if (!selectedLessonId) return;
+    // Only the regeneration of this lesson, which the reviewer confirmed, replaces unsaved text.
+    loadLesson(selectedLessonId, {
+      keepText: hasUnsavedText && regeneratingLessonId.current !== selectedLessonId,
+    });
   });
 
   useEffect(() => {
@@ -160,20 +167,25 @@ export default function CourseReviewPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [courseId, accessToken]);
 
-  async function loadLesson(lessonId: string) {
+  async function loadLesson(lessonId: string, { keepText = false } = {}) {
+    const load = ++lastLoad.current;
     openLessonId.current = lessonId;
     setSelectedLessonId(lessonId);
-    setLessonLoading(true);
+    if (!keepText) setLessonLoading(true);
     let data: LessonContent | null = null;
     try {
       data = await getLessonContent(lessonId, accessToken);
     } catch {
       showToast('Could not load lesson.', 'err');
     }
-    if (openLessonId.current !== lessonId) return;
+    if (load !== lastLoad.current) return;
+    setLessonLoading(false);
+    if (keepText) {
+      if (data) setLesson(data);
+      return;
+    }
     setLesson(data);
     setEditedContent(data?.content ?? '');
-    setLessonLoading(false);
   }
 
   async function handleGenerateOutline() {
@@ -195,6 +207,7 @@ export default function CourseReviewPage() {
   async function handleGenerateContent() {
     try {
       const { run_id } = await generateContent(courseId, undefined, accessToken);
+      regeneratingLessonId.current = null;
       contentPoll.start(run_id);
       showToast('Content generation started…', 'ok');
     } catch (err) {
@@ -210,7 +223,10 @@ export default function CourseReviewPage() {
     const selected = outline?.chapters
       .flatMap((chapter) => chapter.lessons)
       .find((item) => item.id === selectedLessonId);
-    if (selected?.is_human_modified && !window.confirm('Replace the manual edits to this lesson?'))
+    if (
+      (selected?.is_human_modified || hasUnsavedText) &&
+      !window.confirm('Replace the manual edits to this lesson?')
+    )
       return;
     try {
       const { run_id } = await generateContent(
@@ -220,8 +236,7 @@ export default function CourseReviewPage() {
         !!selected?.is_human_modified
       );
       contentPoll.start(run_id);
-      // The new text replaces what was typed and not saved.
-      if (lesson && openLessonId.current === lesson.id) setEditedContent(lesson.content);
+      regeneratingLessonId.current = selectedLessonId;
       showToast('Regenerating lesson…', 'ok');
     } catch (err) {
       showToast(startErrorMessage(err, 'Could not start regeneration.'), 'err');
@@ -833,7 +848,8 @@ function LessonPanel({
   }
 
   const isDirty = editedContent !== lesson.content;
-  const canApprove = lesson.status !== 'published' && !!lesson.content.trim();
+  // Approving publishes the stored text, so it must be the one on screen.
+  const canApprove = lesson.status !== 'published' && !!lesson.content.trim() && !isDirty;
 
   return (
     <div className="flex flex-col h-full">
@@ -877,6 +893,7 @@ function LessonPanel({
         <textarea
           value={editedContent}
           onChange={(e) => onContentChange(e.target.value)}
+          readOnly={saving}
           className="flex-1 min-h-[240px] w-full resize-none rounded-md b-thin px-3 py-2 text-[13px] font-mono leading-relaxed bg-transparent outline-hidden focus:ring-1 focus:ring-blue-dark"
           placeholder="No content generated yet."
         />
