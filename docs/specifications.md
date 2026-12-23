@@ -356,6 +356,9 @@ NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
 Only a refused refresh signs the user out: after a network error, HTTP 429 or 5xx the
 session is kept and the next session read tries again.
+In the browser, `withRenewal` in `lib/api.ts` handles an access token that expires while a page
+stays open: a request refused with HTTP 401 renews the session once and is sent again. This is
+safe because every protected endpoint checks the token before it acts.
 
 Requests without a valid token are rate-limited by client address. Sign-up, login and token
 refresh each allow 120 requests a minute per address, so that a class behind one public address

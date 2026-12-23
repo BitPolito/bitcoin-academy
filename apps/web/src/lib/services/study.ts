@@ -1,4 +1,4 @@
-import { apiFetch, API_BASE_URL, errorMessageFromBody } from '@/lib/api';
+import { apiFetch, API_BASE_URL, authorizedFetch, errorMessageFromBody } from '@/lib/api';
 import type { ApiCitationOut, ApiStudyRequest, ApiStudyResponse, StudyAction } from '@/lib/api/types';
 
 export type { StudyAction, ApiStudyResponse as StudyResponse };
@@ -37,14 +37,11 @@ export async function sendStudyActionStream(
   ragOnly?: boolean,
   signal?: AbortSignal,
 ): Promise<void> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
-
   const body: ApiStudyRequest = { action, query, ...(ragOnly ? { rag_only: true } : {}) };
 
-  const response = await fetch(`${API_BASE_URL}/courses/${courseId}/study/stream`, {
+  const response = await authorizedFetch(`${API_BASE_URL}/courses/${courseId}/study/stream`, accessToken, {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
   });

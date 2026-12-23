@@ -2,6 +2,8 @@
  * Document API client: list paging, preview requests and the upload, which uses
  * XMLHttpRequest because fetch does not report upload progress.
  */
+import { waitFor } from '@testing-library/react';
+
 import {
   getDocumentDetailView,
   getDocumentListRows,
@@ -123,8 +125,8 @@ describe('uploadDocumentWithProgress', () => {
   });
 
   const onProgress = jest.fn();
-  const upload = () =>
-    uploadDocumentWithProgress('course-1', new File(['x'], 'a.pdf'), 'tok', 'past_exam', onProgress);
+  const upload = (token = 'tok') =>
+    uploadDocumentWithProgress('course-1', new File(['x'], 'a.pdf'), token, 'past_exam', onProgress);
 
   it('sends the file with its type and token, and reports the progress', async () => {
     const result = upload();
@@ -140,6 +142,19 @@ describe('uploadDocumentWithProgress', () => {
     expect((xhr.body!.get('file') as File).name).toBe('a.pdf');
     expect(xhr.body!.get('document_type')).toBe('past_exam');
     expect(onProgress).toHaveBeenCalledWith(33);
+  });
+
+  it('sends the file again with a renewed token when the first one expired', async () => {
+    mockFetch.mockResolvedValue(json({ user: { accessToken: 'tok-2' } }));
+    const result = upload('expired');
+    const first = xhr;
+    first.respond(401, JSON.stringify({ detail: 'Invalid or expired token' }));
+    await waitFor(() => expect(xhr).not.toBe(first));
+    xhr.respond(201, JSON.stringify(item()));
+
+    await expect(result).resolves.toMatchObject({ id: 'doc-1' });
+    expect(xhr.headers.Authorization).toBe('Bearer tok-2');
+    expect((xhr.body!.get('file') as File).name).toBe('a.pdf');
   });
 
   it.each([
