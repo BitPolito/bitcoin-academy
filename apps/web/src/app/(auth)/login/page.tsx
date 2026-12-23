@@ -2,8 +2,10 @@
 
 import { signIn } from 'next-auth/react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { FormEvent, Suspense, useState } from 'react';
+
+import { openPage } from '@/lib/openPage';
 
 interface FormErrors {
   email?: string;
@@ -31,7 +33,6 @@ function localPath(callbackUrl: string | null): string {
 }
 
 function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const errorParam = searchParams.get('error');
   const messageParam = searchParams.get('message');
@@ -84,8 +85,7 @@ function LoginForm() {
                   : 'An unexpected error occurred. Please try again.';
         setErrors({ general: friendlyError });
       } else if (result?.ok) {
-        router.push(callbackUrl);
-        router.refresh();
+        openPage(callbackUrl);
       }
     } catch {
       setErrors({ general: 'An unexpected error occurred. Please try again.' });

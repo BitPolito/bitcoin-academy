@@ -6,6 +6,7 @@ import { signIn } from 'next-auth/react';
 import { FormEvent, useState } from 'react';
 
 import { API_BASE_URL } from '@/lib/api';
+import { openPage } from '@/lib/openPage';
 
 interface FormErrors {
   email?: string;
@@ -109,8 +110,7 @@ export default function SignupPage() {
       if (result?.error) {
         router.push('/login?message=Registration successful. Please log in.');
       } else if (result?.ok) {
-        router.push('/courses');
-        router.refresh();
+        openPage('/courses');
       }
     } catch {
       setErrors({ general: 'An unexpected error occurred. Please try again.' });

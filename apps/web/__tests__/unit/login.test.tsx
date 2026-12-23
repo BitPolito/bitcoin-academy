@@ -6,6 +6,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { signIn } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { openPage } from '@/lib/openPage';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const LoginPage = require('../../src/app/(auth)/login/page').default;
@@ -16,6 +17,7 @@ jest.mock('next-auth/react', () => ({
 }));
 
 // Mock next/navigation
+jest.mock('@/lib/openPage', () => ({ openPage: jest.fn() }));
 jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
   useSearchParams: jest.fn(),
@@ -137,8 +139,7 @@ describe('LoginPage', () => {
       fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
       await waitFor(() => {
-        expect(mockRouter.push).toHaveBeenCalledWith('/courses');
-        expect(mockRouter.refresh).toHaveBeenCalled();
+        expect(openPage).toHaveBeenCalledWith('/courses');
       });
     });
 
@@ -187,7 +188,7 @@ describe('LoginPage', () => {
       fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'Password123' } });
       fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
-      await waitFor(() => expect(mockRouter.push).toHaveBeenCalledWith(target));
+      await waitFor(() => expect(openPage).toHaveBeenCalledWith(target));
     });
 
     it.each([
