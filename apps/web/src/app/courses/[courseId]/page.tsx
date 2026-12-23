@@ -386,6 +386,7 @@ export default function CourseWorkspacePage() {
           <button
             className="ml-auto underline opacity-80 hover:opacity-100"
             onClick={() => {
+              pollStartRef.current = null;
               setPollTimedOut(false);
               refreshDocuments();
             }}
