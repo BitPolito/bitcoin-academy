@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { SplitPane } from '@/components/study/SplitPane';
@@ -26,7 +26,6 @@ import {
 } from '@/lib/services/courseBuilder';
 
 const POLL_INTERVAL_MS = 3_000;
-const POLL_TIMEOUT_MS = 20 * 60 * 1_000;
 
 const STATUS_DOT: Record<string, string> = {
   published: '#1a7f3a',
@@ -68,12 +67,10 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
   const [run, setRun] = useState<{ status: string; stage?: string; error_message?: string } | null>(
     null
   );
-  const startRef = useRef<number | null>(null);
 
   const start = useCallback((id: string) => {
     setRunId(id);
     setRun({ status: 'queued' });
-    startRef.current = Date.now();
   }, []);
 
   useEffect(() => {
@@ -81,10 +78,6 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
     if (run?.status === 'done' || run?.status === 'error') return;
 
     const id = setInterval(async () => {
-      if (Date.now() - (startRef.current ?? Date.now()) >= POLL_TIMEOUT_MS) {
-        clearInterval(id);
-        return;
-      }
       try {
         const updated = await getGenerationRun(runId, accessToken);
         setRun(updated);

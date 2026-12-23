@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useSession } from 'next-auth/react';
 import { useParams } from 'next/navigation';
 
@@ -35,6 +35,7 @@ import {
   editOutline,
   generateContent,
   generateOutline,
+  getGenerationRun,
   getLessonContent,
   getOutline,
   publishCourse,
@@ -135,5 +136,30 @@ describe('course review page', () => {
         expect.stringContaining('Could not start content generation'), 'err'
       )
     );
+  });
+
+  it('follows a run that takes hours until it ends', async () => {
+    (generateContent as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
+    (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'running', stage: 'lesson_1/60' });
+    render(<CourseReviewPage />);
+    const button = await screen.findByRole('button', { name: 'Generate content' });
+
+    jest.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
+      });
+      (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'done' });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(showToast).toHaveBeenCalledWith('Content generation finished.', 'ok');
   });
 });

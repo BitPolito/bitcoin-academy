@@ -13,6 +13,8 @@ from app.workers import pipeline
 logger = logging.getLogger(__name__)
 
 HEARTBEAT_SECONDS = 30
+# Generation of a whole course on a CPU takes hours. Each model call has its own time limit.
+GENERATION_TIMEOUT_SECONDS = 24 * 60 * 60
 
 
 async def ingest_document(
@@ -110,8 +112,8 @@ class WorkerSettings:
         reindex_document_qvac,
         # A run ends with its worker (generation_run_service): retrying its job
         # could overlap with the run started in its place.
-        func(generate_course_outline, max_tries=1),
-        func(generate_course_content, max_tries=1),
+        func(generate_course_outline, timeout=GENERATION_TIMEOUT_SECONDS, max_tries=1),
+        func(generate_course_content, timeout=GENERATION_TIMEOUT_SECONDS, max_tries=1),
     ]
     on_job_start = _start_heartbeat
     on_job_end = _stop_heartbeat

@@ -317,9 +317,21 @@ async def test_the_queue_sees_a_job_as_running_only_while_its_worker_lives(monke
     assert milliseconds <= 120_000
 
 
-def test_the_queue_does_not_restart_a_closed_run():
+@pytest.fixture
+def worker() -> Worker:
+    return Worker(functions=arq_worker.WorkerSettings.functions, job_timeout=arq_worker.WorkerSettings.job_timeout,
+                  redis_pool=AsyncMock(), handle_signals=False)
+
+
+def test_a_whole_course_fits_in_the_time_limit(worker):
+    """On a CPU a lesson takes minutes; one model call alone may wait for five."""
+    sixty_lessons = 60 * 15 * 60
+    assert worker.functions["generate_course_content"].timeout_s > sixty_lessons
+    assert worker.functions["generate_course_outline"].timeout_s > sixty_lessons
+
+
+def test_the_queue_does_not_restart_a_closed_run(worker):
     """The reviewer may already have started another one."""
-    worker = Worker(functions=arq_worker.WorkerSettings.functions, redis_pool=AsyncMock(), handle_signals=False)
     assert worker.functions["generate_course_outline"].max_tries == 1
     assert worker.functions["generate_course_content"].max_tries == 1
 
