@@ -267,6 +267,25 @@ def test_accepting_the_last_stale_lesson_clears_its_chapter(db):
     assert not db.get(Chapter, "a1").is_stale
 
 
+@pytest.mark.parametrize("fields", [
+    {"action": "delete_lesson", "lesson_id": "a1.1"},
+    {"action": "delete_chapter", "chapter_id": "a1", "delete_lessons": True},
+])
+def test_deleting_the_last_stale_lesson_clears_the_course_banner(db, fields):
+    """The review page offers 'Accept' per lesson: with none left, a banner would stay forever."""
+    _course(db, "a", [1, 1])
+    _mark_stale(db, "a1.1")
+    _apply(db, **fields)
+    assert not db.get(Course, "a").outline_stale
+
+
+def test_deleting_a_current_lesson_keeps_the_new_source_banner(db):
+    _course(db, "a", [2])
+    _mark_stale(db)
+    _apply(db, "delete_lesson", lesson_id="a1.1")
+    assert db.get(Course, "a").outline_stale
+
+
 def test_accept_stale_needs_a_target(db):
     _course(db, "a", [1])
     with pytest.raises(ValidationError_):

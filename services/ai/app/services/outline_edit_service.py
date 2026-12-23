@@ -8,6 +8,7 @@ from app.core.errors import NotFoundError, ValidationError_
 from app.db.models import Chapter, Lesson
 from app.repositories import course_repo
 from app.schemas.outline_schemas import OutlineActionBody
+from app.services.outline_staleness_service import accept_item, clear_resolved
 
 
 def _now() -> str:
@@ -157,8 +158,11 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
     elif action == "delete_lesson":
         lesson = _lesson(db, course_id, body.lesson_id)
         chapter = _chapter(db, course_id, lesson.chapter_id)
+        was_stale = lesson.is_stale
         course_repo.delete_lessons_cascade(db, [lesson.id])
         _normalize_lessons(db, chapter.id)
+        if was_stale:
+            clear_resolved(db, course_id)
         _mark(chapter)
     elif action == "delete_chapter":
         chapter = _chapter(db, course_id, body.chapter_id)
@@ -175,10 +179,12 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
                 next_index += 1
                 _mark(lesson)
             _mark(target)
+        was_stale = chapter.is_stale
         course_repo.delete_chapters_cascade(db, [chapter.id])
         _normalize_chapters(db, course_id)
+        if was_stale:
+            clear_resolved(db, course_id)
     elif action == "accept_stale":
-        from app.services.outline_staleness_service import accept_item
         if body.lesson_id:
             accept_item(_lesson(db, course_id, body.lesson_id))
         elif body.chapter_id:
@@ -188,13 +194,5 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
                 accept_item(lesson)
         else:
             raise ValidationError_("chapter_id or lesson_id is required.")
-        db.flush()
-        if not db.query(Lesson).join(Chapter).filter(
-            Chapter.course_id == course_id, Lesson.is_stale == True
-        ).first():
-            course = _chapters(db, course_id)[0].course if _chapters(db, course_id) else None
-            if course:
-                course.outline_stale = False
-                course.outline_stale_reason = None
-                course.outline_stale_at = None
+        clear_resolved(db, course_id)
     db.commit()

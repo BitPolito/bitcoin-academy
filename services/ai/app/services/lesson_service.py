@@ -32,6 +32,7 @@ from app.db.models import (
     QuizScope,
 )
 from app.services import quiz_generation
+from app.services.outline_staleness_service import accept_item, clear_resolved, source_snapshot
 from app.services.qvac_structured import (
     LlmDisabledError,
     StructuredGenerationError,
@@ -384,11 +385,10 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     lesson.content = full_content
     lesson.content_hash = current_hash
     lesson.status = final_status
-    from app.services.outline_staleness_service import source_snapshot
     lesson.source_snapshot_json = json.dumps(source_snapshot(db, used_ids))
-    lesson.is_stale = False
-    lesson.stale_reason = None
-    lesson.stale_at = None
+    if lesson.is_stale:
+        accept_item(lesson)
+        clear_resolved(db, lesson.chapter.course_id)
     db.commit()
 
     # ---- Quiz ----
