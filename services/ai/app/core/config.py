@@ -124,6 +124,10 @@ class Settings:
             f"❌ INVALID: ENVIRONMENT must be one of: development, staging, production. "
             f"Got: {ENVIRONMENT}"
         )
+    if ENVIRONMENT == "production" and "change-me" in SECRET_KEY_LOWER:
+        raise ValueError(
+            "❌ CRITICAL: SECRET_KEY is the published example value. Set your own in production."
+        )
 
 
 settings = Settings()
