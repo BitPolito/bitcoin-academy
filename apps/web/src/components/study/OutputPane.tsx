@@ -260,6 +260,10 @@ const NEXT_ACTIONS: Array<{ action: StudyAction; glyph: string; label: string }>
 const STORAGE_PREFIX = 'study:';
 const STORAGE_MAX_MESSAGES = 20;
 
+// Limits of HistoryEntry and ChatRequest in chat_api.py: the API refuses a longer history.
+const MAX_HISTORY_ENTRIES = 10;
+const MAX_HISTORY_CHARS = 2000;
+
 function loadStoredMessages(courseId: string): Message[] {
   try {
     const raw = localStorage.getItem(`${STORAGE_PREFIX}${courseId}`);
@@ -333,7 +337,11 @@ export function OutputPane({
     const baseMessages = trimFailedPair ? messages.slice(0, -2) : messages;
     const history: HistoryEntry[] = baseMessages
       .filter((m): m is ChatMessage => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+      .map((m) => ({
+        role: m.role as 'user' | 'assistant',
+        content: m.content.slice(0, MAX_HISTORY_CHARS),
+      }))
+      .slice(-MAX_HISTORY_ENTRIES);
 
     setLoading(true);
     setActiveAction(null);

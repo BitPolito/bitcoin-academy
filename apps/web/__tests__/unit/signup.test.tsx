@@ -2,6 +2,7 @@
  * Unit tests for signup page component
  */
 import '@testing-library/jest-dom';
+import * as React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { signIn } from 'next-auth/react';
@@ -276,6 +277,31 @@ describe('SignupPage', () => {
       await waitFor(() => {
         expect(mockRouter.push).toHaveBeenCalledWith('/courses');
       });
+    });
+
+    it('registers at the API address of the build, like the other pages', async () => {
+      const originalEnv = { ...process.env };
+      process.env.NEXT_PUBLIC_API_BASE_URL = 'https://academy.example.com/api';
+      let Page = SignupPage;
+      jest.isolateModules(() => {
+        jest.doMock('react', () => React);
+        Page = require('../../src/app/(auth)/signup/page').default;
+      });
+      process.env = originalEnv;
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 409, json: async () => ({}) });
+
+      render(<Page />);
+      await userEvent.type(screen.getByLabelText(/email/i), 'test@example.com');
+      await userEvent.type(screen.getByLabelText(/^password$/i), 'ValidPass123!');
+      await userEvent.type(screen.getByLabelText(/confirm password/i), 'ValidPass123!');
+      fireEvent.click(screen.getByRole('button', { name: /create account/i }));
+
+      await waitFor(() =>
+        expect(global.fetch).toHaveBeenCalledWith(
+          'https://academy.example.com/api/auth/register',
+          expect.anything()
+        )
+      );
     });
 
     it('shows error when email already exists (409)', async () => {
