@@ -9,8 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import (
     create_access_token,
+    create_password_reset_token,
     create_refresh_token,
+    decode_token,
     get_password_hash,
+    is_password_reset_payload,
     settings,
     validate_refresh_token,
     verify_password,
@@ -20,6 +23,7 @@ from app.core.token_blacklist import (
     is_refresh_token_consumed,
     is_token_blacklisted,
     is_token_family_revoked,
+    token_blacklist,
 )
 from app.db.models import User, UserRole
 from app.repositories.user_repo import UserRepository
@@ -29,6 +33,7 @@ from app.schemas.auth_schemas import (
     RegisterRequest,
     TokenResponse,
     UserResponse,
+    password_contains_email,
 )
 
 
@@ -179,6 +184,12 @@ class AuthService:
                 detail="Refresh token family has been revoked",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        if token_blacklist.is_user_revoked(payload.sub, payload.iat, family_id):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Refresh token has been revoked",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         if is_token_blacklisted(token_id) and not is_refresh_token_consumed(token_id):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -227,6 +238,55 @@ class AuthService:
             The User if found, None otherwise.
         """
         return self.user_repo.get_by_id(user_id)
+
+    def password_reset_token(self, email: str) -> Optional[Tuple[str, str]]:
+        """Address and reset token of the account with this email, or None without one."""
+        user = self.user_repo.get_by_email(email)
+        if user is None or user.email is None:
+            return None
+        return user.email, create_password_reset_token(user.id, user.password_hash)
+
+    def reset_password(self, token: str, new_password: str) -> User:
+        """Replace a forgotten password and end every session of the user."""
+        payload = decode_token(token) or {}
+        user = self.user_repo.get_by_id(str(payload.get("sub")))
+        if user is None or not is_password_reset_payload(payload, user.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This link has expired or was already used. Ask for a new one.",
+            )
+        self.set_password(user, new_password)
+        return user
+
+    def set_password(self, user: User, new_password: str, keep_family: str = "") -> None:
+        """Store a new password and end the user's sessions, except the *keep_family* one."""
+        if password_contains_email(new_password, user.email or ""):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Password should not contain your email address",
+            )
+        user.password_hash = get_password_hash(new_password)
+        self.db.flush()
+        self._end_sessions(user.id, keep_family)
+        self.db.commit()
+
+    def delete_account(self, user: User) -> None:
+        """Delete the user with their personal data and end their sessions."""
+        if self.user_repo.is_only_admin(user):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You are the only administrator: give the role to someone else first",
+            )
+        user_id = user.id
+        self.user_repo.delete(user)
+        self._end_sessions(user_id)
+        self.db.commit()
+
+    def _end_sessions(self, user_id: str, keep_family: str = "") -> None:
+        # Before the commit: if Redis is down nothing changes, and no old session survives.
+        token_blacklist.revoke_user(
+            user_id, timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), keep_family
+        )
 
     def _create_tokens(self, user: User, family_id: str | None = None) -> TokenResponse:
         """

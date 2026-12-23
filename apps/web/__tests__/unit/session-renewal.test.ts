@@ -105,6 +105,14 @@ function stream(...frames: string[]) {
   } as unknown as Response;
 }
 
+it('signs out when the API refuses a token that has not expired', async () => {
+  cookie.accessTokenExpires = Date.now() + 10 * 60 * 1000;
+  await expect(save()).rejects.toMatchObject({ status: 401 });
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(signedOut).toBe(true);
+  expect(requests).toHaveLength(1);
+});
+
 describe('a request refused because the access token expired', () => {
   it('is sent again, unchanged, with the renewed token', async () => {
     await expect(save()).resolves.toEqual({ id: 'ok' });

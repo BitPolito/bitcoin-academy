@@ -26,6 +26,9 @@ PUBLIC_ENDPOINTS: set[tuple[str, str]] = {
     ("POST", "/api/auth/register"),
     # Refresh carries its own credential (the refresh token) in the body.
     ("POST", "/api/auth/refresh"),
+    # Whoever forgot the password cannot sign in. The reset carries the emailed token.
+    ("POST", "/api/auth/password/forgot"),
+    ("POST", "/api/auth/password/reset"),
     # Public certificate verification: a third party checks a code without an account.
     ("GET", "/api/certificates/verify/{code}"),
     # Static action metadata that drives the UI; contains no user data.

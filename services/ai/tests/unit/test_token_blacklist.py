@@ -194,3 +194,18 @@ def test_family_revocation_expires(blacklist):
     blacklist.revoke_family("current", _future())
     assert blacklist.is_family_revoked("old") is False
     assert blacklist.is_family_revoked("current") is True
+
+
+@pytest.mark.parametrize("use_redis", [False, True])
+def test_revoking_a_user_spares_later_tokens_and_the_kept_session(blacklist, use_redis):
+    if use_redis:
+        blacklist._redis = FakeRedis()
+    before = datetime.now(timezone.utc)
+    blacklist.revoke_user("u1", timedelta(days=7), keep_family="here")
+    after = datetime.now(timezone.utc) + timedelta(seconds=1)
+
+    assert blacklist.is_user_revoked("u1", before, "elsewhere")
+    assert blacklist.is_user_revoked("u1", before, "")
+    assert not blacklist.is_user_revoked("u1", before, "here")
+    assert not blacklist.is_user_revoked("u1", after, "elsewhere")
+    assert not blacklist.is_user_revoked("u2", before, "elsewhere")
