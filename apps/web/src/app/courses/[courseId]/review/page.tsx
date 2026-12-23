@@ -7,6 +7,7 @@ import { SplitPane } from '@/components/study/SplitPane';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { useToast } from '@/components/ui/Toast';
 import { getCourse, type Course } from '@/lib/services/courses';
+import { canEditCourse } from '@/lib/auth/roles';
 import { generateChapterTest } from '@/lib/services/chapterTests';
 import {
   approveLesson,
@@ -139,12 +140,9 @@ export default function CourseReviewPage() {
   useEffect(() => {
     async function load() {
       try {
-        const [c, o] = await Promise.all([
-          getCourse(courseId, accessToken),
-          getOutline(courseId, accessToken),
-        ]);
+        const c = await getCourse(courseId, accessToken);
+        if (canEditCourse(c, session?.user)) setOutline(await getOutline(courseId, accessToken));
         setCourse(c);
-        setOutline(o);
       } catch {
         showToast('Could not load course.', 'err');
       } finally {
@@ -280,6 +278,24 @@ export default function CourseReviewPage() {
           style={{ borderColor: '#b3261e', color: '#b3261e' }}
         >
           <p className="text-sm">Course not found</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (!canEditCourse(course, session?.user)) {
+    return (
+      <main className="max-w-8xl mx-auto px-6 py-6">
+        <div className="b-hard rounded-lg p-6 text-center">
+          <p className="text-sm">
+            Only the course owner, an instructor or an admin can review this course.
+          </p>
+          <button
+            className="btn-ghost mt-3"
+            onClick={() => router.push(`/courses/${courseId}`)}
+          >
+            ← Back
+          </button>
         </div>
       </main>
     );

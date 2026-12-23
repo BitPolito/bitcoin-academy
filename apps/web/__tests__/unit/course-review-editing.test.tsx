@@ -87,7 +87,7 @@ describe('manual outline editing UI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useParams as jest.Mock).mockReturnValue({ courseId: 'course-1' });
-    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'token' } } });
+    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'token', role: 'instructor' } } });
     (getCourse as jest.Mock).mockResolvedValue({ id: 'course-1', title: 'Bitcoin Academy' });
     (getOutline as jest.Mock).mockResolvedValue(outline);
     (editOutline as jest.Mock).mockResolvedValue(outline);

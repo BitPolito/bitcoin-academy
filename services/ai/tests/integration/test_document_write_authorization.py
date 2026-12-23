@@ -1,8 +1,9 @@
 """Role checks on the endpoints that change course material.
 
-Uploading, re-ingesting and deleting documents (and re-indexing a whole course)
-is instructor/admin only, like course create/update/delete. Students keep read
-access to the material: listing, status, detail, preview, structure and file.
+In a course they do not own, students cannot upload, re-ingest or delete documents
+(or re-index the course), but keep read access to the material: listing, status,
+detail, preview, structure and file. The course owner is covered in
+test_course_manager_authorization.py.
 """
 import uuid
 from unittest.mock import patch
