@@ -167,7 +167,8 @@ def test_reindex_updates_indexing_status_and_keeps_document_ready(
         pipeline_mod.reindex_qvac(doc.id, course.id)
 
     db.refresh(doc)
-    assert mock_qvac.call_args.kwargs["rebuild"] is True
+    # A rebuild would drop the vectors of the course's other documents.
+    assert mock_qvac.call_args.kwargs["rebuild"] is False
     assert doc.status == "ready"
     assert doc.indexing_status == expected
 

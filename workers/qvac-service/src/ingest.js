@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import path from "path";
-import { ragIngest, ragDeleteWorkspace } from "@qvac/sdk";
+import { ragIngest, ragListWorkspaces, ragCloseWorkspace, ragDeleteWorkspace } from "@qvac/sdk";
 import { getEmbeddingModelId, reloadEmbeddingModel } from "./models.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
@@ -59,6 +59,15 @@ export async function ingestFromJsonl(jsonlPath, workspace, rebuild = false) {
   }
 }
 
+// The SDK refuses to delete an open workspace and to close one that is not open.
+async function dropWorkspace(workspace) {
+  const existing = (await ragListWorkspaces()).find((w) => w.name === workspace);
+  if (!existing) return;
+  if (existing.open) await ragCloseWorkspace({ workspace, deleteOnClose: true });
+  else await ragDeleteWorkspace({ workspace });
+  console.log(`[ingest] workspace '${workspace}' dropped`);
+}
+
 async function indexJsonl(jsonlPath, workspace, rebuild) {
   const modelId = getEmbeddingModelId();
   if (!modelId) throw new Error("Embedding model not loaded — call initModels() first.");
@@ -79,8 +88,7 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
   }
 
   if (rebuild) {
-    await ragDeleteWorkspace({ workspace }).catch(() => {});
-    console.log(`[ingest] workspace '${workspace}' dropped`);
+    await dropWorkspace(workspace);
     saveMeta(workspace, {});
   }
 
