@@ -13,17 +13,16 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-test-${{ github.ref }}
-  # A run takes hours: a new push waits for it instead of throwing it away.
-  cancel-in-progress: false
-
 jobs:
   release-test:
     name: Release test (${{ matrix.part }})
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'release-test')
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    # A part can take hours: a new push waits for the same part instead of throwing it away.
+    concurrency:
+      group: release-test-${{ github.ref }}-${{ matrix.part }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
