@@ -15,25 +15,22 @@ def user() -> Browser:
     return Browser.signed_up()
 
 
-@pytest.fixture(scope="module")
-def course(user) -> str:
-    return user.create_course("Outages")
-
-
 def _message(response: httpx.Response) -> str:
     """The text that the page shows for a failed request."""
     body = response.json()
     return body.get("detail") or body["error"]["message"]
 
 
-def test_redis_stops_while_a_document_is_processed(user, course, tmp_path, note):
-    long_pdf = documents.write_pdf(tmp_path / "long.pdf", copies=80)
+def test_redis_stops_while_a_document_is_processed(user, tmp_path, note):
+    course = user.create_course("Redis outage")
+    long_pdf = documents.write_pdf(tmp_path / "long.pdf", copies=40)
     document = user.upload(course, long_pdf)
+    # The status is "processing" from the upload on, also while the job waits in the queue.
     wait_for(
         "the start of the processing",
-        lambda: user.get(f"/documents/{document}")["status"] == "processing",
+        lambda: user.get(f"/documents/{document}")["processing_stage"] == "parsing",
         minutes=2,
-        every=0.5,
+        every=0.2,
     )
     note(f"Redis stops at the stage {user.get(f'/documents/{document}')['processing_stage']}")
     compose("stop", "redis")
@@ -71,7 +68,9 @@ def test_redis_stops_while_a_document_is_processed(user, course, tmp_path, note)
     assert (detail["status"], detail["indexing_status"]) == ("ready", "indexed")
 
 
-def test_accounts_documents_and_answers_survive_a_restart(user, course, tmp_path, note):
+def test_accounts_documents_and_answers_survive_a_restart(user, tmp_path, note):
+    # Not the course of the outage: its document may be processed once more, which drops the answers.
+    course = user.create_course("Restart")
     pdf = documents.write_pdf(tmp_path / "mining.pdf")
     document = user.upload(course, pdf)
     assert user.wait_until_processed(document)["status"] == "ready"
