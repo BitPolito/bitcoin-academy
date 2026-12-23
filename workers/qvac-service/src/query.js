@@ -5,6 +5,9 @@ import { getEmbeddingModelId, getLlmModelId } from "./models.js";
 import { withLlmLock, withLlmLockGen } from "./llm-queue.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
+// @qvac/rag splits the vectors into 16 groups from a random start and searches
+// only the nearest 3 by default, so results change at every ingestion.
+const INDEX_GROUPS = 16;
 
 function loadMeta(workspace) {
   const p = path.join(INGEST_DIR, `${workspace}_meta.json`);
@@ -29,7 +32,7 @@ export async function retrieveChunks(question, workspace, topK = 20) {
   const embModelId = getEmbeddingModelId();
   if (!embModelId) throw new Error("Embedding model not loaded — call initModels() first.");
 
-  const results = await ragSearch({ modelId: embModelId, workspace, query: question, topK });
+  const results = await ragSearch({ modelId: embModelId, workspace, query: question, topK, n: INDEX_GROUPS });
 
   if (results.length === 0) return { chunks: [] };
 

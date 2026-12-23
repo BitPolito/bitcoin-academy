@@ -178,6 +178,11 @@ describe("retrieveChunks", () => {
     assert.equal(arg.topK, 10);
   });
 
+  it("searches all 16 groups of the vector index", async () => {
+    await retrieveChunks("UTXO question", "BTC_WS");
+    assert.equal(mockRagSearch.mock.calls[0].arguments[0].n, 16);
+  });
+
   it("returns { chunks } array", async () => {
     const result = await retrieveChunks("What is Bitcoin?", "WS1");
     assert.ok("chunks" in result, "result must have chunks field");
