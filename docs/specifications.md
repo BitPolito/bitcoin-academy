@@ -166,8 +166,10 @@ ending without its completion marker or reporting an error is also a failure.
 Partial answers are not cached or reported as completed action results. The UI
 marks the partial output interrupted and offers Retry for the same action and
 question. A browser connection ending without `[DONE]` also triggers this retry
-path instead of silently accepting the truncated answer. Failure before any
-upstream output retains the existing buffered/evidence fallback. During Quiz and
+path instead of silently accepting the truncated answer. A generation that hangs or
+breaks before its first token is reported the same way, without a second attempt.
+A QVAC service that refuses the stream retains the existing buffered/evidence
+fallback. During Quiz and
 Oral generation, the UI shows a progress message and displays the practice cards
 on completion. Interrupted Quiz and Oral streams display the interruption and
 retry option without exposing unfinished questions or answers.
@@ -273,6 +275,29 @@ key is required. SQLite is the development database. Generation can be disabled 
 memory-constrained machines, leaving retrieval fully functional.
 Docker downloads the default model files from pinned HTTPS URLs. The native setup continues to
 use the QVAC registry; Docker can opt into the registry too, including to reuse an existing cache.
+
+The QVAC service listens as soon as it starts and loads its models in the background. Its
+`GET /health` returns `status` (`loading`, `ready` or `failed`) and the state of each model, with
+HTTP 200 only when every enabled model is ready and 503 otherwise. A route whose model is not ready
+answers 503 with code `MODELS_NOT_READY`, so retrieval works as soon as the embedding model is
+loaded. A failed load is logged, reported as `failed` and retried every 30 seconds.
+
+The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`, `failed` or
+`unreachable`. Study requests that need a model that is not ready return HTTP 503 with
+`MODELS_NOT_READY` (an `[ERROR]` frame when streaming), chat answers with a message to that effect,
+and neither is cached. A document ingested in the meantime is marked `qvac_pending`. The study page
+polls this endpoint every 30 seconds and shows a different banner for loading, failed and
+unreachable, which clears when the models are ready.
+
+A generation has no overall time limit. The QVAC service alone decides that the model hangs, after
+`QVAC_STALL_TIMEOUT` seconds (600) without a token: it cancels the run and answers with an error
+(HTTP 504, or an `[ERROR]` frame when streaming). Until then a waiting or running request gets a
+sign of life every 15 seconds: an SSE comment on `/stream`, and `102 Processing` on the JSON routes
+for callers that send `X-Wait-For-Model`. The API gives up after 60 seconds of silence, which means
+that the service itself is gone.
+
+When the caller of a generation route disconnects, the service cancels that run, or drops it if it
+is still queued, so the model is free for the next request.
 
 ---
 

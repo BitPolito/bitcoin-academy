@@ -22,13 +22,10 @@ logger = logging.getLogger(__name__)
 # Sourced from settings (not a second independent os.getenv read) so this
 # can't drift from qvac_router's QVAC_LOCAL_URL/QVAC_SERVER_URL defaults.
 _QVAC_SERVICE_URL = settings.QVAC_SERVICE_URL
-_REQUEST_TIMEOUT = httpx.Timeout(connect=5.0, read=300.0, write=10.0, pool=5.0)
 
-# Generation client mirrors study_service: long read timeout for Qwen3-4B on
-# CPU; /generate_json may run up to 3 model passes (1 + 2 correction rounds).
 # This stays the default client (task_type=None) so existing callers and
 # tests that don't route by task_type are unaffected.
-_client = httpx.AsyncClient(base_url=_QVAC_SERVICE_URL, timeout=_REQUEST_TIMEOUT)
+_client = qvac_router.generation_client(_QVAC_SERVICE_URL)
 
 # Extra clients for base_urls resolved via task_type that differ from the
 # default QVAC_SERVICE_URL (see app.services.qvac_router.resolve).
@@ -40,7 +37,7 @@ def _client_for(base_url: str) -> httpx.AsyncClient:
         return _client
     client = _routed_clients.get(base_url)
     if client is None:
-        client = httpx.AsyncClient(base_url=base_url, timeout=_REQUEST_TIMEOUT)
+        client = qvac_router.generation_client(base_url)
         _routed_clients[base_url] = client
     return client
 
@@ -125,7 +122,10 @@ async def generate_json(
             continue
 
         if resp.status_code == 503:
-            raise LlmDisabledError(resp.json().get("error", "LLM disabled"))
+            error = resp.json()
+            if error.get("code") == "MODELS_NOT_READY":
+                raise httpx.HTTPStatusError(error["error"], request=resp.request, response=resp)
+            raise LlmDisabledError(error.get("error", "LLM disabled"))
         if resp.status_code == 422:
             body = resp.json()
             raise StructuredGenerationError(
@@ -133,7 +133,8 @@ async def generate_json(
                 errors=body.get("errors"),
                 raw=body.get("raw", ""),
             )
-        if resp.status_code >= 500:
+        # 504: the model hung, and a retry would repeat the whole wait.
+        if resp.status_code >= 500 and resp.status_code != 504:
             last_exc = httpx.HTTPStatusError(
                 f"QVAC /generate_json returned {resp.status_code}",
                 request=resp.request, response=resp,

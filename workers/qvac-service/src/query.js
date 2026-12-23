@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from "fs";
 import path from "path";
 import { ragSearch } from "@qvac/sdk";
 import { getEmbeddingModelId, getLlmModelId } from "./models.js";
-import { withLlmLock, withLlmLockGen } from "./llm-queue.js";
+import { completeText, streamCompletion } from "./completion.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
 
@@ -86,13 +86,14 @@ const DEFAULT_SYSTEM_PROMPT =
  * @param {string} question        student's question
  * @param {{ label: string, text: string }[]} contextBlocks  pre-selected parent chunks
  * @param {string|null} [systemPrompt]  optional override; falls back to DEFAULT_SYSTEM_PROMPT
- * @param {{ preserveMarkdown?: boolean, enableThinking?: boolean }} [opts]
+ * @param {{ preserveMarkdown?: boolean, enableThinking?: boolean, signal?: AbortSignal }} [opts]
  *   preserveMarkdown: skip _stripMarkdown (use for structured study action output)
  *   enableThinking: omit /nothink suffix (use for DERIVE to leverage Qwen3 reasoning)
+ *   signal: aborting it stops the model
  * @returns {{ answer: string }}
  */
 export async function generateFromContext(question, contextBlocks, systemPrompt = null, opts = {}) {
-  const { preserveMarkdown = false, enableThinking = false } = opts;
+  const { preserveMarkdown = false, enableThinking = false, signal } = opts;
   const llmId = getLlmModelId();
 
   if (!llmId) {
@@ -104,8 +105,6 @@ export async function generateFromContext(question, contextBlocks, systemPrompt 
         : "Nessun contesto disponibile.",
     };
   }
-
-  const { completion } = await import("@qvac/sdk");
 
   const contextStr = contextBlocks
     .map((b, i) => {
@@ -130,14 +129,9 @@ export async function generateFromContext(question, contextBlocks, systemPrompt 
     },
   ];
 
-  // stream: false → answer is in result.text (Promise), tokenStream is empty.
-  // Serialised through the LLM queue: one completion at a time on the model.
-  const rawAnswer = await withLlmLock(async () => {
-    const result = completion({ modelId: llmId, history, stream: false });
-    return await result.text;
-  });
+  const rawAnswer = await completeText({ modelId: llmId, history }, signal);
 
-  const cleaned = _stripThinking(rawAnswer || "");
+  const cleaned = _stripThinking(rawAnswer);
   return { answer: preserveMarkdown ? cleaned : _stripMarkdown(cleaned) };
 }
 
@@ -150,12 +144,13 @@ export async function generateFromContext(question, contextBlocks, systemPrompt 
  * @param {string} question
  * @param {{ label: string, text: string }[]} contextBlocks
  * @param {string|null} [systemPrompt]
- * @param {{ enableThinking?: boolean }} [opts]
+ * @param {{ enableThinking?: boolean, signal?: AbortSignal }} [opts]
  *   enableThinking: omit /nothink suffix (use for DERIVE)
+ *   signal: aborting it stops the model
  * @yields {string} individual tokens as they are produced
  */
 export async function* streamFromContext(question, contextBlocks, systemPrompt = null, opts = {}) {
-  const { enableThinking = false } = opts;
+  const { enableThinking = false, signal } = opts;
   const llmId = getLlmModelId();
 
   if (!llmId) {
@@ -166,8 +161,6 @@ export async function* streamFromContext(question, contextBlocks, systemPrompt =
       : "Nessun contesto disponibile.";
     return;
   }
-
-  const { completion } = await import("@qvac/sdk");
 
   const contextStr = contextBlocks
     .map((b, i) => {
@@ -186,38 +179,33 @@ export async function* streamFromContext(question, contextBlocks, systemPrompt =
     { role: "user", content: userContent },
   ];
 
-  // Serialised through the LLM queue; the lock is held until the stream ends.
-  yield* withLlmLockGen(async function* () {
-    const result = completion({ modelId: llmId, history, stream: true });
-
-    // Buffer tokens while inside a <think>...</think> block; only yield post-thinking output.
-    let thinking = false;
-    let thinkBuf = "";
-    for await (const token of result.tokenStream) {
-      thinkBuf += token;
-      if (!thinking && thinkBuf.includes("<think>")) {
-        thinking = true;
-      }
-      if (thinking) {
-        if (thinkBuf.includes("</think>")) {
-          thinking = false;
-          // Yield any text that came after the closing tag.
-          const after = thinkBuf.split("</think>").slice(1).join("</think>").trimStart();
-          thinkBuf = "";
-          if (after) yield after;
-        }
-        // Still inside <think> — swallow the token.
-        continue;
-      }
-      // Normal token — flush the buffer and yield.
-      if (thinkBuf) {
-        yield thinkBuf;
-        thinkBuf = "";
-      }
+  // Buffer tokens while inside a <think>...</think> block; only yield post-thinking output.
+  let thinking = false;
+  let thinkBuf = "";
+  for await (const token of streamCompletion({ modelId: llmId, history }, signal)) {
+    thinkBuf += token;
+    if (!thinking && thinkBuf.includes("<think>")) {
+      thinking = true;
     }
-    // Flush any remaining buffer (e.g. model ended without </think>).
-    if (thinkBuf && !thinking) yield thinkBuf;
-  });
+    if (thinking) {
+      if (thinkBuf.includes("</think>")) {
+        thinking = false;
+        // Yield any text that came after the closing tag.
+        const after = thinkBuf.split("</think>").slice(1).join("</think>").trimStart();
+        thinkBuf = "";
+        if (after) yield after;
+      }
+      // Still inside <think> — swallow the token.
+      continue;
+    }
+    // Normal token — flush the buffer and yield.
+    if (thinkBuf) {
+      yield thinkBuf;
+      thinkBuf = "";
+    }
+  }
+  // Flush any remaining buffer (e.g. model ended without </think>).
+  if (thinkBuf && !thinking) yield thinkBuf;
 }
 
 
@@ -235,9 +223,10 @@ export async function* streamFromContext(question, contextBlocks, systemPrompt =
  * @param {string} workspace     QVAC workspace name (course_id)
  * @param {number} topK          chunks to retrieve from the vector store
  * @param {number} topKGenerate  chunks to pass to the LLM (≤ topK)
+ * @param {AbortSignal} [signal]   aborting it stops the model
  * @returns {{ answer: string, sources: { score, snippet, label, page, slide, section, doc_id }[] }}
  */
-export async function queryRag(question, workspace, topK = 5, topKGenerate = 5) {
+export async function queryRag(question, workspace, topK = 5, topKGenerate = 5, signal) {
   // Retrieve dense chunks.
   const { chunks } = await retrieveChunks(question, workspace, topK);
 
@@ -276,6 +265,6 @@ export async function queryRag(question, workspace, topK = 5, topKGenerate = 5) 
     text: c.content,
   }));
 
-  const { answer } = await generateFromContext(question, contextBlocks);
+  const { answer } = await generateFromContext(question, contextBlocks, null, { signal });
   return { answer, sources };
 }

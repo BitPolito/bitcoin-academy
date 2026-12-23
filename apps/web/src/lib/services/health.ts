@@ -8,7 +8,7 @@ const SERVICE_ROOT =
 export interface HealthStatus {
   status: 'healthy' | 'degraded';
   database: 'connected' | 'disconnected' | 'unknown';
-  qvac: 'connected' | 'unreachable' | 'unknown';
+  qvac: 'connected' | 'loading' | 'failed' | 'unreachable' | 'unknown';
   cache: 'redis' | 'in-memory' | 'unknown';
 }
 

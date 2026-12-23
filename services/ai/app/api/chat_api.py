@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.core.disconnect import until_disconnect
 from app.middleware.auth import CurrentUser, get_current_user
 from app.services import chat_service
 from app.core.rate_limit import limiter
@@ -75,7 +76,9 @@ async def chat(
     _current_user: CurrentUser = Depends(get_current_user),
 ) -> ChatResponse:
     history = [{"role": h.role, "content": h.content} for h in body.history]
-    result = await chat_service.answer(question=body.message, course_id=course_id, history=history)
+    result = await until_disconnect(
+        request, chat_service.answer(question=body.message, course_id=course_id, history=history)
+    )
     return ChatResponse(
         answer=result.answer,
         citations=[

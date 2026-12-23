@@ -35,6 +35,7 @@ export async function sendStudyActionStream(
   onCitations: (citations: ApiCitationOut[]) => void,
   accessToken?: string,
   ragOnly?: boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
@@ -45,6 +46,7 @@ export async function sendStudyActionStream(
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    signal,
   });
 
   if (!response.ok) {
