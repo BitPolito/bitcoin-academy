@@ -6,10 +6,11 @@ import json
 import logging
 import os
 import re
+import zipfile
 from collections import Counter
 from pathlib import Path
 from collections.abc import Iterable
-from typing import Any
+from typing import IO, Any
 import httpx
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,11 @@ _SERVICES_AI = _HERE.parents[2]          # services/ai/
 UPLOADS_DIR = Path(os.getenv("UPLOADS_DIR", str(_SERVICES_AI / "uploads")))
 QVAC_INGEST_DIR = Path(os.getenv("QVAC_INGEST_DIR", str(_SERVICES_AI / "qvac_ingest")))
 SUPPORTED_EXTENSIONS = (".pdf", ".pptx", ".docx", ".md", ".txt")
+# Unpacked sizes. The parsers need up to 40 bytes of memory for each byte of XML,
+# and the worker has 1 GB. A 500-page book has less than 2 MB of XML.
+MAX_OFFICE_XML_BYTES = 10 * 1024 * 1024
+# Images are compressed already, so a file at the upload limit of 50 MB stays below this.
+MAX_OFFICE_BYTES = 100 * 1024 * 1024
 NO_TEXT_ERROR = (
     "No searchable text was extracted from this document. Image-only or scanned PDFs "
     "are not supported (no OCR). Upload a PDF with selectable text."
@@ -65,6 +71,11 @@ _DEFAULT_INSUFFICIENT_TEXT_ERROR = (
 UNREADABLE_FILE_ERROR = (
     "This file could not be read. It may be damaged, incomplete or protected by a password. "
     "Open it on your computer, remove any password, save it again and upload the new copy."
+)
+OFFICE_FILE_TOO_LARGE_ERROR = (
+    f"This file has too much content: more than {MAX_OFFICE_XML_BYTES >> 20} MB of text and "
+    f"formatting, or {MAX_OFFICE_BYTES >> 20} MB in total, once unpacked. "
+    "Split it into smaller files and upload them one by one."
 )
 PROCESSING_FAILED_ERROR = (
     "Something went wrong on our side while processing this document. "
@@ -325,6 +336,33 @@ def parse_pdf_pages(file_path: str) -> tuple[list[dict], int]:
     return pages, page_count
 
 
+def office_file_fits(source: str | IO[bytes]) -> bool:
+    """Whether the unpacked content of a DOCX or PPTX file is within the size limits.
+
+    Raises BadZipFile, RuntimeError, EOFError or zlib.error on a damaged file.
+    """
+    total = xml = 0
+    with zipfile.ZipFile(source) as archive:
+        for info in archive.infolist():
+            # Office files use no other method, and reads of the others are not bounded.
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise zipfile.BadZipFile(f"Unexpected compression method in {info.filename}")
+            # zipfile stops at the declared size, which may be false: read up to the limit.
+            info.file_size = MAX_OFFICE_BYTES + 1
+            is_xml = None
+            with archive.open(info) as part:
+                while block := part.read(1024 * 1024):
+                    if is_xml is None:
+                        # By content: the type of a part does not depend on its name.
+                        start = block.lstrip(b" \t\r\n\0\xef\xbb\xbf\xff\xfe")
+                        is_xml = not start or start.startswith(b"<")
+                    total += len(block)
+                    xml += len(block) if is_xml else 0
+                    if total > MAX_OFFICE_BYTES or xml > MAX_OFFICE_XML_BYTES:
+                        return False
+    return True
+
+
 def _table_rows(table: Any) -> list[str]:
     """Markdown rows of a python-pptx or python-docx table, keeping empty cells aligned."""
     rows = ([" ".join(cell.text.split()) for cell in row.cells] for row in table.rows)
@@ -396,9 +434,14 @@ def parse_pptx_pages(file_path: str) -> tuple[list[dict], int]:
 def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
     """python-docx → singola entry [{page=1, text}] (nessun page count affidabile)."""
     from docx import Document
+    from docx.enum.style import WD_STYLE_TYPE
     from docx.table import Table
 
     doc = Document(file_path)
+    # Paragraph.style searches all the styles again for each paragraph.
+    style_names = {s.style_id: s.name for s in doc.styles if s.type == WD_STYLE_TYPE.PARAGRAPH}
+    default_style = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH)
+    default_name = default_style.name if default_style is not None else None
     lines = []
     for para in doc.iter_inner_content():
         if isinstance(para, Table):
@@ -408,7 +451,7 @@ def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
             continue
         if not para.text.strip():
             continue
-        style_name = (para.style.name or "") if para.style is not None else ""
+        style_name = style_names.get(para._p.style, default_name) or ""
         if style_name.startswith("Heading"):
             try:
                 level = int(style_name.split()[-1])
@@ -1197,6 +1240,10 @@ def run(
             # Stage 1 — PARSING (page-by-page)
             # ------------------------------------------------------------------
             _set_stage(doc, DocumentProcessingStage.PARSING, db)
+
+            if ext in (".docx", ".pptx") and not office_file_fits(file_path):
+                _mark_error(doc, OFFICE_FILE_TOO_LARGE_ERROR, db)
+                return
 
             if ext == ".pdf":
                 if _USE_DOCLING:
