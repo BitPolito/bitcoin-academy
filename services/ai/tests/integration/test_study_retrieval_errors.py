@@ -123,3 +123,19 @@ def test_successful_empty_search_remains_a_normal_result(client, db, stream):
     generate.assert_not_called()
     stream_generate.assert_not_called()
     cache.assert_not_called()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["study", "study/stream"])
+def test_an_unknown_course_answers_404_before_retrieval_and_cache(client, db, path):
+    cached = {"answer": "cached answer", "citations": []}
+    with patch("app.services.cache_service.get_cached", return_value=cached) as cache, \
+         patch.object(study_service, "unified_retrieval", return_value=([], [])) as retrieval:
+        response = client.post(
+            f"/api/courses/no-such-course/{path}",
+            json=_study_payload(), headers=_auth(make_user(db).id),
+        )
+
+    assert response.status_code == 404
+    cache.assert_not_called()
+    retrieval.assert_not_called()

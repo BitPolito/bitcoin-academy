@@ -5,9 +5,12 @@ from typing import List
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
 
 from app.core.disconnect import until_disconnect
+from app.core.errors import NotFoundError
 from app.core.rate_limit import limiter
+from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
 from app.schemas.study_schemas import (
     STUDY_ACTION_REGISTRY,
@@ -17,13 +20,25 @@ from app.schemas.study_schemas import (
     StudyDispatchRequest,
     StudyDispatchResponse,
 )
-from app.services import study_service
+from app.services import course_service, study_service
 
 router = APIRouter(prefix="/api", tags=["Study"])
 
 # Keepalive interval for SSE streams: emit a comment line if no token arrives within
 # this many seconds. Prevents nginx/CloudFlare from closing idle connections (default 60 s).
 _SSE_KEEPALIVE_INTERVAL = 15.0
+
+
+def _existing_course(
+    course_id: str = Path(..., description="Course whose documents to search"),
+    db: Session = Depends(get_db),
+) -> str:
+    """Unknown courses answer 404 before retrieval or the cache are used."""
+    course = course_service.get_course(db, course_id)
+    db.close()  # an answer can stream for minutes: do not hold a connection meanwhile
+    if course is None:
+        raise NotFoundError(resource="Course", identifier=course_id)
+    return course_id
 
 
 @router.post(
@@ -42,8 +57,8 @@ _SSE_KEEPALIVE_INTERVAL = 15.0
 async def study(
     request: Request,
     body: StudyDispatchRequest,
-    course_id: str = Path(..., description="Course whose documents to search"),
     _current_user: CurrentUser = Depends(get_current_user),
+    course_id: str = Depends(_existing_course),
 ) -> StudyDispatchResponse:
     result = await until_disconnect(request, study_service.dispatch(
         question=body.query,
@@ -92,8 +107,8 @@ async def study(
 async def study_stream(
     request: Request,
     body: StudyDispatchRequest,
-    course_id: str = Path(..., description="Course whose documents to search"),
     _current_user: CurrentUser = Depends(get_current_user),
+    course_id: str = Depends(_existing_course),
 ) -> StreamingResponse:
     async def _event_generator():
         # Drive the async generator manually so we can interleave keepalive comments
