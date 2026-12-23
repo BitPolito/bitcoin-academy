@@ -289,6 +289,8 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
         logger.info("lesson %s: deleted since the run started — skipping", lesson_id)
         return "skipped"
 
+    initial_content = lesson.content
+
     # ---- Cache check ----
     current_hash = compute_content_hash(lesson)
     if lesson.content_hash == current_hash and lesson.content:
@@ -362,6 +364,12 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
     faithful = faithful and not issues
     final_status = "published" if faithful else "needs_review"
 
+    # The model takes minutes: someone may have written or deleted the lesson meanwhile.
+    stored = db.query(Lesson.content).filter(Lesson.id == lesson_id).first()
+    if stored is None or stored.content != initial_content:
+        logger.info("lesson %s: changed during generation — keeping the stored version", lesson_id)
+        return "skipped"
+
     # ---- Persist content ----
     if issues:
         issues_lines = "\n".join(f"- {iss}" for iss in issues)
@@ -414,8 +422,9 @@ async def generate_course_content(
     its content_hash cleared first — this is the "regenerate this lesson"
     path from the review UI, and must bypass the cache-hit skip in
     process_lesson() or a re-request would be a silent no-op. Without
-    lesson_ids, all draft lessons in the course are processed (the initial
-    generation path from POST /content/generate).
+    lesson_ids, all draft lessons in the course are processed except those
+    with content edited by hand (the initial generation path from
+    POST /content/generate).
 
     Updates GenerationRun status/stage at each step for frontend polling.
     """
@@ -437,10 +446,18 @@ async def generate_course_content(
             lesson.content_hash = None
         db.commit()
     else:
-        lessons = query.filter(Chapter.status == "draft").all()
+        # Content edited by hand is replaced only when its lesson is named explicitly
+        # (the API asks for confirmation then).
+        lessons = [
+            lesson for lesson in query.filter(Chapter.status == "draft").all()
+            if not (lesson.is_human_modified and lesson.content)
+        ]
 
     if not lessons:
-        _update_run(run, db, GenerationRunStatus.ERROR, error="No draft lessons found for this course")
+        _update_run(
+            run, db, GenerationRunStatus.ERROR,
+            error="No lessons to generate: the course has no drafts, or all were edited by hand",
+        )
         return
 
     # Plain IDs: a lesson deleted during the run cannot be read from its row any more.

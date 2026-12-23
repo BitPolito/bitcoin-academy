@@ -479,7 +479,8 @@ lessons record whether and when a human modified them, and the review UI display
 Document changes invalidate the outline without deleting it. Lessons retain source snapshots with
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.
 Affected lessons and chapters are marked stale, reviewers can accept them or regenerate them, and
-human-edited content requires explicit overwrite confirmation. Stale lessons block publication,
+human-edited content requires explicit overwrite confirmation. Edits made while a generation run is
+in progress are kept, and a run that fails leaves the existing outline unchanged. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
 
 ---

@@ -307,3 +307,39 @@ async def test_a_malformed_quiz_leaves_the_lesson_without_half_a_quiz(db, course
     assert run.status == GenerationRunStatus.DONE
     assert db.get(Lesson, "l1").status == "published"
     assert (db.query(Quiz).count(), db.query(Question).count()) == (0, 0)
+
+
+async def test_course_wide_generation_keeps_a_lesson_edited_by_hand(db, course):
+    lesson = db.get(Lesson, "l1")
+    lesson.content = "By hand"
+    lesson.content_hash = lesson_service.compute_content_hash(lesson)
+    db.commit()
+    apply_action(db, "c", OutlineActionBody(action="rename_lesson", lesson_id="l1", title="New title"))
+
+    await _generate_content(db, _CONTENT, _PASS)
+
+    assert db.get(Lesson, "l1").content == "By hand"
+    assert "Blocks hold transactions" in db.get(Lesson, "l2").content
+
+
+async def test_a_renamed_lesson_without_content_is_still_generated(db, course):
+    apply_action(db, "c", OutlineActionBody(action="rename_lesson", lesson_id="l1", title="New title"))
+    await _generate_content(db, _CONTENT, _PASS, _CONTENT, _PASS)
+    assert "Blocks hold transactions" in db.get(Lesson, "l1").content
+
+
+async def test_an_edit_saved_while_the_lesson_is_written_wins(db, course):
+    def edit_meanwhile(*_args, **_kwargs):
+        apply_action(db, "c", OutlineActionBody(action="rename_lesson", lesson_id="l1", title="By hand"))
+        db.get(Lesson, "l1").content = "By hand"
+        db.commit()
+        return _CONTENT
+
+    answers = iter([edit_meanwhile, lambda *a, **k: _PASS])
+    with patch("app.services.lesson_service.generate_json",
+               AsyncMock(side_effect=lambda *a, **k: next(answers)(*a, **k))), \
+         patch("app.services.quiz_generation.quiz_harness.run", AsyncMock(return_value=_NO_QUIZ)):
+        await lesson_service.generate_course_content(course_id="c", db=db, run_id="run", lesson_ids=["l1"])
+
+    db.expire_all()
+    assert db.get(Lesson, "l1").content == "By hand"
