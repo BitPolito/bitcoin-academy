@@ -7,8 +7,19 @@ import remarkGfm from 'remark-gfm';
 import { useToast } from '@/components/ui/Toast';
 import { sendChatMessageStream, submitFeedback, type Citation, type HistoryEntry } from '@/lib/services/chat';
 import { sendStudyAction, sendStudyActionStream } from '@/lib/services/study';
-import type { ApiCitationOut, ApiStudyResponse, StudyAction } from '@/lib/api/types';
+import {
+  createStudySession,
+  getStudySession,
+  importStudyTurn,
+} from '@/lib/services/studySessions';
+import type {
+  ApiCitationOut,
+  ApiStudyResponse,
+  ApiStudyTurnOut,
+  StudyAction,
+} from '@/lib/api/types';
 import type { Lesson } from '@/lib/services/courses';
+import { SessionHistoryPanel } from './SessionHistoryPanel';
 import { StudyActionBar } from './StudyActionBar';
 import { StudyOutput } from './StudyOutput';
 
@@ -27,6 +38,8 @@ interface ActionMessage {
   query: string;
   result: ApiStudyResponse;
   durationMs?: number;
+  /** Stored in a server session, so it must not be kept (or imported) locally. */
+  synced?: boolean;
 }
 
 interface ActionStreamingMessage {
@@ -282,6 +295,92 @@ function saveMessages(courseId: string, msgs: Message[]) {
   }
 }
 
+// ── Server-side session persistence (issue #136) ─────────────────────────────
+// Study results live in the active server session. localStorage keeps the
+// pointer to that session plus whatever the server does not have: free-form
+// chat, and results from before this change that are not imported yet.
+
+const ACTIVE_SESSION_PREFIX = 'study:activeSession:';
+
+function activeSessionKey(courseId: string): string {
+  return `${ACTIVE_SESSION_PREFIX}${courseId}`;
+}
+
+function loadActiveSessionId(courseId: string): string | null {
+  try {
+    return localStorage.getItem(activeSessionKey(courseId));
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveSessionId(courseId: string, sessionId: string) {
+  try {
+    localStorage.setItem(activeSessionKey(courseId), sessionId);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function clearActiveSessionId(courseId: string) {
+  try {
+    localStorage.removeItem(activeSessionKey(courseId));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+const ACTION_PROMPT = /^\[(explain|summarize|retrieve|open_questions|quiz|oral|derive|compare)\] /;
+
+/** Messages the server session does not hold: chat and results not imported yet. */
+function unsyncedMessages(msgs: Message[]): Message[] {
+  return msgs.filter((m) =>
+    m.role === 'action-result'
+      ? !m.synced
+      : !(m.role === 'user' && ACTION_PROMPT.test(m.content)),
+  );
+}
+
+function turnToCitations(citations: ApiCitationOut[]) {
+  return citations.map((c) => ({
+    doc_id: c.doc_id,
+    doc_name: c.label,
+    section: c.section || null,
+    page: c.page || null,
+    slide: c.slide || null,
+    chunk_id: c.chunk_id || null,
+    chunk_type: c.chunk_type || null,
+    snippet: c.snippet,
+  }));
+}
+
+function turnsToMessages(turns: ApiStudyTurnOut[]): ActionMessage[] {
+  return turns.map((t) => ({
+    role: 'action-result',
+    action: t.action as StudyAction,
+    query: t.query,
+    durationMs: t.duration_ms ?? undefined,
+    synced: true,
+    result: {
+      answer: t.answer,
+      action: t.action,
+      retrieval_used: t.citations.length > 0,
+      turn_id: t.id,
+      citations: t.citations.map((c) => ({
+        snippet: c.snippet,
+        score: 0,
+        label: c.doc_name,
+        page: c.page ?? 0,
+        slide: c.slide ?? 0,
+        section: c.section ?? '',
+        doc_id: c.doc_id,
+        chunk_id: c.chunk_id ?? '',
+        chunk_type: c.chunk_type ?? '',
+      })),
+    },
+  }));
+}
+
 export function OutputPane({
   courseId,
   accessToken,
@@ -309,6 +408,15 @@ export function OutputPane({
   const [retryQuestion, setRetryQuestion] = useState<string | null>(null);
   const [retryAction, setRetryAction] = useState<{ action: StudyAction; query: string } | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [studySessionId, setStudySessionId] = useState<string | null>(null);
+  const studySessionIdRef = useRef<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const sessionInitRef = useRef<Promise<string | null> | null>(null);
+
+  function updateStudySessionId(id: string | null) {
+    studySessionIdRef.current = id;
+    setStudySessionId(id);
+  }
   const { showToast } = useToast();
 
   useEffect(() => {
@@ -316,8 +424,113 @@ export function OutputPane({
   }, [messages, loading]);
 
   useEffect(() => {
-    if (messages.length > 0) saveMessages(courseId, messages);
-  }, [courseId, messages]);
+    if (studySessionId) saveMessages(courseId, unsyncedMessages(messages));
+    else if (messages.length > 0) saveMessages(courseId, messages);
+  }, [courseId, messages, studySessionId]);
+
+  // On mount: resume the active server session if there is one, and import any
+  // results that exist only in localStorage. Each result leaves localStorage
+  // once the server has it, so a failed import is retried on the next load.
+  // Best-effort — a failure here must not block using study actions at all.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function resumeOrMigrate(): Promise<string | null> {
+      const pointer = loadActiveSessionId(courseId);
+      let detail = pointer
+        ? await getStudySession(courseId, pointer, accessToken).catch(() => null)
+        : null;
+      if (cancelled) return null;
+      if (pointer && !detail) clearActiveSessionId(courseId);
+
+      const stored = loadStoredMessages(courseId);
+      const pending = stored.filter((m): m is ActionMessage => m.role === 'action-result');
+      if (!detail && pending.length === 0) return null;
+
+      let sessionId: string;
+      try {
+        sessionId = detail?.id ?? (await createStudySession(courseId, undefined, accessToken)).id;
+      } catch {
+        return null;
+      }
+      if (cancelled) return null;
+      saveActiveSessionId(courseId, sessionId);
+
+      const imported = new Set<Message>();
+      for (const m of pending) {
+        try {
+          await importStudyTurn(
+            courseId,
+            sessionId,
+            {
+              action: m.action,
+              query: m.query,
+              answer: m.result.answer,
+              citations: turnToCitations(m.result.citations),
+              duration_ms: m.durationMs ?? null,
+            },
+            accessToken,
+          );
+          imported.add(m);
+          saveMessages(courseId, stored.filter((s) => !imported.has(s)));
+        } catch {
+          /* stays in localStorage; one failure must not abort the rest */
+        }
+        if (cancelled) return null;
+      }
+      if (imported.size > 0) {
+        detail = await getStudySession(courseId, sessionId, accessToken).catch(() => null);
+        if (cancelled) return null;
+      }
+
+      const restored = [
+        ...unsyncedMessages(stored.filter((m) => !imported.has(m))),
+        ...turnsToMessages(detail?.turns ?? []),
+      ];
+      // Keep anything the user sent while this was loading.
+      setMessages((prev) => [...restored, ...prev.slice(stored.length)]);
+      setSessionRestored(restored.length > 0);
+      updateStudySessionId(sessionId);
+      return sessionId;
+    }
+
+    sessionInitRef.current = resumeOrMigrate();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [courseId]);
+
+  /** Resolve the active server session, creating one on first use if none exists yet. */
+  async function ensureStudySession(): Promise<string | null> {
+    if (studySessionIdRef.current) return studySessionIdRef.current;
+    if (sessionInitRef.current) {
+      const resolved = await sessionInitRef.current;
+      if (resolved) return resolved;
+      if (studySessionIdRef.current) return studySessionIdRef.current;
+    }
+    try {
+      const created = await createStudySession(courseId, undefined, accessToken);
+      saveActiveSessionId(courseId, created.id);
+      updateStudySessionId(created.id);
+      return created.id;
+    } catch {
+      return null;
+    }
+  }
+
+  function leaveSession() {
+    clearActiveSessionId(courseId);
+    sessionInitRef.current = null;
+    updateStudySessionId(null);
+    setSessionRestored(false);
+  }
+
+  function startNewSession() {
+    leaveSession();
+    localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
+    setMessages([]);
+  }
 
   // Last action result for drawers
   const lastActionResult = [...messages]
@@ -421,6 +634,9 @@ export function OutputPane({
     setSessionRestored(false);
     setMessages((prev) => [...prev, { role: 'user', content: `[${action}] ${query}` }]);
     const t0 = Date.now();
+    // Best-effort: a session that fails to create still lets the action run,
+    // it just isn't persisted server-side (see StudyDispatchRequest.session_id).
+    const studySessionIdForThisTurn = await ensureStudySession();
 
     // Streaming path: every action except RETRIEVE (see STREAMING_ACTIONS).
     // Loading spinner stays until first token; then replaced by progressive streaming message.
@@ -453,6 +669,7 @@ export function OutputPane({
           },
           accessToken,
           ragOnly,
+          studySessionIdForThisTurn ?? undefined,
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Study action failed.';
@@ -483,7 +700,10 @@ export function OutputPane({
         retrieval_used: streamingCitations.length > 0,
         action,
       };
-      const resultMessage: ActionMessage = { role: 'action-result', action, query, result: finalResult, durationMs };
+      const resultMessage: ActionMessage = {
+        role: 'action-result', action, query, result: finalResult, durationMs,
+        synced: studySessionIdForThisTurn !== null,
+      };
       setMessages((prev) => replaceLastStreaming(prev, () => resultMessage));
 
       if (streamingCitations.length > 0) setShowEvidence(true);
@@ -496,11 +716,13 @@ export function OutputPane({
 
     // Buffered path: RETRIEVE (no generation step) or ragOnly (skips generation too).
     try {
-      const result = await sendStudyAction(courseId, action, query, accessToken, ragOnly);
+      const result = await sendStudyAction(
+        courseId, action, query, accessToken, ragOnly, studySessionIdForThisTurn ?? undefined,
+      );
       const durationMs = Date.now() - t0;
       setMessages((prev) => [
         ...prev,
-        { role: 'action-result', action, query, result, durationMs },
+        { role: 'action-result', action, query, result, durationMs, synced: Boolean(result.turn_id) },
       ]);
       if (result.citations.length > 0) setShowEvidence(true);
       onActionResult?.(result, selectedLesson ?? null);
@@ -603,14 +825,7 @@ export function OutputPane({
         {sessionRestored && messages.length > 0 && (
           <div className="flex items-center gap-3 b-thin rounded-md px-3 py-2 font-mono text-[11px] opacity-70">
             <span>Sessione precedente ripristinata</span>
-            <button
-              onClick={() => {
-                setMessages([]);
-                setSessionRestored(false);
-                localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
-              }}
-              className="ml-auto underline hover:opacity-100"
-            >
+            <button onClick={startNewSession} className="ml-auto underline hover:opacity-100">
               Ricomincia da zero
             </button>
           </div>
@@ -904,6 +1119,43 @@ export function OutputPane({
           >
             ⌖ RAG only
           </button>
+          <div className="relative">
+            <button
+              onClick={() => setShowHistory((v) => !v)}
+              title="Past study sessions for this course"
+              className="chip text-[10px] opacity-60 hover:opacity-100 transition-opacity"
+              style={{ border: '1px solid currentColor' }}
+            >
+              ⏱ History
+            </button>
+            {showHistory && (
+              <SessionHistoryPanel
+                courseId={courseId}
+                accessToken={accessToken}
+                currentSessionId={studySessionId}
+                onClose={() => setShowHistory(false)}
+                onResume={async (sessionId) => {
+                  try {
+                    const detail = await getStudySession(courseId, sessionId, accessToken);
+                    setMessages((prev) => [
+                      ...unsyncedMessages(prev),
+                      ...turnsToMessages(detail.turns),
+                    ]);
+                    setSessionRestored(detail.turns.length > 0);
+                    updateStudySessionId(detail.id);
+                    saveActiveSessionId(courseId, detail.id);
+                  } catch {
+                    showToast('Could not load that session.', 'err');
+                  }
+                  setShowHistory(false);
+                }}
+                onDeletedCurrent={() => {
+                  leaveSession();
+                  setMessages(unsyncedMessages);
+                }}
+              />
+            )}
+          </div>
           {lastActionResult && (
             <span className="ml-auto font-mono text-[10px] opacity-50">
               {lastActionResult.result.citations.length} sources ·{' '}

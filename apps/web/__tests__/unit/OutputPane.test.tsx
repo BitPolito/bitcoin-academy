@@ -2,6 +2,12 @@ import '@testing-library/jest-dom';
 import { StrictMode } from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+jest.mock('../../src/lib/services/studySessions', () => ({
+  ...jest.requireActual('../../src/lib/services/studySessions'),
+  createStudySession: jest.fn(),
+  importStudyTurn: jest.fn(),
+}));
+
 import { OutputPane } from '../../src/components/study/OutputPane';
 
 // scrollIntoView is not implemented in jsdom
@@ -300,7 +306,9 @@ describe('OutputPane', () => {
       fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Different question' } });
       fireEvent.click(screen.getByRole('button', { name: /retry/i }));
       await waitFor(() => expect(screen.getByText('Complete answer')).toBeInTheDocument());
-      expect(mockStudyStream).toHaveBeenLastCalledWith('course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false);
+      expect(mockStudyStream).toHaveBeenLastCalledWith(
+        'course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false, undefined,
+      );
       expect(onActionResult).toHaveBeenCalledTimes(1);
       expect(mockSend).not.toHaveBeenCalled();
     });
@@ -368,7 +376,7 @@ describe('OutputPane', () => {
         expect(await screen.findByText('Preparing practice questions…')).toBeInTheDocument();
         expect(screen.queryByText(hiddenAnswer, { exact: false })).not.toBeInTheDocument();
         expect(mockStudyStream).toHaveBeenCalledWith(
-          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false,
+          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false, undefined,
         );
         expect(sendStudyAction).not.toHaveBeenCalled();
         finish();
@@ -392,5 +400,46 @@ describe('OutputPane', () => {
         expect(screen.queryByText(/unfinished response/i)).not.toBeInTheDocument();
       },
     );
+  });
+
+  describe('legacy localStorage migration', () => {
+    it('passes accessToken to importStudyTurn and preserves localStorage when a turn import fails', async () => {
+      const { createStudySession, importStudyTurn } = jest.requireMock('../../src/lib/services/studySessions');
+      createStudySession.mockResolvedValueOnce({
+        id: 'sess-migrated',
+        course_id: 'course-123',
+        title: null,
+        started_at: '2026-01-01T00:00:00Z',
+        last_active_at: '2026-01-01T00:00:00Z',
+        turn_count: 0,
+      });
+      importStudyTurn.mockRejectedValueOnce(new Error('401 Unauthorized'));
+
+      const storageKey = 'study:course-123';
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify([
+          {
+            role: 'action-result',
+            action: 'explain',
+            query: 'What is UTXO?',
+            result: { answer: 'Unspent output', citations: [] },
+          },
+        ]),
+      );
+
+      render(<OutputPane {...defaultProps} hasIndexedDocs />);
+
+      await waitFor(() => {
+        expect(importStudyTurn).toHaveBeenCalledWith(
+          'course-123',
+          'sess-migrated',
+          expect.objectContaining({ action: 'explain', query: 'What is UTXO?' }),
+          'tok',
+        );
+      });
+      expect(localStorage.getItem(storageKey)).not.toBeNull();
+      localStorage.removeItem(storageKey);
+    });
   });
 });
