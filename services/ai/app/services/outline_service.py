@@ -416,11 +416,6 @@ async def generate_outline(
 
     # ---- MAP ----
     all_candidates: List[Dict[str, Any]] = []
-    # Documents with no clear section structure (or no extractable content)
-    # contribute nothing to the outline. Skipping them is correct — forcing
-    # content out of material that isn't there would be the misleading
-    # outcome — but it must be visible to the reviewer, not just a server log.
-    skipped_docs: List[str] = []
     docs = db.query(CourseDocument).filter(CourseDocument.id.in_(doc_ids)).all()
 
     for doc_idx, doc in enumerate(docs):
@@ -432,8 +427,6 @@ async def generate_outline(
             logger.info(
                 "outline map: doc %s → %d candidates", doc.id, len(candidates)
             )
-            if not candidates:
-                skipped_docs.append(doc.filename)
         except LlmDisabledError as exc:
             _update_run(run, db, GenerationRunStatus.ERROR, error=f"LLM disabled: {exc}")
             return
@@ -456,6 +449,12 @@ async def generate_outline(
             "outline: capped candidates from %d to %d for reduce step",
             len(all_candidates), MAX_CANDIDATES_TOTAL,
         )
+
+    # Documents with no clear section structure (or no extractable content), and
+    # those past the cap, contribute nothing to the outline. Skipping them is
+    # correct, but it must be visible to the reviewer, not just a server log.
+    covered_doc_ids = {c["source_doc_id"] for c in candidates}
+    skipped_docs = [doc.filename for doc in docs if doc.id not in covered_doc_ids]
 
     # ---- REDUCE ----
     _update_run(run, db, GenerationRunStatus.RUNNING, "reduce")
@@ -501,8 +500,8 @@ async def generate_outline(
 
     warning = (
         f"{len(skipped_docs)} of {len(docs)} documents contributed no lesson "
-        f"candidates (no usable section structure, or extraction returned "
-        f"nothing) and are not reflected in this outline: "
+        f"candidates (no usable section structure, extraction returned "
+        f"nothing, or the outline was already full) and are not reflected in this outline: "
         f"{', '.join(skipped_docs)}. Review these documents before relying on "
         f"this outline to cover them."
         if skipped_docs

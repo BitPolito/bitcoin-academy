@@ -179,6 +179,20 @@ async def test_edits_made_while_the_outline_is_generated_are_kept(db, course):
     assert db.get(Lesson, "l1").title == "By hand"
 
 
+async def test_documents_beyond_the_topic_limit_are_reported(db, course):
+    db.add(CourseDocument(id="doc2", course_id="c", filename="late.pdf", size=1, status=DocumentStatus.READY,
+                          section_tree_json=json.dumps([_section("Three", "p2")])))
+    db.commit()
+
+    with patch.object(outline_service, "MAX_CANDIDATES_TOTAL", 2):
+        run = await _generate_outline(
+            db, _topic("A"), _topic("B"), _topic("C"), _outline("New"), doc_ids=("doc", "doc2"))
+
+    assert run.status == GenerationRunStatus.DONE
+    assert "late.pdf" in run.error_message
+    assert "notes.pdf" not in run.error_message
+
+
 async def test_a_second_run_replaces_the_first_instead_of_adding_to_it(db, course):
     await _generate_outline(db, _topic("A"), _topic("B"), _outline("First"))
     await _generate_outline(db, _topic("A"), _topic("B"), _outline("Second"))
