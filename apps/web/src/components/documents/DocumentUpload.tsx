@@ -107,7 +107,8 @@ async function followProcessing(
         return;
       }
     } catch (err) {
-      if (!(err instanceof ApiError && err.status >= 500)) throw err;
+      // Processing continues on the server through an outage: only a refusal is final.
+      if (err instanceof ApiError && err.status < 500) throw err;
     }
     await new Promise((r) => setTimeout(r, 5000));
   }

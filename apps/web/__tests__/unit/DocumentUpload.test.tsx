@@ -245,6 +245,7 @@ describe('DocumentUpload queue and processing', () => {
 
   it.each([
     ['a server error', new ApiError(503, 'Unavailable')],
+    ['a lost connection', new TypeError('Failed to fetch')],
   ])('keeps following the document after %s', async (_name, error) => {
     mockFetchStatus.mockRejectedValueOnce(error).mockResolvedValue(ready);
     show();
