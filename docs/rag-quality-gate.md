@@ -17,42 +17,64 @@ with `services/ai/tests/data/rag_baseline_technical.json`.
 A question that is missing, or that did not run, fails the gate with its own message, because an
 incomplete measurement proves nothing.
 
-## Why not the other numbers
+## The measurements
 
-Five runs of `master` at b718ea9 on GitHub
-([run 51289598857](https://github.com/BitPolito/bitcoin-academy/actions/runs/51289598857)). Each one
+Five runs on `integration/mvp` at 6fda875, the code of #401
+([run 51381165262](https://github.com/BitPolito/bitcoin-academy/actions/runs/51381165262)). Each one
 indexed the corpus from scratch, then asked the questions with the normal pipeline and with degraded
 versions of it.
 
 | Pipeline | Relevance, five runs | Mean | Mean top score |
 |---|---|---|---|
-| Unchanged | 0.687, 0.648, 0.634, 0.618, 0.648 | 0.647 | 0.762 |
-| Reranking off | 0.583, 0.523, 0.517, 0.528, 0.556 | 0.541 | 0.786 |
-| Candidate pool of 5 (normally 20) | 0.468, 0.464, 0.435, 0.431, 0.455 | 0.451 | 0.668 |
-| Candidate pool of 10 | 0.684, 0.663, 0.632, 0.630, 0.679 | 0.658 | 0.751 |
-| Keyword search off | 0.681, 0.634, 0.614, 0.598, 0.645 | 0.634 | 0.773 |
+| Unchanged | 0.711, 0.721, 0.717, 0.689, 0.710 | 0.710 | 0.835 |
+| Reranking off | 0.679, 0.665, 0.680, 0.629, 0.669 | 0.665 | 0.839 |
+| Candidate pool of 5 (normally 20) | 0.470, 0.473, 0.467, 0.455, 0.469 | 0.467 | 0.763 |
+| Candidate pool of 10 | 0.703, 0.703, 0.689, 0.664, 0.687 | 0.689 | 0.817 |
+| Keyword search off | 0.711, 0.715, 0.717, 0.689, 0.709 | 0.708 | 0.788 |
 
-- The top score is computed before reranking, so it goes up when reranking is off. The PASS / WARN /
-  FAIL verdict depends on it and has the same defect.
-- Comparing the cited sections with those of an earlier run does not work either. Two unchanged runs
-  share only 39 to 47% of their sections. With reranking off the share is 33 to 38%, too close to tell
-  them apart.
+The other numbers in the report cannot be used for the gate:
 
-## Noise and threshold
+- The top score is computed before reranking, so it does not fall when reranking is off. The PASS /
+  WARN / FAIL verdict depends on it and has the same defect.
+- The cited sections change too much between unchanged runs. On `master` at b718ea9 two of them share 39
+  to 47% of their sections, and 33 to 38% with reranking off.
 
-Asking the same questions twice on one index gives identical passages. All the noise comes from
-indexing: the vector index groups the passages differently each time.
+## Where the noise comes from
 
-The standard deviation between the five runs is 0.025. The mean of three runs therefore has a standard
-error of about 0.015, and the threshold is three times that: the gate fails on a drop of more than
-0.045. Five runs give only a rough estimate of the deviation, so review it at the next baseline update.
+Asking the same questions twice on one index gives identical passages. The noise comes from building the
+index. The QVAC library splits the vectors into 16 groups starting from a random point, with no option
+to set a seed, and a search looks only at the 3 groups nearest to the question. Every ingestion makes
+different groups, so different passages are left out.
 
-In the measurements, every group of three runs with reranking off, or with a pool of 5, fails. No group
-of three unchanged runs does. One question that loses everything lowers the mean by at most 0.024 and
-cannot fail the gate alone.
+Searching all 16 groups (`n: 16` in the `ragSearch` call of `workers/qvac-service/src/query.js`) makes the
+search exact. In three independent ingestions it gave a relevance of 0.714 every time
+([run 51386609849](https://github.com/BitPolito/bitcoin-academy/actions/runs/51386609849)). That is a
+change to the application and is not made here. Once it is in, one run is enough and the threshold can
+be much lower.
 
-The gate does not see small losses. A pool of 10, or keyword search switched off, stays within the
-noise.
+## The threshold
+
+The standard deviation between the five runs is 0.012. The mean of three runs has a standard error of
+0.007, and three times that is 0.021. One question weighs 1/41, or 0.024. The threshold is above both:
+the gate fails on a drop of more than 0.025, so noise rarely trips it and one question never can.
+
+No question has a threshold of its own. A single one moves by up to 0.44 between two unchanged runs, so
+any useful limit would fail at random. The summary lists the questions that moved most, as a hint on
+where to look.
+
+How large a regression must be, estimated from the same deviation and counting the error of the
+baseline too:
+
+| Real drop in relevance | Chance that the gate fails |
+|---|---|
+| 0 | below 1% |
+| 0.025 | about 50% |
+| 0.040 (like two questions of 41 losing every relevant passage) | about 95% |
+
+Five runs give only a rough estimate of the deviation, so these chances are approximate. In the
+measurements all ten groups of three runs with reranking off fail, and so do all ten with a pool of 5.
+None of the ten unchanged groups fails. A pool of 10 fails in one group of ten, and switching keyword
+search off is never seen: on these questions it barely changes the passages.
 
 ## When it runs
 
@@ -63,7 +85,7 @@ protection. On any other pull request the benchmark is skipped, and `Quality gat
 when no listed file changed. A path filter on a separate workflow could not do this: a workflow that
 does not start never reports, and a required check would wait forever.
 
-The three runs are parallel jobs of 15 to 45 minutes each, most of it indexing. The limit is 120 minutes.
+The three runs are parallel jobs of 17 to 45 minutes each, most of it indexing. The limit is 120 minutes.
 
 These changes do not start it:
 
