@@ -72,7 +72,7 @@ def seed_test_users(engine):
 
 
 def init_db():
-    print(f"Initializing database at {settings.DATABASE_URL}")
+    print(f"Initializing database at {settings._DATABASE_URL_DISPLAY}")
 
     if "sqlite" in settings.DATABASE_URL:
         db_path = settings.DATABASE_URL.replace("sqlite:///", "")
