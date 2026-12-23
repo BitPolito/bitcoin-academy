@@ -6,6 +6,7 @@ request → service → DB → response path is exercised.
 import pytest
 
 from app.core.config import create_access_token
+from app.db.models import Chapter, Lesson
 from tests.conftest import make_course_with_lessons, make_user
 
 
@@ -209,3 +210,83 @@ def test_badges_appear_in_user_badges_after_completion(client, db):
     slugs = {b["badge"]["slug"] for b in resp.json()}
     assert "lesson_complete" in slugs
     assert "course_complete" in slugs
+
+
+# ---------------------------------------------------------------------------
+# Progress follows what the student can see
+# ---------------------------------------------------------------------------
+
+def _complete(client, user, course, lesson):
+    return client.post(
+        "/api/progress/update",
+        json={"lesson_id": lesson.id, "course_id": course.id, "status": "completed"},
+        headers=_auth_headers(user.id),
+    ).json()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("hidden", ["lesson", "chapter"])
+def test_unpublished_lessons_do_not_block_completion(client, db, hidden):
+    user = make_user(db)
+    course, lessons = make_course_with_lessons(db, n_lessons=2)
+    if hidden == "lesson":
+        lessons[1].status = "needs_review"
+    else:
+        draft = Chapter(course_id=course.id, title="Draft chapter", status="draft")
+        db.add(draft)
+        db.flush()
+        lessons[1].chapter_id = draft.id
+    db.commit()
+
+    result = _complete(client, user, course, lessons[0])
+
+    assert result["course_progress"]["lesson_count"] == 1
+    assert result["course_progress"]["percent"] == 100
+    assert "course_complete" in [b["slug"] for b in result["new_badges"]]
+
+
+@pytest.mark.integration
+def test_completed_lesson_stops_counting_when_unpublished(client, db):
+    user = make_user(db)
+    course, lessons = make_course_with_lessons(db, n_lessons=3)
+    _complete(client, user, course, lessons[0])
+    lessons[0].status = "needs_review"
+    db.commit()
+
+    progress = _complete(client, user, course, lessons[1])["course_progress"]
+
+    assert (progress["completed_count"], progress["lesson_count"]) == (1, 2)
+    assert progress["percent"] == 50
+    assert progress["completed_lesson_ids"] == [lessons[1].id]
+
+
+@pytest.mark.integration
+def test_progress_drops_when_a_lesson_is_added(client, db):
+    user = make_user(db)
+    course, lessons = make_course_with_lessons(db, n_lessons=3)
+    for lesson in lessons:
+        _complete(client, user, course, lesson)
+    db.add(Lesson(chapter_id=lessons[0].chapter_id, title="New lesson", content="New"))
+    db.commit()
+
+    progress = client.get(
+        f"/api/progress/{course.id}", headers=_auth_headers(user.id)
+    ).json()
+
+    assert (progress["completed_count"], progress["lesson_count"]) == (3, 4)
+    assert progress["percent"] == 75
+    assert progress["status"] == "in_progress"
+
+
+@pytest.mark.integration
+def test_progress_is_separate_for_each_student(client, db):
+    student, other = make_user(db), make_user(db)
+    course, lessons = make_course_with_lessons(db, n_lessons=1)
+    _complete(client, other, course, lessons[0])
+
+    progress = client.get(
+        f"/api/progress/{course.id}", headers=_auth_headers(student.id)
+    ).json()
+
+    assert progress["percent"] == 0
+    assert progress["completed_lesson_ids"] == []

@@ -105,6 +105,10 @@ def get_course_by_id(db: Session, course_id: str) -> Optional[Course]:
     return db.query(Course).filter(Course.id == course_id, Course.is_active == True).first()
 
 
+# What students can see: published lessons in published chapters.
+STUDENT_VISIBLE = (Chapter.status == "published", Lesson.status == "published")
+
+
 def get_lessons_by_course_id(db: Session, course_id: str, published_only: bool = False) -> List[Lesson]:
     query = (
         db.query(Lesson)
@@ -112,7 +116,7 @@ def get_lessons_by_course_id(db: Session, course_id: str, published_only: bool =
         .filter(Chapter.course_id == course_id)
     )
     if published_only:
-        query = query.filter(Chapter.status == "published", Lesson.status == "published")
+        query = query.filter(*STUDENT_VISIBLE)
     return query.order_by(Chapter.order_index, Lesson.order_index).all()
 
 

@@ -18,7 +18,12 @@ import { OutputPane } from '@/components/study/OutputPane';
 import { BadgeDisplay } from '@/components/ui/BadgeDisplay';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Spinner } from '@/components/ui/Spinner';
-import { issueCertificate, type Certificate } from '@/lib/services/certificates';
+import { useToast } from '@/components/ui/Toast';
+import {
+  getMyCertificates,
+  issueCertificate,
+  type Certificate,
+} from '@/lib/services/certificates';
 import { fetchHealthStatus } from '@/lib/services/health';
 
 export default function StudyPage() {
@@ -27,6 +32,7 @@ export default function StudyPage() {
   const courseId = params.courseId as string;
   const { data: session } = useSession();
   const accessToken = session?.user?.accessToken;
+  const { showToast } = useToast();
 
   const initialQuery = searchParams.get('q') ?? '';
   const initialAction = (searchParams.get('action') as StudyAction) || null;
@@ -98,7 +104,12 @@ export default function StudyPage() {
     async function loadProgress() {
       if (!accessToken) return;
       try {
-        const p = await getCourseProgress(courseId, accessToken);
+        // Loaded together, so the claim button does not flash before the certificate.
+        const [p, certificates] = await Promise.all([
+          getCourseProgress(courseId, accessToken),
+          getMyCertificates(accessToken).catch(() => []),
+        ]);
+        setCertificate(certificates.find((c) => c.course_id === courseId) ?? null);
         setCourseProgress(p);
         if (p.completedLessonIds.length > 0) {
           setCompletedLessons(new Set(p.completedLessonIds));
@@ -120,12 +131,12 @@ export default function StudyPage() {
     try {
       const cert = await issueCertificate(courseId, accessToken);
       setCertificate(cert);
-    } catch {
-      /* non-critical */
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not issue the certificate.', 'err');
     } finally {
       setCertLoading(false);
     }
-  }, [courseId, accessToken, certLoading]);
+  }, [courseId, accessToken, certLoading, showToast]);
 
   const handleMarkComplete = useCallback(
     async (lesson: Lesson) => {
