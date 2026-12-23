@@ -72,13 +72,18 @@ def _redis_client():
         return None
 
 
-def _cache_key(course_id: str, vec: list[float]) -> str:
+def _cache_key(course_id: str, vec: list[float], namespace: str = "chat") -> str:
     digest = hashlib.sha1(json.dumps(vec[:8], separators=(',', ':')).encode()).hexdigest()[:12]
-    return f"rag:cache:{course_id}:{digest}"
+    return f"rag:cache:{course_id}:{namespace}:{digest}"
 
 
-def get_cached(query: str, course_id: str) -> Optional[Any]:
-    """Return cached answer dict if a semantically similar query is cached, else None."""
+def get_cached(query: str, course_id: str, namespace: str = "chat") -> Optional[Any]:
+    """Return cached answer dict if a semantically similar query is cached, else None.
+
+    Only entries of the same namespace are compared. Output kinds must not be
+    told apart by a tag inside the query text: "X [action:quiz]" and
+    "X [action:explain]" score about 0.98, well above the threshold.
+    """
     if not _ENABLED:
         return None
     vec = _embed(query)
@@ -88,7 +93,7 @@ def get_cached(query: str, course_id: str) -> Optional[Any]:
     if client is None:
         return None
     try:
-        pattern = f"rag:cache:{course_id}:*"
+        pattern = f"rag:cache:{course_id}:{namespace}:*"
         keys = client.keys(pattern)
         for key in keys[:_MAX_SCAN]:
             raw = client.get(key)
@@ -107,7 +112,7 @@ def get_cached(query: str, course_id: str) -> Optional[Any]:
     return None
 
 
-def set_cached(query: str, course_id: str, answer: Any) -> None:
+def set_cached(query: str, course_id: str, answer: Any, namespace: str = "chat") -> None:
     """Store answer in Redis keyed by query embedding."""
     if not _ENABLED:
         return
@@ -118,7 +123,7 @@ def set_cached(query: str, course_id: str, answer: Any) -> None:
     if client is None:
         return
     try:
-        key = _cache_key(course_id, vec)
+        key = _cache_key(course_id, vec, namespace)
         payload = json.dumps({"vec": vec, "answer": answer}, separators=(',', ':'))
         client.set(key, payload, ex=_TTL)
         logger.debug("Semantic cache SET for course '%s' (TTL=%ds)", course_id, _TTL)

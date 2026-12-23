@@ -156,8 +156,12 @@ async def answer(
     from app.rag.query_rewriter import expand_query  # noqa: PLC0415
     from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
 
-    # Semantic cache — skip pipeline on near-duplicate query.
-    cached = get_cached(question, course_id)
+    # Semantic cache — skip pipeline on near-duplicate query. Scoped to history-less
+    # (first-turn) questions only: the cache key is (question, course_id), but history
+    # is inserted into the generation context below and materially changes the answer.
+    # A follow-up with the same literal question text in a different conversation must
+    # not be served another conversation's cached answer (issue #137, rung 1 audit).
+    cached = get_cached(question, course_id) if not history else None
     if cached is not None:
         return ChatResult(
             answer=cached["answer"],
@@ -188,6 +192,7 @@ async def answer(
         })
 
     answer_text = ""
+    generated = False
     try:
         gen_route = await qvac_router.resolve_async("chat_fast")
         gen_client = _client_for(gen_route.base_url)
@@ -197,6 +202,7 @@ async def answer(
         )
         gen_resp.raise_for_status()
         answer_text = _clean_answer(gen_resp.json().get("answer", ""))
+        generated = bool(answer_text)
     except httpx.HTTPError as exc:
         logger.warning("QVAC /generate failed (%s) — returning truncated context snippet", exc)
         if context_blocks:
@@ -211,11 +217,14 @@ async def answer(
          "page": c.page, "slide": c.slide, "section": c.section, "doc_id": c.doc_id}
         for c in citations
     ]
-    set_cached(question, course_id, {
-        "answer": answer_text,
-        "citations": citations_json,
-        "retrieval_used": bool(citations),
-    })
+    # Never cache an outage message or an answer without sources: it would be
+    # served for hours after the model is back or a document is uploaded.
+    if generated and citations and not history:
+        set_cached(question, course_id, {
+            "answer": answer_text,
+            "citations": citations_json,
+            "retrieval_used": bool(citations),
+        })
 
     return ChatResult(answer=answer_text, citations=citations, retrieval_used=bool(citations))
 
@@ -236,7 +245,9 @@ async def stream_answer(
     from app.rag.query_rewriter import expand_query  # noqa: PLC0415
     from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
 
-    cached = get_cached(question, course_id)
+    # See answer()'s comment: history changes the generated answer but isn't
+    # part of the cache key, so caching is scoped to history-less requests.
+    cached = get_cached(question, course_id) if not history else None
     if cached is not None:
         yield cached["answer"]
         yield "\x00CITATIONS\x00" + _json.dumps(cached.get("citations", []))
@@ -302,7 +313,8 @@ async def stream_answer(
         stream_failed = True
 
     # Fall back to buffered /generate when streaming errored or returned nothing.
-    if stream_failed or not accumulated:
+    degraded = stream_failed or not accumulated
+    if degraded:
         try:
             fallback_route = await qvac_router.resolve_async("chat_fast")
             fallback_client = _client_for(fallback_route.base_url)
@@ -328,7 +340,7 @@ async def stream_answer(
             accumulated.append(token)
 
     full_answer = "".join(accumulated)
-    if full_answer:
+    if citations and not degraded and not history:  # see answer()
         set_cached(question, course_id, {
             "answer": full_answer,
             "citations": citations_json,

@@ -121,11 +121,11 @@ async def test_cache_does_not_serve_another_course_answer():
     first course's cached answer. A collision here leaks course content."""
     store: dict = {}
 
-    def _fake_get(key, course_id):
-        return store.get((key, course_id))
+    def _fake_get(key, course_id, namespace):
+        return store.get((key, course_id, namespace))
 
-    def _fake_set(key, course_id, value):
-        store[(key, course_id)] = value
+    def _fake_set(key, course_id, value, namespace):
+        store[(key, course_id, namespace)] = value
 
     question = "What is proof of work?"
 
@@ -161,8 +161,8 @@ async def test_cache_key_separates_actions_for_the_same_question():
     entry would return a quiz where prose was requested."""
     keys: list = []
 
-    def _record(key, course_id):
-        keys.append(key)
+    def _record(key, course_id, namespace):
+        keys.append((key, namespace))
         return None
 
     with patch("app.services.cache_service.get_cached", side_effect=_record), \
