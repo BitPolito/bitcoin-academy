@@ -11,9 +11,11 @@ without downloading a cross-encoder or starting a Redis server.
 from unittest.mock import MagicMock, patch
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk
 from app.services import cache_service, reranker
+from tests.unit.test_token_blacklist import FakeRedis
 
 
 def _chunk(chunk_id: str, text: str, score: float = 0.5) -> EvidenceChunk:
@@ -293,11 +295,60 @@ def test_lookup_returns_none_when_redis_is_unavailable(monkeypatch):
 def test_store_swallows_redis_errors(monkeypatch):
     monkeypatch.setattr(cache_service, "_ENABLED", True)
     failing_redis = MagicMock()
-    failing_redis.setex.side_effect = RuntimeError("connection lost")
+    failing_redis.set.side_effect = RuntimeError("connection lost")
 
     with patch.object(cache_service, "_embed", return_value=[0.1, 0.2]), \
          patch.object(cache_service, "_redis_client", return_value=failing_redis):
         cache_service.set_cached("a question", "course-1", {"answer": "x"})  # must not raise
+
+
+@pytest.fixture
+def cache(monkeypatch) -> FakeRedis:
+    """The cache on a Redis stand-in. The first two words of a text give its vector."""
+    redis = FakeRedis()
+    vectors = {"what is": [1.0, 0.1], "what's a": [1.0, 0.12], "how does": [0.1, 1.0]}
+    monkeypatch.setattr(cache_service, "_ENABLED", True)
+    monkeypatch.setattr(cache_service, "_redis_client", lambda: redis)
+    monkeypatch.setattr(cache_service, "_embed", lambda text: vectors[" ".join(text.lower().split()[:2])])
+    return redis
+
+
+def test_a_similar_question_reuses_the_answer_and_a_different_one_does_not(cache):
+    cache_service.set_cached("What is a UTXO?", "course-1", {"answer": "An output."})
+
+    assert cache_service.get_cached("What's a UTXO?", "course-1") == {"answer": "An output."}
+    assert cache_service.get_cached("How does mining work?", "course-1") is None
+    assert cache_service.get_cached("What is a UTXO?", "course-2") is None
+
+
+def test_cached_answers_expire(cache):
+    cache_service.set_cached("What is a UTXO?", "course-1", {"answer": "x"})
+    assert list(cache.ttls.values()) == [cache_service._TTL]
+
+
+def test_deleting_a_course_clears_only_its_answers(cache):
+    for course in ("course-1", "course-2"):
+        cache_service.set_cached("What is a UTXO?", course, {"answer": course})
+        cache_service.set_cached("How does mining work?", course, {"answer": course})
+
+    assert cache_service.invalidate_course("course-1") == 2
+
+    assert cache_service.get_cached("What is a UTXO?", "course-1") is None
+    assert cache_service.get_cached("What is a UTXO?", "course-2") == {"answer": "course-2"}
+    assert cache_service.invalidate_course("course-1") == 0
+
+
+def test_a_redis_failure_never_reaches_the_caller(cache, monkeypatch):
+    """Course deletion calls invalidate_course after its commit: an error there
+    would report a deletion that did happen as failed."""
+    def fail(*args, **kwargs):
+        raise RedisConnectionError("refused")
+    monkeypatch.setattr(cache, "keys", fail)
+    monkeypatch.setattr(cache, "set", fail)
+
+    cache_service.set_cached("What is a UTXO?", "course-1", {"answer": "x"})
+    assert cache_service.get_cached("What is a UTXO?", "course-1") is None
+    assert cache_service.invalidate_course("course-1") == 0
 
 
 def test_embed_returns_none_when_no_model_is_loaded():
