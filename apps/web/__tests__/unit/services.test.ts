@@ -13,9 +13,7 @@ import {
   deleteCourse,
   getCourse,
   getCourseLessons,
-  getCourses,
   getCoursesPage,
-  getLesson,
   updateCourse,
 } from '@/lib/services/courses';
 import { getCourseProgress, getUserBadges, markLessonComplete } from '@/lib/services/progress';
@@ -63,23 +61,10 @@ describe('courses service', () => {
     expect(lastCall().url).not.toContain('cursor=');
   });
 
-  it('collects all course pages', async () => {
-    const courses = [{ id: 1, title: 'Bitcoin' }];
-    mockFetch
-      .mockResolvedValueOnce(
-        jsonResponse({ items: courses, next_cursor: 'second', has_more: true })
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({ items: [{ id: 2, title: 'Mining' }], next_cursor: null, has_more: false })
-      );
-
-    await expect(getCourses()).resolves.toEqual([...courses, { id: 2, title: 'Mining' }]);
-  });
-
   it('forwards the access token when listing courses', async () => {
     mockFetch.mockResolvedValue(jsonResponse({ items: [], next_cursor: null, has_more: false }));
 
-    await getCourses('token-1');
+    await getCoursesPage(undefined, 20, 'token-1');
 
     expect(lastCall().init.headers.Authorization).toBe('Bearer token-1');
   });
@@ -98,14 +83,6 @@ describe('courses service', () => {
     await getCourseLessons('course-1');
 
     expect(lastCall().url).toContain('/courses/course-1/lessons');
-  });
-
-  it('fetches a single lesson by id', async () => {
-    mockFetch.mockResolvedValue(jsonResponse({ id: 2, title: 'Mining' }));
-
-    await getLesson('lesson-2');
-
-    expect(lastCall().url).toContain('/lessons/lesson-2');
   });
 
   it('creates a course with title and description', async () => {

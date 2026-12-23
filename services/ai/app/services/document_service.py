@@ -155,17 +155,20 @@ def get_preview(db: Session, document_id: str, page: int | None = None) -> Optio
         except json.JSONDecodeError:
             sample_chunks = None
 
-    slide_preview = page is not None and Path(doc.filename).suffix.lower() == ".pptx"
-    if slide_preview and page is not None:
+    text_preview = doc.extracted_text_preview
+    page_label = {".pptx": "Slide", ".pdf": "p."}.get(Path(doc.filename).suffix.lower())
+    if page is not None and page_label is not None:
+        # Only the cited page: the stored samples come from the start of the document.
+        text_preview = None
         sample_chunks = [
-            {"text": parent.text, "label": f"Slide {page}", "section": parent.citation_section}
+            {"text": parent.text, "label": f"{page_label} {page}", "section": parent.citation_section}
             for parent in document_repo.list_parents_on_page(db, document_id, page)
         ]
 
     return {
         "id": doc.id,
         "filename": doc.filename,
-        "extracted_text_preview": None if slide_preview else doc.extracted_text_preview,
+        "extracted_text_preview": text_preview,
         "page_count": doc.page_count,
         "chunk_count": doc.chunk_count,
         "sections": sections,

@@ -117,6 +117,31 @@ describe('PDF documents', () => {
     expect(screen.getByText('PDF d1 page 5')).toBeInTheDocument();
   });
 
+  it('highlights a chunk of the cited page', async () => {
+    query = 'page=40';
+    mockPreview.mockResolvedValue(
+      preview({
+        filename: 'Book.pdf',
+        sampleChunks: [
+          { text: 'Mining rewards', label: 'p. 40', section: null },
+          { text: 'Halving', label: 'p. 40', section: null },
+        ],
+      })
+    );
+    render(<DocumentPreviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Chunks' }));
+    expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', 40);
+    expect(position()).toBe('1 / 2');
+  });
+
+  it('says when the cited page has no text', async () => {
+    query = 'page=40';
+    mockPreview.mockResolvedValue(preview({ filename: 'Book.pdf', sampleChunks: [] }));
+    render(<DocumentPreviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Chunks' }));
+    expect(screen.getByText('No extracted text for page 40.')).toBeInTheDocument();
+  });
+
   it.each(['page=0', 'page=-2', 'page=1.5', 'page=abc', 'page=99999999999', ''])(
     'opens the first page for %j',
     async (value) => {

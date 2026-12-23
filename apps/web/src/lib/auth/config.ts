@@ -26,8 +26,12 @@ async function refreshAccessToken(token: JWT): Promise<JWT> {
       body: JSON.stringify({ refresh_token: token.refreshToken }),
     });
 
+    if (!res.ok) {
+      // Only a refusal ends the session: after an outage the next session read tries again.
+      const isTemporary = res.status >= 500 || res.status === 429;
+      return isTemporary ? token : { ...token, error: 'RefreshAccessTokenError' };
+    }
     const data = await res.json();
-    if (!res.ok) throw data;
 
     return {
       ...token,
@@ -37,7 +41,7 @@ async function refreshAccessToken(token: JWT): Promise<JWT> {
       error: undefined,
     };
   } catch {
-    return { ...token, error: 'RefreshAccessTokenError' };
+    return token;
   }
 }
 

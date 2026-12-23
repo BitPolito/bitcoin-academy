@@ -1,7 +1,5 @@
 import {
-  getDocumentChunks,
   getEvidencePack,
-  getParsedOutput,
   getPipelineHealth,
   testRetrieval,
 } from '@/lib/services/debug';
@@ -33,16 +31,6 @@ describe('debug service', () => {
     const [url, init] = lastCall();
     expect(url).toContain('/debug/pipeline/health');
     expect(init.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer tok' }));
-  });
-
-  it('getDocumentChunks and getParsedOutput target the right document paths', async () => {
-    mockJson([{ id: 'chunk-1' }]);
-    await getDocumentChunks('doc-1', 'tok');
-    expect(lastCall()[0]).toContain('/debug/documents/doc-1/chunks');
-
-    mockJson({ text: 'parsed' });
-    await getParsedOutput('doc-1', 'tok');
-    expect(lastCall()[0]).toContain('/debug/documents/doc-1/parsed');
   });
 
   it('testRetrieval POSTs with the default top_k when none is given', async () => {

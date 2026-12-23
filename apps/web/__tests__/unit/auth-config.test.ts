@@ -115,6 +115,28 @@ describe('access token refresh', () => {
     });
   });
 
+  it.each([
+    ['the API is unreachable', () => mockFetch.mockRejectedValue(new TypeError('fetch failed'))],
+    ['the API fails', () => respond(503, { error: { message: 'Unavailable' } })],
+    ['there are too many refreshes', () => respond(429, {})],
+    [
+      'a proxy answers without JSON',
+      () =>
+        mockFetch.mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: () => Promise.reject(new SyntaxError('Unexpected token <')),
+        }),
+    ],
+  ])('keeps the session when %s, and refreshes it the next time', async (_name, fail) => {
+    fail();
+    const kept = await jwt({ accessToken: 'a', refreshToken: 'r', accessTokenExpires: NOW });
+    expect(kept.error).toBeUndefined();
+
+    respond(200, { access_token: 'a2', refresh_token: 'r2' });
+    await expect(jwt(kept)).resolves.toMatchObject({ accessToken: 'a2', refreshToken: 'r2' });
+  });
+
   it('marks the session as expired when there is no refresh token', async () => {
     await expect(jwt({ accessTokenExpires: NOW })).resolves.toMatchObject({
       error: 'RefreshAccessTokenError',

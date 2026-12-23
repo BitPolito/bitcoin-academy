@@ -194,7 +194,8 @@ objects carrying document, page, slide and section. The UI renders citation card
 that navigates to the originating passage.
 PowerPoint citation links open passages from the cited slide, even when the slide is outside
 the initial document preview sample. Older PowerPoint links using a page parameter also
-resolve by slide number.
+resolve by slide number. The "Chunks" view of a PDF works the same way: it
+shows the passages of the cited page, or says that the page has no extracted text.
 
 Original uploads are retained after ingestion until their document or course is
 deleted. PDF previews fetch the source with the signed-in user's bearer token and
@@ -353,6 +354,8 @@ family revocation, the API stops the request and returns HTTP 503 with
 
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
+Only a refused refresh signs the user out: after a network error, HTTP 429 or 5xx the
+session is kept and the next session read tries again.
 
 Requests without a valid token are rate-limited by client address. Sign-up, login and token
 refresh each allow 120 requests a minute per address, so that a class behind one public address

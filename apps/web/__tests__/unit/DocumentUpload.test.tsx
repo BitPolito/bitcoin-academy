@@ -15,6 +15,9 @@ jest.mock('@/components/ui/Toast', () => ({
   useToast: () => ({ showToast: mockShowToast }),
 }));
 
+const mockUpdateSession = jest.fn();
+jest.mock('next-auth/react', () => ({ useSession: () => ({ update: mockUpdateSession }) }));
+
 const mockUpload = jest.fn();
 const mockFetchStatus = jest.fn();
 const mockRetry = jest.fn();
@@ -253,6 +256,54 @@ describe('DocumentUpload queue and processing', () => {
     expect(screen.queryByText('Retry')).not.toBeInTheDocument();
     await nextPoll();
     expect(screen.getByText('Indexed')).toBeInTheDocument();
+  });
+
+  describe('when the access token changes', () => {
+    const upload = (accessToken: string) => (
+      <DocumentUpload courseId="c1" accessToken={accessToken} onUploadComplete={onUploadComplete} />
+    );
+    const accept = (valid: string) =>
+      mockFetchStatus.mockImplementation(async (_id, token) => {
+        if (token !== valid) throw new ApiError(401, 'Token has expired');
+        return ready;
+      });
+
+    it('asks for the status with the new token', async () => {
+      const { rerender } = render(upload('old'));
+      await choose('a.pdf');
+      rerender(upload('new'));
+      accept('new');
+      await nextPoll();
+      expect(screen.getByText('Indexed')).toBeInTheDocument();
+      expect(mockUpdateSession).not.toHaveBeenCalled();
+    });
+
+    it('sends the queued files with the new token', async () => {
+      const { rerender } = render(upload('old'));
+      await choose('a.pdf', 'b.pdf', 'c.pdf');
+      rerender(upload('new'));
+      accept('new');
+      await nextPoll();
+      expect(mockUpload.mock.calls.map((call) => call[2])).toEqual(['old', 'old', 'new']);
+    });
+
+    it('renews an expired token and goes on', async () => {
+      const { rerender } = render(upload('old'));
+      mockUpdateSession.mockImplementation(async () => rerender(upload('new')));
+      accept('new');
+      await choose('a.pdf');
+      await nextPoll();
+      expect(screen.getByText('Indexed')).toBeInTheDocument();
+    });
+
+    it('gives up when the token is still refused after a renewal', async () => {
+      render(upload('old'));
+      accept('new');
+      await choose('a.pdf');
+      await nextPoll();
+      expect(screen.getByText('Token has expired')).toBeInTheDocument();
+      expect(mockUpdateSession).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('stops when the document is no longer accessible', async () => {

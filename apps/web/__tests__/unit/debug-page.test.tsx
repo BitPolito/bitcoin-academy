@@ -4,7 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { useSession } from 'next-auth/react';
 
 import DebugPage from '@/app/courses/[courseId]/debug/page';
-import { getPipelineHealth, testRetrieval } from '@/lib/services/debug';
+import { getEvidencePack, getPipelineHealth, testRetrieval } from '@/lib/services/debug';
 
 jest.mock('next/navigation', () => ({
   useParams: () => ({ courseId: 'c1' }),
@@ -54,4 +54,19 @@ it('shows why a retrieval test failed, and does not run an empty one', async () 
   fireEvent.change(screen.getByPlaceholderText('Enter a query…'), { target: { value: 'utxo' } });
   fireEvent.click(screen.getByText('Raw Retrieval'));
   expect(await screen.findByText(/Search is down/)).toBeInTheDocument();
+});
+
+it('shows why an evidence pack failed, until the next one succeeds', async () => {
+  mockHealth.mockReturnValue(new Promise(() => {}));
+  (getEvidencePack as jest.Mock)
+    .mockRejectedValueOnce(new Error('Search is down'))
+    .mockResolvedValue({ chunks: [], total_candidates: 0 });
+  render(<DebugPage />);
+  fireEvent.change(screen.getByPlaceholderText('Enter a query…'), { target: { value: 'utxo' } });
+  fireEvent.click(screen.getByText('Evidence Pack'));
+  expect(await screen.findByText('Search is down')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByText('Evidence Pack'));
+  expect(await screen.findByText(/0 chunks/)).toBeInTheDocument();
+  expect(screen.queryByText('Search is down')).not.toBeInTheDocument();
 });
