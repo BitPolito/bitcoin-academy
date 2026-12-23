@@ -8,6 +8,7 @@ Revocation is a security control: a failure here means a logged-out token keeps
 working.
 """
 from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatchcase
 
 import pytest
 
@@ -46,8 +47,7 @@ class FakeRedis:
         return key in self.values
 
     def scan_iter(self, pattern):
-        prefix = pattern.removesuffix("*")
-        return (key for key in list(self.values) if key.startswith(prefix))
+        return (key for key in list(self.values) if fnmatchcase(key, pattern))
 
     def keys(self, pattern):
         return list(self.scan_iter(pattern))
