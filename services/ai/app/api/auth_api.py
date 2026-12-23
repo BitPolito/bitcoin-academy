@@ -1,15 +1,15 @@
 """Authentication API controller - HTTP endpoints for auth operations."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, Request, status
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
-from app.core.rate_limit import limiter
+from app.core.rate_limit import SIGN_IN_LIMIT, limiter
 from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
 from app.middleware.security import lockout_manager
-from app.core.config import TokenPayload, decode_token
-from app.core.token_blacklist import blacklist_token
+from app.core.config import TokenPayload, decode_token, settings
+from app.core.token_blacklist import blacklist_token, token_blacklist
 from app.core.errors import (
     AuthenticationError,
     NotFoundError,
@@ -41,7 +41,7 @@ router = APIRouter(prefix="/api/auth", tags=["Authentication"])
         429: {"description": "Too many registration attempts"},
     },
 )
-@limiter.limit("20/minute")  # Rate limit: 20 registrations per minute per IP
+@limiter.limit(SIGN_IN_LIMIT)
 def register(
     request: Request,
     data: RegisterRequest,
@@ -57,7 +57,7 @@ def register(
     - **password**: Strong password (min 12 chars, must contain uppercase, lowercase, digit, and special character)
     - **display_name**: Optional display name (sanitized for security)
 
-    Rate limited to 5 attempts per minute per IP address.
+    Rate limited per client address (SIGN_IN_LIMIT).
     """
     auth_service = get_auth_service(db)
     return auth_service.register(data)
@@ -75,7 +75,7 @@ def register(
         429: {"description": "Too many login attempts"},
     },
 )
-@limiter.limit("30/minute")  # Rate limit: 30 login attempts per minute per IP
+@limiter.limit(SIGN_IN_LIMIT)
 def login(
     request: Request,
     data: LoginRequest,
@@ -90,7 +90,7 @@ def login(
     - **email**: Registered email address
     - **password**: User's password
 
-    Rate limited to 10 attempts per minute per IP address.
+    Rate limited per client address (SIGN_IN_LIMIT).
     Account will be locked after 5 failed attempts for 15 minutes.
     """
     # Check if account is locked
@@ -134,7 +134,7 @@ def login(
         429: {"description": "Too many refresh attempts"},
     },
 )
-@limiter.limit("30/minute")  # Rate limit: 30 refreshes per minute per IP
+@limiter.limit(SIGN_IN_LIMIT)
 def refresh_tokens(
     request: Request,
     data: RefreshTokenRequest,
@@ -148,7 +148,7 @@ def refresh_tokens(
 
     - **refresh_token**: Valid refresh token
 
-    Rate limited to 30 attempts per minute per IP address.
+    Rate limited per client address (SIGN_IN_LIMIT).
     """
     auth_service = get_auth_service(db)
     return auth_service.refresh_tokens(data.refresh_token)
@@ -200,24 +200,28 @@ def logout(
     current_user: TokenPayload = Depends(get_current_user),
 ) -> dict:
     """
-    Logout the current user and invalidate tokens.
+    End the session of the access token: neither it nor any refresh token of
+    the same sign-in is accepted again. Other sessions of the user stay open.
 
     If a refresh_token is provided, it will be added to the blacklist
-    to prevent further use. The access token should be discarded by the client.
+    to prevent further use.
 
     - **refresh_token**: Optional refresh token to invalidate
     """
+    if current_user.family_id:
+        token_blacklist.revoke_family(
+            current_user.family_id,
+            datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        )
     if data and data.refresh_token:
+        # Only revoke a token whose signature verifies and that carries its own jti.
         token_data = decode_token(data.refresh_token)
-        if token_data:
-            jti = token_data.get("jti") or data.refresh_token[:32]
+        jti = token_data.get("jti") if token_data else None
+        if token_data and jti:
             exp_ts = token_data.get("exp")
             expires_at = (
                 datetime.fromtimestamp(exp_ts, tz=timezone.utc) if exp_ts else current_user.exp
             )
-        else:
-            jti = data.refresh_token[:32]
-            expires_at = current_user.exp
-        blacklist_token(token_id=jti, expires_at=expires_at)
+            blacklist_token(token_id=jti, expires_at=expires_at)
 
     return {"message": "Successfully logged out"}

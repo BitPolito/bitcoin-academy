@@ -1,4 +1,7 @@
 """Documents API controller - upload, list, status, detail, preview, retry."""
+import io
+import zipfile
+import zlib
 from pathlib import Path
 from typing import List
 
@@ -14,11 +17,14 @@ from fastapi import (
     Request,
     UploadFile,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.api.background_jobs import enqueue_or_run
 from app.db.session import get_db
-from app.middleware.auth import CurrentUser, get_current_user, require_instructor
+from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.course_access import require_course_manager
 from app.services import document_service
 from app.workers import pipeline
 from app.workers.pipeline import SUPPORTED_EXTENSIONS, UPLOADS_DIR
@@ -32,22 +38,40 @@ from app.schemas.document_schemas import (
 from app.core.errors import NotFoundError
 from app.core.errors import ValidationError_
 from app.core.rate_limit import limiter
+from app.services import course_service
 from app.schemas.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, CursorPage, decode_cursor
 
 router = APIRouter(prefix="/api", tags=["Documents"])
 
-_ALLOWED_MIME_TYPES = {
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-    "text/markdown",
-    "text/x-markdown",
+# The extension picks the parser, so it also decides the type stored and served.
+_MIME_BY_EXT = {
+    ".pdf": "application/pdf",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
 }
+_ALLOWED_MIME_TYPES = {*_MIME_BY_EXT.values(), "text/x-markdown"}
 # Browsers often report .md and .txt as octet-stream or leave the type empty
 _GENERIC_MIME_TYPES = {"", "application/octet-stream"}
-_TEXT_MIME_BY_EXT = {".md": "text/markdown", ".txt": "text/plain"}
+# An Office file is a ZIP archive; the folder inside tells Word from PowerPoint.
+_OFFICE_FOLDER_BY_EXT = {".docx": "word/", ".pptx": "ppt/"}
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+_MAX_FILENAME_BYTES = 200  # file systems allow 255, and the document id is put in front
+
+
+def _content_fits(ext: str, content: bytes) -> bool:
+    """Whether a file is what its extension says, as far as its signature tells."""
+    if ext == ".pdf":
+        return b"%PDF" in content[:1024]  # PDF readers accept other bytes before the header
+    if ext in _OFFICE_FOLDER_BY_EXT:
+        try:
+            names = zipfile.ZipFile(io.BytesIO(content)).namelist()
+        except (zipfile.BadZipFile, NotImplementedError, ValueError):
+            return False
+        return any(name.startswith(_OFFICE_FOLDER_BY_EXT[ext]) for name in names)
+    # Text has no signature. The parser reads UTF-8, where a zero byte means a binary or UTF-16 file.
+    return b"\0" not in content and not content.lstrip().startswith(b"%PDF")
 
 
 @router.get(
@@ -89,29 +113,52 @@ async def upload_document(
     file: UploadFile = File(...),
     document_type: str = Form("lecture"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     ext = Path(file.filename or "").suffix.lower()
     content_type = file.content_type or ""
-    is_generic_text = ext in _TEXT_MIME_BY_EXT and content_type in _GENERIC_MIME_TYPES
+    is_generic_text = ext in (".md", ".txt") and content_type in _GENERIC_MIME_TYPES
     if ext not in SUPPORTED_EXTENSIONS or not (content_type in _ALLOWED_MIME_TYPES or is_generic_text):
         raise HTTPException(
             status_code=415,
             detail="Unsupported file type. Allowed: PDF, PPTX, DOCX, MD, TXT.",
         )
 
+    # The id is also a folder name.
+    if course_service.get_course(db, course_id) is None:
+        raise NotFoundError(resource="Course", identifier=course_id)
+
     content = await file.read(_MAX_UPLOAD_BYTES + 1)
     if len(content) > _MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds the 50 MB size limit.")
+    if not content.strip():
+        raise HTTPException(status_code=422, detail="The file is empty.")
+    valid = _content_fits(ext, content)
+    if valid and ext in _OFFICE_FOLDER_BY_EXT:
+        try:
+            if not await run_in_threadpool(pipeline.office_file_fits, io.BytesIO(content)):
+                raise HTTPException(status_code=413, detail=pipeline.OFFICE_FILE_TOO_LARGE_ERROR)
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError):
+            valid = False
+    if not valid:
+        hint = " saved as UTF-8" if ext in (".md", ".txt") else ""
+        raise HTTPException(
+            status_code=415,
+            detail=f"The content of this file is not a valid {ext[1:].upper()} document{hint}.",
+        )
 
-    filename = Path(file.filename or "upload").name
+    # Browsers on Windows can send a path; control characters break the file system.
+    filename = Path((file.filename or "upload").replace("\\", "/")).name
+    filename = "".join(char for char in filename if char.isprintable())
+    if len(filename.encode()) > _MAX_FILENAME_BYTES:
+        raise HTTPException(status_code=422, detail="The file name is too long.")
 
     doc = document_service.create_document(
         db,
         course_id=course_id,
         filename=filename,
         size=len(content),
-        mime_type=_TEXT_MIME_BY_EXT[ext] if is_generic_text else content_type,
+        mime_type=_MIME_BY_EXT[ext],
         document_type=document_type,
     )
 
@@ -124,25 +171,17 @@ async def upload_document(
         document_service.delete_document(db, doc.id)
         raise HTTPException(status_code=500, detail="Failed to save uploaded file.") from exc
 
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "ingest_document",
-            document_id=doc.id,
-            course_id=course_id,
-            filename=filename,
-            file_path=str(file_path),
-            material_type=document_type,
-        )
-    else:
-        background_tasks.add_task(
-            pipeline.run,
-            document_id=doc.id,
-            course_id=course_id,
-            filename=filename,
-            file_path=str(file_path),
-            material_type=document_type,
-        )
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "ingest_document",
+        pipeline.run,
+        document_id=doc.id,
+        course_id=course_id,
+        filename=filename,
+        file_path=str(file_path),
+        material_type=document_type,
+    )
     return doc
 
 
@@ -151,12 +190,13 @@ async def upload_document(
     response_model=DocumentStatusResponse,
     summary="Retry QVAC ingest for a document with indexing_status=qvac_pending or qvac_failed",
 )
+@limiter.limit("10/minute")
 async def reindex_document(
     request: Request,
     background_tasks: BackgroundTasks,
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -169,19 +209,14 @@ async def reindex_document(
             detail="JSONL index file not found. Re-upload the document to rebuild it.",
         )
 
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "reindex_document_qvac",
-            document_id=document_id,
-            course_id=doc.course_id,
-        )
-    else:
-        background_tasks.add_task(
-            pipeline.reindex_qvac,
-            document_id=document_id,
-            course_id=doc.course_id,
-        )
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "reindex_document_qvac",
+        pipeline.reindex_qvac,
+        document_id=document_id,
+        course_id=doc.course_id,
+    )
     return document_service.get_document(db, document_id)
 
 
@@ -189,12 +224,13 @@ async def reindex_document(
     "/documents/{document_id}/retry",
     response_model=DocumentStatusResponse,
 )
+@limiter.limit("10/minute")
 async def retry_document(
     request: Request,
     background_tasks: BackgroundTasks,
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -209,25 +245,17 @@ async def retry_document(
 
     document_service.reset_status(db, document_id)
 
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "ingest_document",
-            document_id=doc.id,
-            course_id=doc.course_id,
-            filename=doc.filename,
-            file_path=str(file_path),
-            material_type=doc.document_type,
-        )
-    else:
-        background_tasks.add_task(
-            pipeline.run,
-            document_id=doc.id,
-            course_id=doc.course_id,
-            filename=doc.filename,
-            file_path=str(file_path),
-            material_type=doc.document_type,
-        )
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "ingest_document",
+        pipeline.run,
+        document_id=doc.id,
+        course_id=doc.course_id,
+        filename=doc.filename,
+        file_path=str(file_path),
+        material_type=doc.document_type,
+    )
     return document_service.get_document(db, document_id)
 
 
@@ -254,10 +282,9 @@ def get_document_file(
     return FileResponse(
         path=str(file_path),
         media_type=doc.mime_type or "application/octet-stream",
-        headers={
-            "Content-Disposition": f'inline; filename="{doc.filename}"',
-            "Cache-Control": "private, no-store",
-        },
+        filename=doc.filename,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
@@ -330,7 +357,7 @@ def get_document_structure(
 def delete_document(
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     deleted = document_service.delete_document(db, document_id)
     if not deleted:

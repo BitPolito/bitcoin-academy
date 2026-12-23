@@ -1,10 +1,9 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import type { ApiStudyResponse } from '@/lib/api/types';
 import { CitationCard } from './CitationCard';
+import { Markdown } from './Markdown';
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -83,7 +82,7 @@ export function StudyOutput({ result, courseId }: StudyOutputProps) {
           ) : result.action === 'open_questions' ? (
             <QuestionsOutput text={result.answer} />
           ) : (
-            <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{result.answer}</ReactMarkdown></div>
+            <Markdown>{result.answer}</Markdown>
           )}
         </div>
       )}
@@ -177,6 +176,7 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
           {options.map((opt) => {
             const letter = opt.charAt(0).toUpperCase();
             const isCorrect = letter === correctLetter;
+            const isWrong = !!correctLetter && !isCorrect;
             const isSelected = selected === letter;
             return (
               <button
@@ -186,7 +186,7 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
                 className={`w-full b-thin rounded-md px-3 py-2 text-left text-[13px] transition-colors ${
                   revealed && isCorrect
                     ? 'bg-[rgba(26,127,58,0.08)] dark:bg-[rgba(26,127,58,0.15)]'
-                    : revealed && isSelected && !isCorrect
+                    : revealed && isSelected && isWrong
                       ? 'bg-[rgba(179,38,30,0.08)] dark:bg-[rgba(179,38,30,0.15)]'
                       : isSelected
                         ? 'bg-blue-dark text-white'
@@ -195,7 +195,7 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
                 style={
                   revealed && isCorrect
                     ? { borderColor: '#1a7f3a' }
-                    : revealed && isSelected && !isCorrect
+                    : revealed && isSelected && isWrong
                       ? { borderColor: '#b3261e' }
                       : {}
                 }
@@ -214,9 +214,19 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
             {revealed && (
               <p
                 className="font-mono text-[11px]"
-                style={{ color: selected === correctLetter ? '#1a7f3a' : '#b3261e' }}
+                style={{
+                  color: !correctLetter
+                    ? undefined
+                    : selected === correctLetter
+                      ? '#1a7f3a'
+                      : '#b3261e',
+                }}
               >
-                {selected === correctLetter ? '✓ Correct' : `✗ Correct: ${correctLetter}`}
+                {!correctLetter
+                  ? 'No answer was given for this question.'
+                  : selected === correctLetter
+                    ? '✓ Correct'
+                    : `✗ Correct: ${correctLetter}`}
               </p>
             )}
           </div>
@@ -285,11 +295,14 @@ interface OralQuestion {
 const _MODEL_ANSWER_RE =
   /(?:Model\s+answer|Model\s+risposta|Answer|Risposta(?:\s+del\s+modello)?):\s*([\s\S]*?)(?:\n(?:Follow-?up|Follow\s+up|Deeper\s+(?:question|probe)|Domanda\s+(?:di\s+)?approfondimento|Approfondimento):|$)/i;
 const _FOLLOW_UP_RE =
-  /(?:Follow-?up|Follow\s+up|Deeper\s+(?:question|probe)|Domanda\s+(?:di\s+)?approfondimento|Approfondimento):\s*([\s\S]*?)(?:\n(?:Q\d+:|$))/i;
+  /(?:Follow-?up|Follow\s+up|Deeper\s+(?:question|probe)|Domanda\s+(?:di\s+)?approfondimento|Approfondimento):\s*([\s\S]*?)(?:\nQ\d+:|$)/i;
 
 function parseOralOutput(text: string): OralQuestion[] {
   // Accept Q<n>: and Q<n>. as block delimiters.
-  const blocks = text.split(/\n\s*\n(?=Q\d+[:.])|\n(?=Q\d+[:.])/g).filter((b) => b.trim());
+  // Text before the first question, or without any, is not a question.
+  const blocks = text
+    .split(/\n\s*\n(?=Q\d+[:.])|\n(?=Q\d+[:.])/g)
+    .filter((b) => /^\s*Q\d+[:.]/.test(b));
   if (blocks.length === 0) return [];
 
   return blocks.map((block) => {
@@ -385,7 +398,7 @@ function OralOutput({ text }: { text: string }) {
 
   if (questions.length === 0) {
     return (
-      <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div>
+      <Markdown>{text}</Markdown>
     );
   }
 

@@ -7,6 +7,8 @@ import logging
 import os
 import pickle
 import re
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Tuple
 
@@ -21,6 +23,7 @@ _QVAC_INGEST_DIR = Path(os.getenv("QVAC_INGEST_DIR", str(_SERVICES_AI / "qvac_in
 _RRF_K = 60  # kept for rrf_fuse (legacy)
 _DENSE_WEIGHT = 0.6   # weight for dense QVAC score in normalized fusion
 _SPARSE_WEIGHT = 0.4  # weight for BM25 score in normalized fusion
+_MIN_IDF = 0.01       # far below the weights of a normal course, so ranking there is unchanged
 _SAFE_COURSE_ID = re.compile(r'^[A-Za-z0-9_-]+$')
 
 _BITCOIN_SYNONYMS: dict[str, list[str]] = {
@@ -83,10 +86,16 @@ _BITCOIN_SYNONYMS: dict[str, list[str]] = {
 }
 
 
+# Saved with each index. Raise it when _tokenize changes, so that older indexes are rebuilt.
+TOKENIZER_VERSION = 2
+_TOKEN = re.compile(r'\d+(?:[.,]\d+)+|\w+')  # numbers such as 4.5 or 21,000,000 stay whole
+
+
 def _tokenize(text: str) -> list[str]:
-    """Tokenize with CamelCase splitting, hyphen normalisation and Bitcoin synonym expansion."""
+    """Split into words without punctuation, with CamelCase splitting and Bitcoin synonym expansion."""
+    text = unicodedata.normalize("NFC", text)  # an accent stored apart from its letter is not a word character
     text = re.sub(r'([a-z])([A-Z])', r'\1 \2', text)
-    tokens = re.sub(r'[-_]', ' ', text).lower().split()
+    tokens = _TOKEN.findall(text.replace("_", " ").lower())
     expanded: list[str] = []
     for tok in tokens:
         expanded.extend(_BITCOIN_SYNONYMS.get(tok, [tok]))
@@ -102,6 +111,16 @@ def _index_paths(course_id: str) -> tuple[Path, Path]:
     )
 
 
+@lru_cache(maxsize=8)
+def _index_with_current_tokenizer(corpus_path: Path, _mtime_ns: int):
+    """Index a saved corpus in memory; the modification time makes the cache follow the file."""
+    from rank_bm25 import BM25Okapi  # noqa: PLC0415
+
+    logger.info("Rebuilding the keyword index of %s: it was saved with another tokenizer", corpus_path.name)
+    corpus: dict[str, dict] = json.loads(corpus_path.read_text(encoding="utf-8"))
+    return BM25Okapi([_tokenize(entry["text"]) for entry in corpus.values()]), list(corpus), corpus
+
+
 def load_bm25_index(course_id: str):
     """Return (bm25, ids, corpus_dict) or None if index absent or corrupt."""
     bm25_path, corpus_path = _index_paths(course_id)
@@ -112,6 +131,9 @@ def load_bm25_index(course_id: str):
             data = pickle.load(f)
         with corpus_path.open(encoding="utf-8") as f:
             corpus: dict[str, dict] = json.load(f)
+        if data.get("tokenizer") != TOKENIZER_VERSION:
+            # Query and index must split words the same way. The next ingest saves a current index.
+            return _index_with_current_tokenizer(corpus_path, corpus_path.stat().st_mtime_ns)
         return data["bm25"], data["ids"], corpus
     except Exception as exc:
         logger.warning("BM25 index load failed for course '%s': %s", course_id, exc)
@@ -128,7 +150,13 @@ def bm25_search(query: str, course_id: str, top_k: int) -> List[Tuple[str, float
     if result is None:
         return []
     bm25, ids, _ = result
-    scores = bm25.get_scores(_tokenize(query))
+    tokens = _tokenize(query)
+    # BM25Okapi gives no weight to a word found in half of the chunks, or in
+    # more when the course is tiny: one small deck would never match.
+    for token in tokens:
+        if token in bm25.idf:
+            bm25.idf[token] = max(bm25.idf[token], _MIN_IDF)
+    scores = bm25.get_scores(tokens)
     ranked = sorted(zip(ids, scores.tolist()), key=lambda x: x[1], reverse=True)
     return [(cid, float(s)) for cid, s in ranked[:top_k] if s > 0.0]
 
@@ -177,7 +205,7 @@ def normalized_hybrid_fuse(
     max_bm25 = max((s for _, s in bm25_hits), default=1.0) or 1.0
     bm25_norm = {cid: s / max_bm25 for cid, s in bm25_hits}
 
-    all_ids = set(dense_score) | set(bm25_norm)
+    all_ids = dict.fromkeys([*dense_score, *bm25_norm])  # not a set: ties need a fixed order
     hybrid: dict[str, float] = {
         cid: _DENSE_WEIGHT * dense_score.get(cid, 0.0) + _SPARSE_WEIGHT * bm25_norm.get(cid, 0.0)
         for cid in all_ids
@@ -210,7 +238,7 @@ def rrf_fuse(
     bm25_rank = {cid: i + 1 for i, (cid, _) in enumerate(bm25_hits)}
     dense_map = {c.chunk_id: c for c in dense_chunks}
 
-    all_ids = set(dense_rank) | set(bm25_rank)
+    all_ids = dict.fromkeys([*dense_rank, *bm25_rank])  # not a set: ties need a fixed order
     rrf: dict[str, float] = {
         cid: (1.0 / (_RRF_K + dense_rank[cid]) if cid in dense_rank else 0.0)
            + (1.0 / (_RRF_K + bm25_rank[cid]) if cid in bm25_rank else 0.0)

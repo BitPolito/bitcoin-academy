@@ -1,12 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { SplitPane } from '@/components/study/SplitPane';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { useToast } from '@/components/ui/Toast';
+import { ApiError } from '@/lib/api';
 import { getCourse, type Course } from '@/lib/services/courses';
+import { canEditCourse } from '@/lib/auth/roles';
 import { generateChapterTest } from '@/lib/services/chapterTests';
 import {
   approveLesson,
@@ -25,7 +27,6 @@ import {
 } from '@/lib/services/courseBuilder';
 
 const POLL_INTERVAL_MS = 3_000;
-const POLL_TIMEOUT_MS = 20 * 60 * 1_000;
 
 const STATUS_DOT: Record<string, string> = {
   published: '#1a7f3a',
@@ -38,6 +39,11 @@ const STATUS_LABEL: Record<string, string> = {
   needs_review: 'Needs review',
   draft: 'Draft',
 };
+
+/** The API explains a refused run (409: another one is active); other errors use *fallback*. */
+function startErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError && err.status === 409 ? err.message : fallback;
+}
 
 function StatusChip({ status }: { status?: string }) {
   const s = status || 'draft';
@@ -62,12 +68,10 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
   const [run, setRun] = useState<{ status: string; stage?: string; error_message?: string } | null>(
     null
   );
-  const startRef = useRef<number | null>(null);
 
   const start = useCallback((id: string) => {
     setRunId(id);
     setRun({ status: 'queued' });
-    startRef.current = Date.now();
   }, []);
 
   useEffect(() => {
@@ -75,10 +79,6 @@ function usePollRun(accessToken: string | undefined, onDone: () => void) {
     if (run?.status === 'done' || run?.status === 'error') return;
 
     const id = setInterval(async () => {
-      if (Date.now() - (startRef.current ?? Date.now()) >= POLL_TIMEOUT_MS) {
-        clearInterval(id);
-        return;
-      }
       try {
         const updated = await getGenerationRun(runId, accessToken);
         setRun(updated);
@@ -139,12 +139,9 @@ export default function CourseReviewPage() {
   useEffect(() => {
     async function load() {
       try {
-        const [c, o] = await Promise.all([
-          getCourse(courseId, accessToken),
-          getOutline(courseId, accessToken),
-        ]);
+        const c = await getCourse(courseId, accessToken);
+        if (canEditCourse(c, session?.user)) setOutline(await getOutline(courseId, accessToken));
         setCourse(c);
-        setOutline(o);
       } catch {
         showToast('Could not load course.', 'err');
       } finally {
@@ -181,8 +178,8 @@ export default function CourseReviewPage() {
       const { run_id } = await generateOutline(courseId, accessToken, !!hasHumanEdits);
       outlinePoll.start(run_id);
       showToast('Outline generation started…', 'ok');
-    } catch {
-      showToast('Could not start outline generation.', 'err');
+    } catch (err) {
+      showToast(startErrorMessage(err, 'Could not start outline generation.'), 'err');
     }
   }
 
@@ -191,8 +188,11 @@ export default function CourseReviewPage() {
       const { run_id } = await generateContent(courseId, undefined, accessToken);
       contentPoll.start(run_id);
       showToast('Content generation started…', 'ok');
-    } catch {
-      showToast('Could not start content generation. Generate an outline first.', 'err');
+    } catch (err) {
+      showToast(
+        startErrorMessage(err, 'Could not start content generation. Generate an outline first.'),
+        'err'
+      );
     }
   }
 
@@ -212,8 +212,8 @@ export default function CourseReviewPage() {
       );
       contentPoll.start(run_id);
       showToast('Regenerating lesson…', 'ok');
-    } catch {
-      showToast('Could not start regeneration.', 'err');
+    } catch (err) {
+      showToast(startErrorMessage(err, 'Could not start regeneration.'), 'err');
     }
   }
 
@@ -280,6 +280,24 @@ export default function CourseReviewPage() {
           style={{ borderColor: '#b3261e', color: '#b3261e' }}
         >
           <p className="text-sm">Course not found</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (!canEditCourse(course, session?.user)) {
+    return (
+      <main className="max-w-8xl mx-auto px-6 py-6">
+        <div className="b-hard rounded-lg p-6 text-center">
+          <p className="text-sm">
+            Only the course owner, an instructor or an admin can review this course.
+          </p>
+          <button
+            className="btn-ghost mt-3"
+            onClick={() => router.push(`/courses/${courseId}`)}
+          >
+            ← Back
+          </button>
         </div>
       </main>
     );

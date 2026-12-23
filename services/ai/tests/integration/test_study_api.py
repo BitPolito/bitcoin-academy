@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from app.core.config import create_access_token
 from tests.conftest import make_course_with_lessons, make_user
 
+pytestmark = pytest.mark.usefixtures("documents_exist")
+
 
 @pytest.fixture(autouse=True)
 def isolate_query_expansion_and_dense_fallback(monkeypatch):
@@ -259,7 +261,7 @@ def test_study_returns_citations_on_hit(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "How does consensus work?"),
+            json=_study_payload("retrieve", "How does consensus work?"),
             headers=_auth(user.id),
         )
 
@@ -282,7 +284,7 @@ def test_study_citation_schema(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "Explain mining."),
+            json=_study_payload("retrieve", "Explain mining."),
             headers=_auth(user.id),
         )
 
@@ -307,7 +309,7 @@ def test_study_citation_scores_preserved(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "Explain proof-of-work."),
+            json=_study_payload("retrieve", "Explain proof-of-work."),
             headers=_auth(user.id),
         )
 
@@ -551,3 +553,17 @@ def test_study_rag_only_defaults_to_false(client, db):
 
     # With no sources, generation is still attempted (rag_only defaulted to False)
     assert resp.status_code == 200
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["study", "study/stream"])
+@pytest.mark.parametrize("query", ["     ", " a  "])
+def test_study_refuses_a_query_without_enough_text(client, db, path, query):
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+
+    resp = client.post(
+        f"/api/courses/{course.id}/{path}", json=_study_payload(query=query), headers=_auth(user.id)
+    )
+
+    assert resp.status_code == 422

@@ -1,7 +1,8 @@
 """User repository - data access for user aggregate."""
 from typing import Optional
 
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Query, Session
 
 from app.db.models import User, UserRole
 
@@ -30,9 +31,16 @@ class UserRepository:
         """
         return self.db.query(User).filter(User.id == user_id).first()
 
+    def _with_email(self, email: str) -> "Query[User]":
+        """Accounts whose address is *email*, in any case. The database lowers both sides alike."""
+        return self.db.query(User).filter(func.lower(User.email) == func.lower(email))
+
     def get_by_email(self, email: str) -> Optional[User]:
         """
-        Get a user by their email address.
+        Get a user by their email address: the exact one, or the only one in any case.
+
+        Older data can hold two accounts that differ only in case. With no exact
+        match nothing tells which one is meant, so neither is returned.
 
         Args:
             email: The user's email address.
@@ -40,11 +48,13 @@ class UserRepository:
         Returns:
             The User if found, None otherwise.
         """
-        return self.db.query(User).filter(User.email == email).first()
+        users = self._with_email(email).all()
+        exact = next((user for user in users if user.email == email), None)
+        return exact or (users[0] if len(users) == 1 else None)
 
     def email_exists(self, email: str) -> bool:
         """
-        Check if an email address is already registered.
+        Check if an email address is already registered, in any case.
 
         Args:
             email: The email address to check.
@@ -52,7 +62,7 @@ class UserRepository:
         Returns:
             True if the email exists, False otherwise.
         """
-        return self.db.query(User).filter(User.email == email).first() is not None
+        return self._with_email(email).first() is not None
 
     def create(
         self,
@@ -84,34 +94,3 @@ class UserRepository:
         self.db.commit()
         self.db.refresh(user)
         return user
-
-    def update(self, user: User) -> User:
-        """
-        Update an existing user in the database.
-
-        Args:
-            user: The User object with updated fields.
-
-        Returns:
-            The updated User.
-        """
-        self.db.commit()
-        self.db.refresh(user)
-        return user
-
-    def delete(self, user_id: str) -> bool:
-        """
-        Delete a user from the database.
-
-        Args:
-            user_id: The user's unique identifier.
-
-        Returns:
-            True if the user was deleted, False if not found.
-        """
-        user = self.get_by_id(user_id)
-        if user:
-            self.db.delete(user)
-            self.db.commit()
-            return True
-        return False

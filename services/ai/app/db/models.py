@@ -131,6 +131,10 @@ class Course(Base):
     outline_stale: Mapped[bool] = mapped_column(Boolean, default=False)
     outline_stale_reason: Mapped[Optional[str]] = mapped_column(Text)
     outline_stale_at: Mapped[Optional[str]] = mapped_column(String)
+    # NULL for courses created before ownership existed: only reviewers manage those.
+    owner_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("app_user.id", name="fk_course_owner_id", ondelete="SET NULL")
+    )
 
     section: Mapped["Section"] = relationship(back_populates="courses")
     chapters: Mapped[List["Chapter"]] = relationship(back_populates="course")

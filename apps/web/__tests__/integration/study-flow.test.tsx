@@ -40,6 +40,11 @@ jest.mock('@/lib/services/progress', () => ({
   markLessonComplete: jest.fn(),
 }));
 
+jest.mock('@/lib/services/certificates', () => ({
+  getMyCertificates: jest.fn(),
+  issueCertificate: jest.fn(),
+}));
+
 jest.mock('@/lib/services/documents', () => ({
   getDocuments: jest.fn(),
 }));
@@ -58,6 +63,8 @@ jest.mock('@/lib/services/chat', () => ({
 
 import { getCourse, getCourseLessons } from '@/lib/services/courses';
 import { getCourseProgress, markLessonComplete } from '@/lib/services/progress';
+import { getMyCertificates, issueCertificate } from '@/lib/services/certificates';
+import { ToastProvider } from '@/components/ui/Toast';
 import { getDocuments } from '@/lib/services/documents';
 import { getDocumentPreviewView, getDocumentListRows } from '@/lib/api/documents';
 import { sendChatMessageStream } from '@/lib/services/chat';
@@ -90,6 +97,7 @@ function setupMocks() {
   (getCourse as jest.Mock).mockResolvedValue(COURSE);
   (getCourseLessons as jest.Mock).mockResolvedValue(LESSONS);
   (getCourseProgress as jest.Mock).mockResolvedValue(PROGRESS);
+  (getMyCertificates as jest.Mock).mockResolvedValue([]);
   (getDocuments as jest.Mock).mockResolvedValue([]);
   (getDocumentListRows as jest.Mock).mockResolvedValue([]);
   (getDocumentPreviewView as jest.Mock).mockResolvedValue({
@@ -257,6 +265,23 @@ describe('Study Flow Integration', () => {
   });
 
   describe('chat integration', () => {
+    it('drops the conversation when another user signs in', async () => {
+      const signIn = (id: string) =>
+        (useSession as jest.Mock).mockReturnValue({ data: { user: { id, accessToken: 'test-token' } } });
+      (sendChatMessageStream as jest.Mock).mockImplementation(async () => {});
+      localStorage.clear();
+      signIn('user-1');
+      const { rerender } = render(<StudyPage />);
+      await userEvent.type(await screen.findByRole('textbox', { name: /message input/i }), 'My question{Enter}');
+      expect(screen.getByText('My question')).toBeInTheDocument();
+
+      signIn('user-2');
+      rerender(<StudyPage />);
+
+      await waitFor(() => expect(screen.queryByText('My question')).not.toBeInTheDocument());
+      expect(localStorage.getItem('study:user-2:course-123')).toBeNull();
+    });
+
     it('sends a message to the chat service with correct courseId', async () => {
       (sendChatMessageStream as jest.Mock).mockImplementation(async () => {});
 
@@ -278,6 +303,7 @@ describe('Study Flow Integration', () => {
           expect.any(Function),
           'test-token',
           expect.any(Array),
+          expect.any(AbortSignal),
         );
       });
     });
@@ -331,6 +357,54 @@ describe('Study Flow Integration', () => {
         expect(screen.getByText(/proof of work is the consensus mechanism/i)).toBeInTheDocument();
         expect(screen.getByText(/88%/)).toBeInTheDocument();
       });
+    });
+  });
+
+  describe('certificate', () => {
+    const CERTIFICATE = { id: 'cert-1', course_id: 'course-123', code: 'ABCD1234ABCD1234' };
+    const claimButton = () => screen.queryByRole('button', { name: /ottieni certificato/i });
+
+    beforeEach(() => {
+      (getCourseProgress as jest.Mock).mockResolvedValue({
+        ...PROGRESS,
+        percent: 100,
+        completedLessonIds: ['1', '2'],
+      });
+    });
+
+    it('shows the code of a certificate issued before the page was loaded', async () => {
+      (getMyCertificates as jest.Mock).mockResolvedValue([
+        { ...CERTIFICATE, course_id: 'other-course', code: 'OTHER' },
+        CERTIFICATE,
+      ]);
+
+      render(<StudyPage />);
+
+      expect(await screen.findByText(CERTIFICATE.code)).toBeInTheDocument();
+      expect(claimButton()).not.toBeInTheDocument();
+    });
+
+    it('still offers the certificate when the list cannot be loaded', async () => {
+      (getMyCertificates as jest.Mock).mockRejectedValue(new Error('offline'));
+
+      render(<StudyPage />);
+
+      await waitFor(() => expect(claimButton()).toBeInTheDocument());
+    });
+
+    it('tells the student why a certificate was refused', async () => {
+      const reason = 'Your certificate for this course was revoked. Contact an administrator.';
+      (issueCertificate as jest.Mock).mockRejectedValue(new Error(reason));
+      render(
+        <ToastProvider>
+          <StudyPage />
+        </ToastProvider>
+      );
+      await waitFor(() => expect(claimButton()).toBeInTheDocument());
+
+      fireEvent.click(claimButton()!);
+
+      expect(await screen.findByText(reason)).toBeInTheDocument();
     });
   });
 

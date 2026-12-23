@@ -13,7 +13,7 @@
  * properties, required, additionalProperties, items, plus minItems/maxItems.
  */
 import { getLlmModelId } from "./models.js";
-import { withLlmLock } from "./llm-queue.js";
+import { completeText } from "./completion.js";
 
 const MAX_RETRIES_DEFAULT = parseInt(process.env.QVAC_JSON_MAX_RETRIES ?? "2", 10);
 
@@ -189,6 +189,7 @@ function buildContextBlock(contextBlocks) {
  * @param {string|null} [params.systemPrompt]  domain instructions, prepended to the format contract
  * @param {number} [params.maxRetries]    correction rounds after the first attempt
  * @param {object} [params.generationParams]  llama.cpp sampling overrides
+ * @param {AbortSignal} [params.signal]   aborting it stops the model
  * @returns {Promise<{ json: unknown, attempts: number }>}
  * @throws {LlmDisabledError | JsonGenerationError}
  */
@@ -199,14 +200,13 @@ export async function generateJson({
   systemPrompt = null,
   maxRetries = MAX_RETRIES_DEFAULT,
   generationParams = {},
+  signal,
 }) {
   const llmId = getLlmModelId();
   if (!llmId) throw new LlmDisabledError();
   if (!schema || typeof schema !== "object") {
     throw new JsonGenerationError("a JSON schema object is required");
   }
-
-  const { completion } = await import("@qvac/sdk");
 
   const history = [
     { role: "system", content: buildSystemPrompt(schema, systemPrompt) },
@@ -220,11 +220,7 @@ export async function generateJson({
   const attemptsTotal = 1 + Math.max(0, maxRetries);
 
   for (let attempt = 1; attempt <= attemptsTotal; attempt++) {
-    const raw = await withLlmLock(async () => {
-      const result = completion({ modelId: llmId, history, stream: false, generationParams: params });
-      return await result.text;
-    });
-    lastRaw = raw ?? "";
+    lastRaw = await completeText({ modelId: llmId, history, generationParams: params }, signal);
 
     let value;
     try {

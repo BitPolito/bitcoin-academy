@@ -6,7 +6,7 @@ Endpoints:
                                           forces regeneration, bypasses cache)
   POST /courses/{id}/publish           → publish all ready chapters/lessons
   GET  /lessons/{id}/content           → lesson detail with content + quiz
-  PATCH /lessons/{id}                  → instructor edit (title/description/content)
+  PATCH /lessons/{id}                  → manual edit (title/description/content)
   POST /lessons/{id}/approve           → needs_review|draft → published
 """
 import json
@@ -15,7 +15,9 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Request
 from sqlalchemy.orm import Session
 
+from app.api.background_jobs import enqueue_or_run
 from app.core.errors import NotFoundError, ValidationError_
+from app.core.rate_limit import limiter
 from app.db.models import (
     Chapter,
     DocumentStatus,
@@ -26,16 +28,14 @@ from app.db.models import (
     Question,
     OptionChoice,
     QuizScope,
-    UserRole,
 )
 from app.db.session import get_db
-from app.middleware.auth import CurrentUser, get_current_user
-from app.services import course_service
+from app.middleware.auth import CurrentUser
+from app.middleware.course_access import require_course_manager
+from app.services import course_service, generation_run_service
 from app.services import lesson_service
 
 router = APIRouter(prefix="/api", tags=["Content"])
-
-_require_reviewer = CurrentUser(roles=[UserRole.ADMIN, UserRole.INSTRUCTOR])
 
 
 # ---------------------------------------------------------------------------
@@ -166,13 +166,14 @@ def _quiz_for_lesson(lesson_id: str, db: Session) -> Optional[LessonQuizOut]:
     status_code=202,
     summary="Start lesson content generation for all draft lessons in a course",
 )
+@limiter.limit("10/minute")
 async def generate_content(
     request: Request,
     background_tasks: BackgroundTasks,
     body: GenerateContentBody,
     course_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     course = course_service.get_course(db, course_id)
     if course is None:
@@ -188,8 +189,8 @@ async def generate_content(
             .filter(Chapter.course_id == course_id, Lesson.id.in_(body.lesson_ids))
             .count()
         )
-        if target_count == 0:
-            raise ValidationError_("None of the given lesson_ids belong to this course.")
+        if target_count != len(set(body.lesson_ids)):
+            raise ValidationError_("Some of the given lesson_ids do not belong to this course.")
         draft_count = target_count
         if not body.confirm_human_overwrite and db.query(Lesson).filter(
             Lesson.id.in_(body.lesson_ids), Lesson.is_human_modified == True
@@ -214,20 +215,17 @@ async def generate_content(
         status=GenerationRunStatus.QUEUED,
         prompt_version=lesson_service.CONTENT_PROMPT_VERSION,
     )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "generate_course_content",
-            course_id=course_id,
-            run_id=run.id,
-            lesson_ids=body.lesson_ids,
-        )
-    else:
-        background_tasks.add_task(_run_content_bg, course_id, run.id, body.lesson_ids)
+    await generation_run_service.start_run(db, run, getattr(request.app.state, "arq_pool", None))
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "generate_course_content",
+        _run_content_bg,
+        course_id=course_id,
+        run_id=run.id,
+        lesson_ids=body.lesson_ids,
+        job_id=run.id,
+    )
 
     return {"run_id": run.id, "status": run.status, "draft_lessons": draft_count}
 
@@ -244,7 +242,7 @@ async def generate_content(
 def publish_course(
     course_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     course = course_service.get_course(db, course_id)
     if course is None:
@@ -266,7 +264,7 @@ def publish_course(
 def get_lesson_content(
     lesson_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
     if lesson is None:
@@ -295,19 +293,19 @@ def get_lesson_content(
 
 
 # ---------------------------------------------------------------------------
-# PATCH /lessons/{lesson_id} — instructor edit
+# PATCH /lessons/{lesson_id} — manual edit
 # ---------------------------------------------------------------------------
 
 @router.patch(
     "/lessons/{lesson_id}",
     response_model=LessonContentOut,
-    summary="Edit a lesson's title, description, or content (instructor/admin only)",
+    summary="Edit a lesson's title, description, or content (course owner, instructor or admin)",
 )
 def patch_lesson(
     body: LessonPatchBody,
     lesson_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
     if lesson is None:
@@ -359,12 +357,12 @@ def patch_lesson(
 
 @router.post(
     "/lessons/{lesson_id}/approve",
-    summary="Approve a lesson after manual review (instructor/admin only)",
+    summary="Approve a lesson after manual review (course owner, instructor or admin)",
 )
 def approve_lesson(
     lesson_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
     if lesson is None:
@@ -373,6 +371,8 @@ def approve_lesson(
     if not (lesson.content or "").strip():
         raise ValidationError_("Cannot approve a lesson with no content. Generate content first.")
 
+    # The reviewer settled the judge's issues; students receive the content as stored.
+    lesson.content, _ = lesson_service.extract_issues(lesson.content)
     lesson.status = "published"
     db.commit()
     return {"id": lesson.id, "status": lesson.status}

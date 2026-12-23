@@ -7,6 +7,14 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 
+@pytest.fixture(autouse=True)
+def _restore_settings(monkeypatch):
+    """The reloads below set these module values, which would stay for the next tests."""
+    from app.rag import compressor
+    for name in ("_ENABLED", "_QVAC_LLM_ENABLED"):
+        monkeypatch.setattr(compressor, name, getattr(compressor, name))
+
+
 # ---------------------------------------------------------------------------
 # _is_enabled
 # ---------------------------------------------------------------------------

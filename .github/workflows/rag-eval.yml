@@ -77,14 +77,17 @@ jobs:
             -v "$QVAC_INGEST_DIR:$QVAC_INGEST_DIR" \
             -v "$PWD/.rag/models:/root/.qvac" \
             bitcoin-academy-qvac:rag
-          # Wait until the server listens; on a cache miss the embedding model
-          # is downloaded during this or the first indexing request.
+          # /health answers 503 until the embedding model is loaded; on a cache
+          # miss this includes its download.
           for i in $(seq 1 180); do
             if curl -sf http://localhost:3001/health; then
               echo; echo "QVAC healthy after $((i * 5))s"; exit 0
             fi
             if [ "$(docker inspect -f '{{.State.Running}}' qvac-rag)" != "true" ]; then
               echo "QVAC container exited during startup"; docker logs qvac-rag; exit 1
+            fi
+            if curl -s http://localhost:3001/health | grep -q '"status":"failed"'; then
+              echo "QVAC failed to load a model"; docker logs qvac-rag; exit 1
             fi
             sleep 5
           done

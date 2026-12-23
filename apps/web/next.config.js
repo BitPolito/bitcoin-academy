@@ -1,3 +1,5 @@
+const { PHASE_PRODUCTION_SERVER } = require('next/constants');
+
 if (process.env.NODE_ENV === 'production' && !process.env.NEXT_PUBLIC_API_BASE_URL) {
   throw new Error('NEXT_PUBLIC_API_BASE_URL must be set for production builds');
 }
@@ -80,29 +82,36 @@ const nextConfig = {
     'micromark-extension-gfm-task-list-item',
     'remark-gfm',
     'zwitch',
+    'devlop',
+    'estree-util-is-identifier-name',
+    'hast-util-to-jsx-runtime',
+    'html-url-attributes',
+    'micromark-util-edit-map',
+    'trim-lines',
     // Nested under mdast-util-find-and-replace as an ESM-only v5.
     'escape-string-regexp',
   ],
   env: {
     NEXT_PUBLIC_API_BASE_URL: process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000/api',
   },
-  headers: async () => {
-    return [
-      {
-        source: '/api/:path*',
-        headers: [
-          { key: 'Access-Control-Allow-Credentials', value: 'true' },
-          { key: 'Access-Control-Allow-Origin', value: '*' },
-          { key: 'Access-Control-Allow-Methods', value: 'GET,OPTIONS,PATCH,DELETE,POST,PUT' },
-          {
-            key: 'Access-Control-Allow-Headers',
-            value:
-              'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version',
-          },
-        ],
-      },
-    ];
-  },
+  headers: async () => [
+    {
+      source: '/:path*',
+      headers: [
+        // No other site can show these pages in a frame.
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'self'" },
+        { key: 'X-Content-Type-Options', value: 'nosniff' },
+      ],
+    },
+  ],
 };
 
-module.exports = nextConfig;
+module.exports = (phase) => {
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (phase === PHASE_PRODUCTION_SERVER && (!secret || /change-me/i.test(secret))) {
+    throw new Error(
+      'Set NEXTAUTH_SECRET to a random value of your own (openssl rand -base64 32), with Docker Compose in the root .env: it is missing or a published example value.',
+    );
+  }
+  return nextConfig;
+};

@@ -6,7 +6,7 @@ import type { Course } from '@/lib/services/courses';
 interface EditCourseModalProps {
   course: Course;
   onClose: () => void;
-  onSave: (title: string, description?: string) => Promise<void>;
+  onSave: (title: string, description: string) => Promise<void>;
 }
 
 export function EditCourseModal({ course, onClose, onSave }: EditCourseModalProps) {
@@ -19,6 +19,9 @@ export function EditCourseModal({ course, onClose, onSave }: EditCourseModalProp
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
+  }, []);
+
+  useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
     }
@@ -34,7 +37,7 @@ export function EditCourseModal({ course, onClose, onSave }: EditCourseModalProp
     setSaving(true);
     setErr(null);
     try {
-      await onSave(title.trim(), description.trim() || undefined);
+      await onSave(title.trim(), description.trim());
       onClose();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to update course.');

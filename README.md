@@ -4,7 +4,7 @@
 
 Educational platform for Bitcoin study built at BitPolito. Upload slides, PDFs, or textbooks and interact with them through eight study actions: **explain**, **summarize**, **retrieve**, **open\_questions**, **quiz**, **oral**, **derive**, **compare**.
 
-Everything runs locally — no external API keys needed. The retrieval pipeline uses QVAC dense search (GTE-Large FP16) combined with BM25, cross-encoder reranking, MMR diversity, and optional Qwen3-4B for answer generation. A semantic cache (fastembed + Redis) avoids recomputing identical or near-identical queries.
+Everything runs locally — no external API keys needed. The retrieval pipeline uses QVAC dense search (GTE-Large FP16) combined with BM25, cross-encoder reranking, MMR diversity, and optional Qwen3-4B for answer generation. A Redis cache reuses the answer when the same question is asked again.
 
 ---
 
@@ -17,7 +17,7 @@ Everything runs locally — no external API keys needed. The retrieval pipeline 
 | uv | latest |
 | Redis | ≥ 7 |
 
-Redis is optional in development but required in production for background ingestion, semantic cache, token blacklist, and account lockout. SQLite is used in development — no PostgreSQL setup needed.
+Redis is optional in development but required in production for background ingestion, answer cache, token blacklist, and account lockout. SQLite is used in development — no PostgreSQL setup needed.
 
 **Windows:** use `start.ps1` instead of `start.sh` (see [Windows Quick Start](#windows-quick-start) below), or use [Docker](#docker-full-stack) which works the same on all platforms.
 
@@ -43,6 +43,10 @@ cp apps/web/.env.example     apps/web/.env.local
 ```
 
 `--setup` installs dependencies, initialises the SQLite database, and creates the demo accounts.
+After that, `npm run dev` from the repository root starts everything (it runs `./start.sh`; on
+Windows use `.\start.ps1`). The models start loading together with the site, and Ctrl+C stops all
+the services.
+
 On the first run QVAC downloads the embedding model (~670 MB) — expect 2–5 minutes before the
 chat becomes available. You can monitor progress with:
 
@@ -121,7 +125,9 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml 
 ```
 
 > **First run:** QVAC downloads the embedding model and, unless generation is disabled, the
-> Qwen model over HTTPS (~3.2 GB total). The API and worker wait until QVAC is healthy.
+> Qwen model over HTTPS (~3.2 GB total). The site starts
+> meanwhile, and the study page says that the models are loading. The background worker waits
+> until QVAC is healthy, so uploaded documents stay queued until then.
 > View progress with `docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml logs -f qvac`.
 > If the download is interrupted, rerun the startup command with the same Compose project
 > and model volume. If you already cached the default models via the QVAC registry, set
@@ -139,6 +145,10 @@ Production base only (no dev overrides):
 ```bash
 docker compose -f infra/docker-compose.yml up --build
 ```
+
+The production base needs `SECRET_KEY`, `NEXTAUTH_SECRET`, `POSTGRES_PASSWORD` and `DATABASE_URL`
+in the root `.env`, with values of your own: the API and the web app do not start with the
+published defaults. See `.env.example`.
 
 The production base does not publish the QVAC port: only the API reaches it, over the Compose
 network. The dev command above (with `docker-compose.override.yml`) maps it to `localhost:3001`,
@@ -165,6 +175,7 @@ Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
 | `QVAC_MODEL_TRANSPORT` | `https` in Docker, `registry` otherwise | Source for the default model downloads; HTTPS uses pinned copies of the same models |
 | `QVAC_EMB_SRC` | unset | Optional override of the embedding model source |
 | `QVAC_INGEST_DIR` | `./qvac_ingest` | Where the pipeline writes JSONL files for QVAC |
+| `QVAC_STALL_TIMEOUT` | `600`, set in the root `.env` | Seconds without a token after which the QVAC service gives up on a generation; raise it if long prompts fail on slow hardware |
 | `QVAC_INGEST_TIMEOUT` | `300` | Timeout (s) for the QVAC `/ingest` call |
 | `RAG_TOP_K` | `5` | Chunks passed to the LLM after reranking |
 | `RAG_RETRIEVE_K` | `20` | Candidates fetched from the dense + sparse pool |
@@ -174,8 +185,7 @@ Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
 | `RAG_QUERY_REWRITE` | `false` | Rewrite the raw question into a dense retrieval query |
 | `RAG_COMPRESS_CONTEXT` | `false` | Trim each passage to relevant sentences before the LLM |
 | `RAG_CONTEXTUAL_CHUNKS` | `false` | Prepend an AI-generated context prefix at ingest time |
-| `RAG_SEMANTIC_CACHE` | `true` | Enable semantic cache (requires Redis) |
-| `RAG_CACHE_THRESHOLD` | `0.92` | Cosine similarity threshold for a cache hit |
+| `RAG_SEMANTIC_CACHE` | `true` | Reuse the stored answer when the same question is asked again (requires Redis) |
 | `RAG_CACHE_TTL_SECONDS` | `86400` | Cache entry lifetime (24 h) |
 | `USE_DOCLING` | `false` | Use Docling for PDF parsing instead of pymupdf4llm |
 
@@ -232,9 +242,10 @@ CPU-only torch build, because `uv.lock` resolves the CUDA wheels on Linux (#175)
 |---|---|---|
 | `localhost:3000` — connection refused | Services not started, or `.env.local` missing | Run the two `cp` commands in Quick Start, then `./start.sh` (or `./start.sh --setup` on first run) |
 | Port 3000 occupied by a stale process | Previous run exited without cleanup | `./start.sh` kills stale processes automatically; if running manually: `kill $(lsof -ti :3000)` |
-| QVAC service fails to start | Model download timed out on first run | Re-run `node src/server.js` — models are cached in `~/.qvac/models` (the `qvac_models` volume in Docker) after the first successful download |
+| Study page says "Modelli AI in caricamento" | QVAC is downloading or loading its models | Wait: the message disappears by itself. `curl http://localhost:3001/health` shows the state of each model, `.logs/qvac.log` the download progress |
+| Study page says "Caricamento dei modelli AI non riuscito" | A model failed to load, often an interrupted download | QVAC retries every 30 seconds; the reason is in `.logs/qvac.log` (in Docker, the `qvac` container log). Models are cached in `~/.qvac/models` (the `qvac_models` volume in Docker) after the first successful download |
 | `/health` returns `database: disconnected` | `DATABASE_URL` missing or wrong | Check `services/ai/.env`; confirm PostgreSQL is running (or use the SQLite default for dev) |
-| Document stuck in `processing` forever | Without `REDIS_URL`: in-process background task failed. With `REDIS_URL`: Redis not running or ARQ worker not started | Without `REDIS_URL`: check `.logs/backend.log` for errors. With `REDIS_URL`: start Redis (`docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml up -d redis`), then start the ARQ worker (`./start.sh` / `.\start.ps1` or `cd services/ai && uv run --no-sync arq app.workers.arq_worker.WorkerSettings`) |
+| Document stuck in `processing` forever | Without `REDIS_URL`: in-process background task failed. With `REDIS_URL`: ARQ worker not started, or Redis lost the queued job. If Redis is unreachable when a job is requested, the API logs a warning and runs it in-process | Without `REDIS_URL`: check `.logs/backend.log` for errors. With `REDIS_URL`: start Redis (`docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml up -d redis`), then start the ARQ worker (`./start.sh` / `.\start.ps1` or `cd services/ai && uv run --no-sync arq app.workers.arq_worker.WorkerSettings`) |
 | Frontend CORS error | `CORS_ORIGINS` missing the frontend origin | Add the frontend URL to `CORS_ORIGINS` in `services/ai/.env` |
 | Chat returns "Il servizio di ricerca non è disponibile" | QVAC service not running | `cd workers/qvac-service && node src/server.js` |
 | SSR API calls fail in Docker (`ECONNREFUSED localhost:8000`) | Next.js server-side calls resolve to the wrong host | `infra/docker-compose.yml` sets `API_BASE_URL=http://api:8000/api` for SSR; make sure the web container env is current |

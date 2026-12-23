@@ -18,6 +18,7 @@ class CourseSchema(BaseModel):
     id: str
     title: str
     description: Optional[str] = None
+    owner_id: Optional[str] = None
 
 
 class CourseWithLessonsSchema(CourseSchema):

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { signIn } from 'next-auth/react';
 import { FormEvent, useState } from 'react';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+import { API_BASE_URL } from '@/lib/api';
 
 interface FormErrors {
   email?: string;
@@ -73,7 +73,7 @@ export default function SignupPage() {
     if (!validateForm()) return;
     setIsLoading(true);
     try {
-      const registerResponse = await fetch(`${API_URL}/api/auth/register`, {
+      const registerResponse = await fetch(`${API_BASE_URL}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, display_name: displayName || null }),

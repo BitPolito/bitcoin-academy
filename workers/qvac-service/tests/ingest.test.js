@@ -6,7 +6,7 @@
  */
 import { describe, it, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -31,11 +31,19 @@ const mockRagIngest = mock.fn(async () => ({
   droppedIndices: [],
 }));
 const mockRagDeleteWorkspace = mock.fn(async () => {});
+const mockRagReindex = mock.fn(async () => ({ reindexed: true }));
+const mockRagCloseWorkspace = mock.fn(async () => {});
+const mockRagDeleteEmbeddings = mock.fn(async () => {});
+const mockRagListWorkspaces = mock.fn(async () => [{ name: "WS1", open: false }]);
 
 await mock.module("@qvac/sdk", {
   namedExports: {
     ragIngest: mockRagIngest,
     ragDeleteWorkspace: mockRagDeleteWorkspace,
+    ragReindex: mockRagReindex,
+    ragCloseWorkspace: mockRagCloseWorkspace,
+    ragDeleteEmbeddings: mockRagDeleteEmbeddings,
+    ragListWorkspaces: mockRagListWorkspaces,
     ragSearch: mock.fn(),
     completion: mock.fn(),
     loadModel: mock.fn(),
@@ -62,7 +70,7 @@ await mock.module(import.meta.resolve("../src/models.js"), {
   },
 });
 
-const { ingestFromJsonl } = await import("../src/ingest.js");
+const { ingestFromJsonl, deleteDocument } = await import("../src/ingest.js");
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -72,6 +80,10 @@ function writeJsonl(name, chunks) {
   const path = join(TMP, name);
   writeFileSync(path, chunks.map((c) => JSON.stringify(c)).join("\n"));
   return path;
+}
+
+function readMeta(workspace) {
+  return JSON.parse(readFileSync(join(TMP, `${workspace}_meta.json`), "utf-8"));
 }
 
 const PARA  = { chunk_type: "paragraph", text: "Bitcoin uses UTXO." };
@@ -88,6 +100,8 @@ describe("ingestFromJsonl", () => {
   beforeEach(() => {
     mockRagIngest.mock.resetCalls();
     mockRagDeleteWorkspace.mock.resetCalls();
+    mockRagReindex.mock.resetCalls();
+    mockRagCloseWorkspace.mock.resetCalls();
     mockGetEmbeddingModelId.mock.resetCalls();
     // Restore default implementation after any per-test override
     mockGetEmbeddingModelId.mock.restore?.();
@@ -218,6 +232,83 @@ describe("ingestFromJsonl", () => {
     assert.equal(mockRagDeleteWorkspace.mock.calls.length, 0);
   });
 
+  // --- vector index ---
+
+  it("rebuilds the vector index after every ingest", async () => {
+    let vectorsSaved = false;
+    mockRagIngest.mock.mockImplementationOnce(async () => {
+      vectorsSaved = true;
+      return { processed: [], droppedIndices: [] };
+    });
+    mockRagReindex.mock.mockImplementationOnce(async () => {
+      assert.ok(vectorsSaved);
+      return { reindexed: true };
+    });
+
+    await ingestFromJsonl(writeJsonl("reindex.jsonl", [PARA]), "WS1");
+    assert.deepEqual(mockRagReindex.mock.calls.map((c) => c.arguments[0]), [{ workspace: "WS1" }]);
+  });
+
+  it("reports a failed rebuild, and keeps the citations of the saved vectors", async () => {
+    mockRagReindex.mock.mockImplementationOnce(async () => {
+      throw new Error("disk full");
+    });
+
+    const path = writeJsonl("reindex-fails.jsonl", [PARA]);
+    await assert.rejects(() => ingestFromJsonl(path, "WS_REINDEX"), /disk full/);
+    assert.ok(existsSync(join(TMP, "WS_REINDEX_meta.json")));
+  });
+
+  it("keeps citation metadata when an open workspace is rebuilt", async (t) => {
+    // Same rules as the SDK: an ingest opens the workspace, an open workspace
+    // cannot be deleted, and a stored document is rejected as a duplicate.
+    let exists = false;
+    let open = false;
+    mockRagListWorkspaces.mock.mockImplementation(async () => (exists ? [{ name: "WS_OPEN", open }] : []));
+    mockRagDeleteWorkspace.mock.mockImplementation(async () => {
+      if (open) throw new Error("RAG workspace 'WS_OPEN' is currently in use. Close it first.");
+      if (!exists) throw new Error("RAG workspace not found: WS_OPEN");
+      exists = false;
+    });
+    mockRagCloseWorkspace.mock.mockImplementation(async ({ deleteOnClose }) => {
+      if (!open) throw new Error("RAG workspace 'WS_OPEN' is not open");
+      open = false;
+      if (deleteOnClose) exists = false;
+    });
+    const ingest = async () => {
+      const status = exists ? "rejected" : "fulfilled";
+      exists = open = true;
+      return { processed: [{ status, id: "id-1" }], droppedIndices: [] };
+    };
+    t.after(() => {
+      mockRagListWorkspaces.mock.mockImplementation(async () => [{ name: "WS1", open: false }]);
+      mockRagDeleteWorkspace.mock.mockImplementation(async () => {});
+      mockRagCloseWorkspace.mock.mockImplementation(async () => {});
+    });
+
+    const path = writeJsonl("rebuild-open.jsonl", [{ ...PARA, id: "chunk-1", doc_id: "doc-1" }]);
+    for (let i = 0; i < 2; i++) {
+      mockRagIngest.mock.mockImplementationOnce(ingest);
+      await ingestFromJsonl(path, "WS_OPEN", true);
+      assert.equal(readMeta("WS_OPEN")["id-1"]?.chunk_id, "chunk-1");
+    }
+  });
+
+  for (const [open, drop] of [[true, mockRagCloseWorkspace], [false, mockRagDeleteWorkspace]]) {
+    it(`fails and keeps the metadata when a workspace with open=${open} cannot be dropped`, async () => {
+      const path = writeJsonl("drop-fails.jsonl", [{ ...PARA, id: "chunk-1" }]);
+      await ingestFromJsonl(path, "WS1");
+      const before = readMeta("WS1");
+      mockRagIngest.mock.resetCalls();
+      mockRagListWorkspaces.mock.mockImplementationOnce(async () => [{ name: "WS1", open }]);
+      drop.mock.mockImplementationOnce(async () => { throw new Error("disk failure"); });
+
+      await assert.rejects(ingestFromJsonl(path, "WS1", true), /disk failure/);
+      assert.equal(mockRagIngest.mock.calls.length, 0);
+      assert.deepEqual(readMeta("WS1"), before);
+    });
+  }
+
   // --- guard: model not loaded ---
 
   it("throws when embedding model is not loaded", async () => {
@@ -277,5 +368,104 @@ describe("ingestFromJsonl", () => {
     const path = writeJsonl("ok.jsonl", [PARA]);
     await ingestFromJsonl(path, "WS1");
     assert.equal(mockReloadEmbeddingModel.mock.calls.length, 0);
+  });
+});
+
+describe("deleteDocument", () => {
+  let vectors; // id -> text, as stored by the SDK
+  let nextId;
+
+  beforeEach(() => {
+    vectors = new Map();
+    nextId = 0;
+    mockRagDeleteEmbeddings.mock.resetCalls();
+    mockRagDeleteEmbeddings.mock.mockImplementation(async ({ ids }) => ids.forEach((id) => vectors.delete(id)));
+    // Same rules as the SDK: a text is stored once, and the results list texts
+    // repeated in the batch, then texts already stored, then new ones.
+    mockRagIngest.mock.mockImplementation(async ({ documents }) => {
+      const repeated = [], stored = [], added = [];
+      const batch = new Map();
+      for (const text of documents) {
+        if (batch.has(text)) { repeated.push({ status: "rejected", id: batch.get(text) }); continue; }
+        const existing = [...vectors].find(([, t]) => t === text)?.[0];
+        const id = existing ?? `v${nextId++}`;
+        batch.set(text, id);
+        if (existing) stored.push({ status: "rejected", id });
+        else added.push({ status: "fulfilled", id, text });
+      }
+      for (const { id, text } of added) vectors.set(id, text);
+      return { processed: [...repeated, ...stored, ...added], droppedIndices: [] };
+    });
+  });
+
+  const ingestDoc = (docId, texts, workspace) =>
+    ingestFromJsonl(
+      writeJsonl(`${docId}.jsonl`, texts.map((text, i) => (
+        { chunk_type: "paragraph", text, id: `${docId}_c${i}`, doc_id: docId, citation_page: i + 1 }))),
+      workspace,
+    );
+  // text -> chunk_id cited for it
+  const citations = (workspace) => {
+    const meta = readMeta(workspace);
+    return Object.fromEntries([...vectors].map(([id, text]) => [text, meta[id]?.chunk_id]));
+  };
+
+  it("removes only the vectors and metadata of the document", async () => {
+    await ingestDoc("a", ["one", "two"], "DEL1");
+    await ingestDoc("b", ["three"], "DEL1");
+
+    assert.equal(await deleteDocument("a", "DEL1"), 2);
+
+    assert.deepEqual(mockRagDeleteEmbeddings.mock.calls[0].arguments[0], { workspace: "DEL1", ids: ["v0", "v1"] });
+    assert.deepEqual(citations("DEL1"), { three: "b_c0" });
+    assert.deepEqual(Object.keys(readMeta("DEL1")), ["v2"]);
+  });
+
+  it("keeps a text shared with another document and cites that document", async () => {
+    await ingestDoc("a", ["shared", "only a"], "DEL2");
+    await ingestDoc("b", ["only b", "shared"], "DEL2");
+    assert.deepEqual(citations("DEL2"), { shared: "a_c0", "only a": "a_c1", "only b": "b_c0" });
+
+    await deleteDocument("a", "DEL2");
+    assert.deepEqual(citations("DEL2"), { shared: "b_c1", "only b": "b_c0" });
+
+    await deleteDocument("b", "DEL2");
+    assert.equal(vectors.size, 0);
+    assert.deepEqual(readMeta("DEL2"), {});
+  });
+
+  it("forgets a deleted document that only shared the texts of another", async () => {
+    await ingestDoc("a", ["shared"], "DEL3");
+    await ingestDoc("b", ["shared"], "DEL3");
+    await deleteDocument("b", "DEL3");
+    assert.deepEqual(citations("DEL3"), { shared: "a_c0" });
+    await deleteDocument("a", "DEL3");
+    assert.equal(vectors.size, 0);
+  });
+
+  it("cites the right chunk when a text is repeated in the document", async () => {
+    await ingestDoc("a", ["one", "one", "two"], "DEL4");
+    assert.deepEqual(citations("DEL4"), { one: "a_c0", two: "a_c2" });
+  });
+
+  it("does not call the SDK for an unknown document", async () => {
+    assert.equal(await deleteDocument("missing", "DEL_EMPTY"), 0);
+    assert.equal(mockRagDeleteEmbeddings.mock.calls.length, 0);
+  });
+
+  it("waits for a running ingest of the same document", async () => {
+    const ingest = ingestDoc("a", ["one"], "DEL5");
+    const removal = deleteDocument("a", "DEL5");
+    await ingest;
+    assert.equal(await removal, 1);
+    assert.equal(vectors.size, 0);
+  });
+
+  it("keeps the metadata and accepts new work when the SDK fails", async () => {
+    await ingestDoc("a", ["one"], "DEL6");
+    mockRagDeleteEmbeddings.mock.mockImplementationOnce(async () => { throw new Error("disk failure"); });
+    await assert.rejects(deleteDocument("a", "DEL6"), /disk failure/);
+    assert.deepEqual(citations("DEL6"), { one: "a_c0" });
+    assert.equal(await deleteDocument("a", "DEL6"), 1);
   });
 });

@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.models import Chapter, Lesson, UserCourseProgress, UserLessonProgress
+from app.repositories.course_repo import STUDENT_VISIBLE
 
 
 def get_lesson_progress(
@@ -84,10 +85,11 @@ def upsert_course_progress(
 
 
 def count_lessons_in_course(db: Session, course_id: str) -> int:
+    """Count the lessons students can see; drafts must not block completion."""
     return (
         db.query(func.count(Lesson.id))
         .join(Chapter, Lesson.chapter_id == Chapter.id)
-        .filter(Chapter.course_id == course_id)
+        .filter(Chapter.course_id == course_id, *STUDENT_VISIBLE)
         .scalar()
         or 0
     )
@@ -101,22 +103,8 @@ def count_started_lessons(db: Session, user_id: str, course_id: str) -> int:
         .join(Chapter, Lesson.chapter_id == Chapter.id)
         .filter(
             Chapter.course_id == course_id,
+            *STUDENT_VISIBLE,
             UserLessonProgress.user_id == user_id,
-        )
-        .scalar()
-        or 0
-    )
-
-
-def count_completed_lessons(db: Session, user_id: str, course_id: str) -> int:
-    return (
-        db.query(func.count(UserLessonProgress.lesson_id))
-        .join(Lesson, UserLessonProgress.lesson_id == Lesson.id)
-        .join(Chapter, Lesson.chapter_id == Chapter.id)
-        .filter(
-            Chapter.course_id == course_id,
-            UserLessonProgress.user_id == user_id,
-            UserLessonProgress.status == "completed",
         )
         .scalar()
         or 0
@@ -130,6 +118,7 @@ def get_completed_lesson_ids(db: Session, user_id: str, course_id: str) -> list[
         .join(Chapter, Lesson.chapter_id == Chapter.id)
         .filter(
             Chapter.course_id == course_id,
+            *STUDENT_VISIBLE,
             UserLessonProgress.user_id == user_id,
             UserLessonProgress.status == "completed",
         )

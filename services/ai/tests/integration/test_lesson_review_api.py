@@ -244,6 +244,17 @@ class TestApproveLesson:
         db_session.refresh(ls)
         assert ls.status == "published"
 
+    def test_students_do_not_receive_the_issues_the_reviewer_settled(self, client, db_session):
+        course = _seed_course(db_session)
+        ch = _seed_chapter(db_session, course.id, status="published")
+        flagged = "Lesson text.\n\n<!-- groundedness_issues:\n- Claim X unsupported\n-->"
+        ls = _seed_lesson(db_session, ch.id, status="needs_review", content=flagged)
+
+        assert client.post(f"/api/lessons/{ls.id}/approve", headers=_auth()).status_code == 200
+
+        resp = client.get(f"/api/lessons/{ls.id}", headers=_auth("student"))
+        assert resp.json()["content"] == "Lesson text."
+
     def test_rejects_approval_with_no_content(self, client, db_session):
         course = _seed_course(db_session)
         ch = _seed_chapter(db_session, course.id)
@@ -283,9 +294,9 @@ class TestRegenerateSpecificLessons:
         assert body["draft_lessons"] == 1
 
         mock_bg.assert_called_once()
-        args = mock_bg.call_args.args
-        assert args[0] == course.id
-        assert args[2] == [ls1.id]
+        kwargs = mock_bg.call_args.kwargs
+        assert kwargs["course_id"] == course.id
+        assert kwargs["lesson_ids"] == [ls1.id]
 
     def test_generate_with_lesson_ids_422_when_none_belong_to_course(self, client, db_session):
         course = _seed_course(db_session)

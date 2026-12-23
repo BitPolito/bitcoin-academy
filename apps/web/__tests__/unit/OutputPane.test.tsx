@@ -27,7 +27,7 @@ const mockSend = sendChatMessageStream as jest.MockedFunction<typeof sendChatMes
 const mockStudyStream = sendStudyActionStream as jest.MockedFunction<typeof sendStudyActionStream>;
 
 describe('OutputPane', () => {
-  const defaultProps = { courseId: 'course-123', accessToken: 'tok' };
+  const defaultProps = { courseId: 'course-123', userId: 'user-1', accessToken: 'tok' };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -144,7 +144,26 @@ describe('OutputPane', () => {
         expect.any(Function),
         'tok',
         expect.any(Array),
+        expect.any(AbortSignal),
       );
+    });
+
+    it('keeps the history of a long chat within the limits of the API', async () => {
+      mockSend.mockImplementation(async () => {});
+      const stored = Array.from({ length: 12 }, (_, i) => ({
+        role: i % 2 ? 'assistant' : 'user',
+        content: `${i} `.padEnd(2500, 'x'),
+      }));
+      localStorage.setItem('study:user-1:course-123', JSON.stringify(stored));
+
+      render(<OutputPane {...defaultProps} />);
+      await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'And then?{Enter}');
+
+      const history = mockSend.mock.calls[0][5] ?? [];
+      expect(history).toHaveLength(10);
+      expect(history[0].content).toMatch(/^2 /);
+      expect(history[9].content).toMatch(/^11 /);
+      expect(history.every((entry) => entry.content.length === 2000)).toBe(true);
     });
 
     it('calls sendChatMessageStream with correct courseId and accessToken', async () => {
@@ -162,7 +181,53 @@ describe('OutputPane', () => {
         expect.any(Function),
         'my-token',
         expect.any(Array),
+        expect.any(AbortSignal),
       );
+    });
+  });
+
+  describe('history', () => {
+    const history = (content: string) => JSON.stringify([{ role: 'user', content }]);
+
+    it('shows a user their own history only', async () => {
+      mockSend.mockImplementation(async (_c, _m, onToken) => onToken('An answer.'));
+      const first = render(<OutputPane {...defaultProps} />);
+      await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'My question{Enter}');
+      await screen.findByText('An answer.');
+      first.unmount();
+
+      const other = render(<OutputPane {...defaultProps} userId="user-2" />);
+      expect(screen.queryByText('My question')).not.toBeInTheDocument();
+      other.unmount();
+
+      render(<OutputPane {...defaultProps} />);
+      expect(screen.getByText('My question')).toBeInTheDocument();
+    });
+
+    it('neither shows nor sends the history saved without a user', async () => {
+      mockSend.mockImplementation(async () => {});
+      localStorage.setItem('study:course-123', history('Old question'));
+      localStorage.setItem('study:undefined:course-123', history('Old question'));
+
+      const { unmount } = render(<OutputPane {...defaultProps} userId={undefined} />);
+      expect(screen.queryByText('Old question')).not.toBeInTheDocument();
+      unmount();
+      render(<OutputPane {...defaultProps} />);
+      expect(screen.queryByText('Old question')).not.toBeInTheDocument();
+      await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'New question{Enter}');
+
+      expect(mockSend.mock.calls[0][5]).toEqual([]);
+    });
+
+    it('starts over when asked, for this user only', async () => {
+      localStorage.setItem('study:user-1:course-123', history('Mine'));
+      localStorage.setItem('study:user-2:course-123', history('Theirs'));
+
+      render(<OutputPane {...defaultProps} />);
+      await userEvent.click(screen.getByRole('button', { name: /ricomincia da zero/i }));
+
+      expect(localStorage.getItem('study:user-1:course-123')).toBeNull();
+      expect(localStorage.getItem('study:user-2:course-123')).not.toBeNull();
     });
   });
 
@@ -300,9 +365,21 @@ describe('OutputPane', () => {
       fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Different question' } });
       fireEvent.click(screen.getByRole('button', { name: /retry/i }));
       await waitFor(() => expect(screen.getByText('Complete answer')).toBeInTheDocument());
-      expect(mockStudyStream).toHaveBeenLastCalledWith('course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false);
+      expect(mockStudyStream).toHaveBeenLastCalledWith('course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false, expect.any(AbortSignal));
       expect(onActionResult).toHaveBeenCalledTimes(1);
       expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('offers a retry when generation fails before any output', async () => {
+      const onActionResult = jest.fn();
+      mockStudyStream.mockRejectedValueOnce(new Error('Answer generation failed. Please try again.'));
+      render(<OutputPane {...defaultProps} onActionResult={onActionResult} />);
+      fireEvent.click(screen.getAllByRole('button', { name: /derive/i })[0]);
+      expect(await screen.findByText('Error: Answer generation failed. Please try again.')).toBeInTheDocument();
+      expect(onActionResult).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+      await waitFor(() => expect(mockStudyStream).toHaveBeenCalledTimes(2));
+      expect(mockStudyStream.mock.calls[1][1]).toBe('derive');
     });
 
     it('renders the streamed answer under React StrictMode', async () => {
@@ -368,7 +445,7 @@ describe('OutputPane', () => {
         expect(await screen.findByText('Preparing practice questions…')).toBeInTheDocument();
         expect(screen.queryByText(hiddenAnswer, { exact: false })).not.toBeInTheDocument();
         expect(mockStudyStream).toHaveBeenCalledWith(
-          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false,
+          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false, expect.any(AbortSignal),
         );
         expect(sendStudyAction).not.toHaveBeenCalled();
         finish();
