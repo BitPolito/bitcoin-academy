@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 from pydantic import ValidationError
+from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 from app.core.rate_limit import SIGN_IN_LIMIT, limiter
 from app.db.session import get_db
@@ -84,7 +85,7 @@ def _confirm_password(auth_service: AuthService, user_id: str, password: str) ->
         429: {"description": "Too many registration attempts"},
     },
 )
-@limiter.limit(SIGN_IN_LIMIT)
+@limiter.limit(SIGN_IN_LIMIT, key_func=get_remote_address)
 def register(
     request: Request,
     data: RegisterRequest,
@@ -118,7 +119,7 @@ def register(
         429: {"description": "Too many login attempts"},
     },
 )
-@limiter.limit(SIGN_IN_LIMIT)
+@limiter.limit(SIGN_IN_LIMIT, key_func=get_remote_address)
 def login(
     request: Request,
     data: LoginRequest,
@@ -161,7 +162,7 @@ def login(
         429: {"description": "Too many refresh attempts"},
     },
 )
-@limiter.limit(SIGN_IN_LIMIT)
+@limiter.limit(SIGN_IN_LIMIT, key_func=get_remote_address)
 def refresh_tokens(
     request: Request,
     data: RefreshTokenRequest,

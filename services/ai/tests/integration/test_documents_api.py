@@ -504,6 +504,13 @@ def test_pdf_preview_shows_the_cited_page(client, db, auth_headers):
     assert empty["extracted_text_preview"] is None
 
 
+def _wrong_offset(archive: bytes) -> bytes:
+    """The position of the first part becomes negative."""
+    record = archive.rindex(b"PK\5\6") + 16
+    offset = int.from_bytes(archive[record:record + 4], "little") + 10
+    return archive[:record] + offset.to_bytes(4, "little") + archive[record + 4:]
+
+
 def _office_file_with(part: str, content: bytes, declared: int | None = None) -> bytes:
     """A Word document with one more part, which can declare a smaller size than its own."""
     buffer = io.BytesIO(_office_file("word"))
@@ -535,6 +542,7 @@ _TOTAL_LIMIT = pipeline.MAX_OFFICE_BYTES
         id="declared size is not the real one",
     ),
     pytest.param(lambda: _office_file_with("word/a.xml", b"<x/>").replace(b"<x/>", b"<y/>", 1), 415, id="damaged part"),
+    pytest.param(lambda: _wrong_offset(_office_file_with("word/a.xml", b"<x/>")), 415, id="damaged directory"),
 ])
 def test_upload_limits_the_unpacked_size_of_office_files(client, db, auth_headers, uploads, content, status):
     course, _ = make_course_with_lessons(db)
