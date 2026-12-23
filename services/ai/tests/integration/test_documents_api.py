@@ -43,7 +43,7 @@ def _skip_if_missing(path: Path):
 
 @pytest.fixture
 def auth_headers(db) -> dict:
-    """Document writes are instructor/admin only; reads accept any authenticated user."""
+    """Instructors can read and change the documents of every course."""
     return _auth(make_user(db, UserRole.INSTRUCTOR).id, "instructor")
 
 
@@ -99,10 +99,10 @@ def test_list_documents_empty_course(client, db, auth_headers):
 
 
 @pytest.mark.integration
-def test_list_documents_unknown_course_returns_empty(client, db, auth_headers):
+def test_list_documents_unknown_course_returns_404(client, db, auth_headers):
     resp = client.get("/api/courses/nonexistent-course-id/documents", headers=auth_headers)
-    assert resp.status_code == 200
-    assert resp.json() == {"items": [], "next_cursor": None, "has_more": False}
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "NOT_FOUND"
 
 
 # ---------------------------------------------------------------------------

@@ -33,7 +33,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.core.config import TokenPayload
 from app.middleware.auth import CurrentUser, get_current_user
-from app.middleware.course_access import can_manage_course
+from app.middleware.course_access import can_manage_course, require_course_reader
 from app.services import quiz_generation
 
 router = APIRouter(prefix="/api", tags=["Quizzes"])
@@ -113,7 +113,7 @@ class QuizAttemptSummary(BaseModel):
 def require_visible_quiz(
     db: Session, quiz: Optional[Quiz], user: TokenPayload, resource: str, identifier: str
 ) -> Quiz:
-    """404 unless the user may see the quiz.
+    """404 unless the quiz may be shown to a user who can read its course.
 
     Users who cannot manage the course see the quizzes of published lessons in
     published chapters, and the tests of published chapters. Course quizzes have
@@ -173,7 +173,7 @@ async def generate_quiz(
     request: Request,
     body: GenerateQuizRequest,
     course_id: str = Path(..., description="Course to generate quiz from"),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     from app.schemas.study_schemas import StudyAction  # noqa: PLC0415
@@ -239,7 +239,7 @@ async def generate_quiz(
 )
 def list_quizzes(
     course_id: str = Path(..., description="Course ID"),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     quizzes = (
@@ -268,7 +268,7 @@ def list_quizzes(
 )
 def get_lesson_quiz(
     lesson_id: str = Path(..., min_length=1, max_length=36),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> QuizDetail:
     # An attempted quiz is kept next to its replacement: the newest is current.
@@ -294,7 +294,7 @@ def get_lesson_quiz(
 )
 def get_quiz(
     quiz_id: str = Path(..., description="Quiz ID"),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     quiz = require_visible_quiz(
@@ -320,7 +320,7 @@ def get_quiz(
 def submit_quiz(
     body: SubmitAnswersRequest,
     quiz_id: str = Path(..., description="Quiz ID"),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     # The corrections contain the answers, so a hidden quiz cannot be attempted.

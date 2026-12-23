@@ -16,6 +16,7 @@ from app.api.chapter_test_api import router as chapter_test_router
 from app.api.chat_api import router as chat_router
 from app.api.courses_api import router as courses_router
 from app.api.documents_api import router as documents_router
+from app.api.enrolment_api import router as enrolment_router
 from app.api.feedback_api import router as feedback_router
 from app.api.progress_api import router as progress_router
 from app.api.content_api import router as content_router
@@ -161,6 +162,7 @@ app.include_router(chapter_test_router)
 app.include_router(chat_router)
 app.include_router(courses_router)
 app.include_router(documents_router)
+app.include_router(enrolment_router)
 app.include_router(feedback_router)
 app.include_router(progress_router)
 app.include_router(content_router)

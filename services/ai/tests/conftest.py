@@ -30,6 +30,7 @@ from app.db.models import (
     Base,
     Chapter,
     Course,
+    Enrolment,
     Lesson,
     Section,
     User,
@@ -181,6 +182,12 @@ def make_course_with_lessons(db: Session, n_lessons: int = 2):
     for obj in [section, course, chapter] + lessons:
         db.refresh(obj)
     return course, lessons
+
+
+def enrol(db: Session, user: User, course: Course) -> None:
+    """Let a student read a course."""
+    db.add(Enrolment(user_id=user.id, course_id=course.id))
+    db.commit()
 
 
 @pytest.fixture

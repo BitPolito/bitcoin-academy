@@ -13,6 +13,9 @@ interface DocStats {
 interface CourseCardProps {
   course: Course;
   stats?: DocStats | null;
+  /** For an open course that the user has not joined: the card has a button instead of a link. */
+  onEnrol?: () => void;
+  enrolling?: boolean;
 }
 
 function Mini({ n, k, warn }: { n: number; k: string; warn?: boolean }) {
@@ -26,7 +29,9 @@ function Mini({ n, k, warn }: { n: number; k: string; warn?: boolean }) {
   );
 }
 
-export function CourseCard({ course, stats = null }: CourseCardProps) {
+const CARD = 'b-hard rounded-lg p-5 bg-white dark:bg-blue-dark/30';
+
+export function CourseCard({ course, stats = null, onEnrol, enrolling }: CourseCardProps) {
   const failed = stats?.error ?? 0;
   const processing = stats?.processing ?? 0;
   const statusDot =
@@ -38,11 +43,8 @@ export function CourseCard({ course, stats = null }: CourseCardProps) {
           ? { color: '#1a7f3a', label: 'all indexed' }
           : { color: '#001CE0', label: 'ready' };
 
-  return (
-    <Link
-      href={`/courses/${course.id}`}
-      className="b-hard rounded-lg p-5 bg-white dark:bg-blue-dark/30 hover-card cursor-pointer block"
-    >
+  const content = (
+    <>
       {/* Top row */}
       <div className="flex items-center justify-between mb-3">
         <span className="font-mono text-[10px] tracking-[0.2em] uppercase opacity-70">
@@ -84,14 +86,37 @@ export function CourseCard({ course, stats = null }: CourseCardProps) {
 
       {/* Footer */}
       <div className="flex items-center b-thin-t pt-3 mt-auto">
-        <span className="font-mono text-[11px] flex items-center gap-2">
-          <span
-            className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
-            style={{ background: statusDot.color }}
-          />
-          {statusDot.label}
-        </span>
+        {onEnrol ? (
+          <>
+            <button
+              className="btn-primary"
+              onClick={onEnrol}
+              disabled={enrolling}
+              aria-label={`Enrol in ${course.title}`}
+            >
+              {enrolling ? 'Enrolling…' : 'Enrol'}
+            </button>
+            <span className="ml-3 text-xs opacity-70">
+              Who manages the course will see your name and email address.
+            </span>
+          </>
+        ) : (
+          <span className="font-mono text-[11px] flex items-center gap-2">
+            <span
+              className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
+              style={{ background: statusDot.color }}
+            />
+            {statusDot.label}
+          </span>
+        )}
       </div>
+    </>
+  );
+
+  if (onEnrol) return <div className={CARD}>{content}</div>;
+  return (
+    <Link href={`/courses/${course.id}`} className={`${CARD} hover-card cursor-pointer block`}>
+      {content}
     </Link>
   );
 }

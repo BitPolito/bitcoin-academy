@@ -29,6 +29,7 @@ jest.mock('@/lib/api/documents', () => ({
 }));
 
 import { useSession } from 'next-auth/react';
+import { ApiError } from '@/lib/api';
 import { getCourse } from '@/lib/services/courses';
 import { getDocumentListPage } from '@/lib/api/documents';
 
@@ -71,6 +72,7 @@ function expectManagementControls() {
   expect(screen.getByText(/reindex all/i)).toBeInTheDocument();
   expect(screen.getByTitle('Delete document')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Review' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Students' })).toBeInTheDocument();
 }
 
 it.each([null, 'user-2'])('hides the controls from a student when the owner is %s', async (owner_id) => {
@@ -83,6 +85,7 @@ it.each([null, 'user-2'])('hides the controls from a student when the owner is %
   expect(screen.queryByText(/reindex all/i)).not.toBeInTheDocument();
   expect(screen.queryByTitle('Delete document')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Students' })).not.toBeInTheDocument();
 });
 
 it('offers every control to the student who owns the course', async () => {
@@ -102,4 +105,10 @@ it.each(['instructor', 'admin'])('offers every control to %s', async (role) => {
 
   expect((await screen.findAllByText('whitepaper.pdf')).length).toBeGreaterThan(0);
   expectManagementControls();
+});
+
+it('tells a student who is not enrolled how to get in', async () => {
+  (getCourse as jest.Mock).mockRejectedValue(new ApiError(404, 'Course not found'));
+  renderAs('student');
+  expect(await screen.findByText(/you are not enrolled in it/)).toBeInTheDocument();
 });

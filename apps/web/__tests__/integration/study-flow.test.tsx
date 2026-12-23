@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useSession } from 'next-auth/react';
 import { useParams } from 'next/navigation';
@@ -185,6 +185,18 @@ describe('Study Flow Integration', () => {
         );
         expect(buttons[0]).toHaveAttribute('aria-current', 'true');
       });
+    });
+
+    it('keeps the selected lesson when the session is renewed', async () => {
+      const { rerender } = render(<StudyPage />);
+      fireEvent.click(await screen.findByText('How Mining Works'));
+
+      (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'renewed-token' } } });
+      rerender(<StudyPage />);
+
+      await waitFor(() => expect(getCourseLessons).toHaveBeenLastCalledWith('course-123', 'renewed-token'));
+      await act(async () => {});
+      expect(screen.getByRole('button', { name: /How Mining Works/ })).toHaveAttribute('aria-current', 'true');
     });
 
     it('shows lesson content when a lesson with content is selected', async () => {

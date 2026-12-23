@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, Suspense, useState } from 'react';
 
+import { localPath, withCallback } from '@/lib/auth/callback';
+
 interface FormErrors {
   email?: string;
   password?: string;
@@ -15,20 +17,6 @@ const inputBase = 'form-input';
 const inputBorder = 'form-input-border';
 const inputBorderErr = 'form-input-border-err';
 const labelClass = 'form-label';
-
-// Anyone can craft the callbackUrl parameter, so follow it only within this site.
-function localPath(callbackUrl: string | null): string {
-  try {
-    const url = new URL(callbackUrl || '/courses', window.location.origin);
-    // A path that starts with two slashes would be read as another host.
-    if (url.origin === window.location.origin && !url.pathname.startsWith('//')) {
-      return url.pathname + url.search + url.hash;
-    }
-  } catch {
-    /* not a URL: use the default page */
-  }
-  return '/courses';
-}
 
 function LoginForm() {
   const router = useRouter();
@@ -221,7 +209,10 @@ function LoginForm() {
         </div>
 
         <div className="mt-4">
-          <Link href="/signup" className="btn-ghost w-full justify-center">
+          <Link
+            href={withCallback('/signup', searchParams.get('callbackUrl'))}
+            className="btn-ghost w-full justify-center"
+          >
             Create an account
           </Link>
         </div>
