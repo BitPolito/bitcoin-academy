@@ -175,6 +175,12 @@ def _word_count(text: str) -> int:
 _TOKEN_PIECE_RE = re.compile(r"[A-Za-z]+|\d+|[^\sA-Za-z\d]")
 
 
+def _chars_per_token(piece: str) -> int:
+    if piece[0].isalpha():
+        return 6
+    return 2 if piece[0].isdigit() else 1
+
+
 def _estimate_tokens(text: str) -> int:
     """Conservative WordPiece-style token estimate for the embedding model.
 
@@ -182,15 +188,23 @@ def _estimate_tokens(text: str) -> int:
     2 characters (hashes and amounts split into short pieces), and every
     symbol is a token of its own (JSON, hex prefixes, CLI flags).
     """
-    tokens = 0
-    for piece in _TOKEN_PIECE_RE.findall(text):
-        if piece[0].isalpha():
-            tokens += -(-len(piece) // 6)
-        elif piece[0].isdigit():
-            tokens += -(-len(piece) // 2)
-        else:
-            tokens += 1
-    return tokens
+    return sum(
+        -(-len(piece) // _chars_per_token(piece)) for piece in _TOKEN_PIECE_RE.findall(text)
+    )
+
+
+def _cut_word(word: str, max_tokens: int) -> Iterator[str]:
+    """Cut a word into parts of at most max_tokens, reading it once."""
+    start, budget = 0, max_tokens
+    for match in _TOKEN_PIECE_RE.finditer(word):
+        per_token = _chars_per_token(match.group())
+        position = match.start()
+        while match.end() - position > budget * per_token:
+            position += budget * per_token
+            yield word[start:position]
+            start, budget = position, max_tokens
+        budget -= -(-(match.end() - position) // per_token)
+    yield word[start:]
 
 
 def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str]:
@@ -205,11 +219,7 @@ def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str
             units.append(line)
             continue
         for word in line.split():
-            while _estimate_tokens(word) > max_tokens:
-                cut = max(1, len(word) * max_tokens // _estimate_tokens(word))
-                units.append(word[:cut])
-                word = word[cut:]
-            units.append(word)
+            units.extend(_cut_word(word, max_tokens))
 
     segments: list[str] = []
     current: list[str] = []

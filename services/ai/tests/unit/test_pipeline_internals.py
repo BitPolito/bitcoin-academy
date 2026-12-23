@@ -462,3 +462,19 @@ def test_oversized_code_block_is_split_to_fit_the_embedding_context():
         pipeline._estimate_tokens(c["text"]) <= pipeline._CHILD_MAX_TOKENS for c in children
     )
     assert len({c["id"] for c in children}) == len(children)
+
+
+@pytest.mark.parametrize("word", [
+    pytest.param("a" * 1_000_000, id="letters"),
+    pytest.param("1" * 1_000_000, id="digits"),
+    pytest.param("_" * 1_000_000, id="symbols"),
+    pytest.param("_" * 500_000 + "a" * 500_000, id="symbols, then letters"),
+    pytest.param("OP_1é" * 200_000, id="mixed"),
+])
+def test_a_long_word_is_split_within_the_limit_in_a_time_proportional_to_its_length(word):
+    start = time.perf_counter()
+    segments = pipeline._split_by_tokens(f"before {word} after")
+    assert time.perf_counter() - start < 5
+
+    assert "".join("".join(segments).split()) == f"before{word}after"
+    assert max(map(pipeline._estimate_tokens, segments)) <= pipeline._CHILD_MAX_TOKENS
