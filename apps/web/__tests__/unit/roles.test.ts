@@ -1,7 +1,6 @@
 /**
- * Course material is restricted server-side to admins and instructors, and
- * PATCH/DELETE /courses also to the course owner. The UI must agree, or students are offered actions
- * that always fail with 403.
+ * Changing a course, its documents and its content is restricted server-side to the course owner,
+ * instructors and admins. The UI must agree, or students are offered actions that always fail with 403.
  */
 import { canEditCourse, canManageCourses } from '@/lib/auth/roles';
 

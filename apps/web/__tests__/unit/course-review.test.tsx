@@ -62,7 +62,7 @@ describe('course review page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useParams as jest.Mock).mockReturnValue({ courseId: 'course-1' });
-    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'token' } } });
+    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'token', role: 'instructor' } } });
     (getCourse as jest.Mock).mockResolvedValue({ id: 'course-1', title: 'Bitcoin' });
     (getOutline as jest.Mock).mockResolvedValue(outline);
     (editOutline as jest.Mock).mockResolvedValue(outline);
@@ -87,6 +87,28 @@ describe('course review page', () => {
       'href',
       '/courses/course-1/documents/doc-1/preview?chunk=chunk-1'
     );
+  });
+
+  it.each([
+    ['the owner', 'student-1', true],
+    ['another student', 'student-2', false],
+  ])('opened directly by %s', async (_who, id, allowed) => {
+    (useSession as jest.Mock).mockReturnValue({
+      data: { user: { accessToken: 'token', id, role: 'student' } },
+    });
+    (getCourse as jest.Mock).mockResolvedValue({
+      id: 'course-1', title: 'Bitcoin', owner_id: 'student-1',
+    });
+    render(<CourseReviewPage />);
+
+    if (allowed) {
+      expect(await screen.findByRole('button', { name: 'Publish course' })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(/only the course owner/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Publish course' })).not.toBeInTheDocument();
+      expect(getOutline).not.toHaveBeenCalled();
+      expect(showToast).not.toHaveBeenCalled();
+    }
   });
 
   it('loads a lesson, accepts stale content, and reports blocked publication', async () => {

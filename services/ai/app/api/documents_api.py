@@ -18,7 +18,8 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.middleware.auth import CurrentUser, get_current_user, require_instructor
+from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.course_access import require_course_manager
 from app.services import document_service
 from app.workers import pipeline
 from app.workers.pipeline import SUPPORTED_EXTENSIONS, UPLOADS_DIR
@@ -89,7 +90,7 @@ async def upload_document(
     file: UploadFile = File(...),
     document_type: str = Form("lecture"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     ext = Path(file.filename or "").suffix.lower()
     content_type = file.content_type or ""
@@ -151,12 +152,13 @@ async def upload_document(
     response_model=DocumentStatusResponse,
     summary="Retry QVAC ingest for a document with indexing_status=qvac_pending or qvac_failed",
 )
+@limiter.limit("10/minute")
 async def reindex_document(
     request: Request,
     background_tasks: BackgroundTasks,
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -189,12 +191,13 @@ async def reindex_document(
     "/documents/{document_id}/retry",
     response_model=DocumentStatusResponse,
 )
+@limiter.limit("10/minute")
 async def retry_document(
     request: Request,
     background_tasks: BackgroundTasks,
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -330,7 +333,7 @@ def get_document_structure(
 def delete_document(
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_instructor),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     deleted = document_service.delete_document(db, document_id)
     if not deleted:

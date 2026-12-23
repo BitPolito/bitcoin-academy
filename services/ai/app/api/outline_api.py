@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.core.errors import NotFoundError, ValidationError_
+from app.core.rate_limit import limiter
 from app.db.models import (
     Chapter,
     CourseDocument,
@@ -21,12 +22,10 @@ from app.db.models import (
     GenerationRun,
     GenerationRunStatus,
     Lesson,
-    UserRole,
 )
 from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
-
-_require_reviewer = CurrentUser(roles=[UserRole.ADMIN, UserRole.INSTRUCTOR])
+from app.middleware.course_access import require_course_manager
 from app.schemas.outline_schemas import (
     ChapterDraftSchema,
     GenerateOutlineBody,
@@ -40,8 +39,6 @@ from app.repositories import course_repo
 from app.services import course_service
 
 router = APIRouter(prefix="/api", tags=["Outline"])
-
-_require_reviewer = CurrentUser(roles=[UserRole.ADMIN, UserRole.INSTRUCTOR])
 
 
 # ---------------------------------------------------------------------------
@@ -127,13 +124,14 @@ async def _run_outline_bg(course_id: str, doc_ids: list, run_id: str) -> None:
     status_code=202,
     summary="Start outline generation job (map-reduce over document sections)",
 )
+@limiter.limit("10/minute")
 async def generate_outline(
     request: Request,
     background_tasks: BackgroundTasks,
     body: GenerateOutlineBody,
     course_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     course = course_service.get_course(db, course_id)
     if course is None:
@@ -220,7 +218,7 @@ async def generate_outline(
 def get_outline(
     course_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     course = course_service.get_course(db, course_id)
     if course is None:
@@ -259,7 +257,7 @@ def patch_outline(
     body: PatchOutlineBody,
     course_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     course = course_service.get_course(db, course_id)
     if course is None:
@@ -339,7 +337,7 @@ def edit_outline(
     body: OutlineActionBody,
     course_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     course = course_service.get_course(db, course_id)
     if course is None:

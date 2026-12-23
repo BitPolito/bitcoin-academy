@@ -11,7 +11,7 @@ import type { DocumentListRow } from '@/lib/api/types';
 import { DocumentProcessingPanel } from '@/components/documents/DocumentProcessingPanel';
 import { useToast } from '@/components/ui/Toast';
 import { EditCourseModal } from '@/components/courses/EditCourseModal';
-import { canEditCourse, canManageCourses } from '@/lib/auth/roles';
+import { canEditCourse } from '@/lib/auth/roles';
 
 type DocFilter = 'all' | 'ready' | 'processing' | 'error';
 
@@ -181,7 +181,6 @@ export default function CourseWorkspacePage() {
   const courseId = params.courseId as string;
   const { data: session } = useSession();
   const accessToken = session?.user?.accessToken;
-  const canManage = canManageCourses(session?.user?.role);
 
   const { showToast } = useToast();
   const [course, setCourse] = useState<Course | null>(null);
@@ -428,7 +427,7 @@ export default function CourseWorkspacePage() {
           >
             Open viewer
           </button>
-          {canManage && (
+          {canEdit && (
             <button
               className="btn-ghost"
               onClick={handleReindexAll}
@@ -458,13 +457,15 @@ export default function CourseWorkspacePage() {
               </button>
             </>
           )}
-          <button
-            className="btn-ghost"
-            onClick={() => router.push(`/courses/${courseId}/review`)}
-            title="Review AI-generated outline, lessons, and quizzes"
-          >
-            Review
-          </button>
+          {canEdit && (
+            <button
+              className="btn-ghost"
+              onClick={() => router.push(`/courses/${courseId}/review`)}
+              title="Review AI-generated outline, lessons, and quizzes"
+            >
+              Review
+            </button>
+          )}
           <button className="btn-primary" onClick={() => router.push(`/courses/${courseId}/study`)}>
             Study →
           </button>
@@ -475,8 +476,8 @@ export default function CourseWorkspacePage() {
       <div className="grid grid-cols-12 gap-5">
         {/* LEFT — upload + document list */}
         <div className="col-span-12 lg:col-span-7 space-y-5">
-          {/* Upload zone — instructor/admin only, like the backend write endpoints */}
-          {canManage && (
+          {/* Upload zone — course owner and reviewers only, like the backend write endpoints */}
+          {canEdit && (
             <div className="b-hard rounded-lg p-5 bg-white dark:bg-blue-dark/30">
               <div className="flex items-end justify-between b-thin-b pb-1.5 mb-3">
                 <span className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
@@ -556,7 +557,7 @@ export default function CourseWorkspacePage() {
                     onSelect={() => setSelectedId(doc.id)}
                     onOpen={() => router.push(`/courses/${courseId}/documents/${doc.id}/preview`)}
                     onDeleted={refreshDocuments}
-                    canDelete={canManage}
+                    canDelete={canEdit}
                     accessToken={accessToken}
                   />
                 ))}
