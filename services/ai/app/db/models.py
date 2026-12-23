@@ -145,6 +145,18 @@ class Course(Base):
                          ] = relationship(back_populates="course")
 
 
+class Enrolment(Base):
+    """A student who can read a course."""
+
+    __tablename__ = "course_enrolment"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    course_id: Mapped[str] = mapped_column(
+        ForeignKey("course.id", ondelete="CASCADE"), primary_key=True)
+    enrolled_at: Mapped[str] = mapped_column(String, default=func.now())
+
+
 class Chapter(Base):
     __tablename__ = "chapter"
 

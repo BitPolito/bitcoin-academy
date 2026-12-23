@@ -9,9 +9,11 @@ from app.schemas.pagination import encode_cursor
 
 
 def list_courses_page(
-    db: Session, *, after_id: str | None, limit: int
+    db: Session, *, after_id: str | None, limit: int, reader_id: str | None = None
 ) -> tuple[List[Course], str | None]:
-    courses, has_more = course_repo.get_courses_page(db, after_id=after_id, limit=limit)
+    courses, has_more = course_repo.get_courses_page(
+        db, after_id=after_id, limit=limit, reader_id=reader_id
+    )
     next_cursor = encode_cursor(courses[-1].id) if has_more and courses else None
     return courses, next_cursor
 

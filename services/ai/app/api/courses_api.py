@@ -10,7 +10,12 @@ from app.api.background_jobs import enqueue_or_run
 from app.db.session import get_db
 from app.core.config import TokenPayload
 from app.middleware.auth import CurrentUser, get_current_user
-from app.middleware.course_access import can_manage_course, require_course_manager
+from app.middleware.course_access import (
+    can_manage_course,
+    is_reviewer,
+    require_course_manager,
+    require_course_reader,
+)
 from app.services import course_service
 from app.schemas.course_schemas import CourseSchema, LessonSchema
 from app.schemas.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, CursorPage, decode_cursor
@@ -54,15 +59,18 @@ def get_courses(
         default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE, description="Maximum page size"
     ),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: TokenPayload = Depends(get_current_user),
 ):
-    """Get one stable, cursor-paginated page of courses."""
+    """Get one stable, cursor-paginated page of the courses the user can read."""
     try:
         after_id = decode_cursor(cursor, 1)[0] if cursor else None
     except ValueError as exc:
         raise ValidationError_(message=str(exc), details={"cursor": cursor}) from exc
     items, next_cursor = course_service.list_courses_page(
-        db, after_id=after_id, limit=limit
+        db,
+        after_id=after_id,
+        limit=limit,
+        reader_id=None if is_reviewer(current_user) else current_user.sub,
     )
     return CursorPage(items=items, next_cursor=next_cursor, has_more=next_cursor is not None)
 
@@ -71,7 +79,7 @@ def get_courses(
 def get_course(
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ):
     """Get details of a specific course by UUID."""
     try:
@@ -139,7 +147,7 @@ def delete_course(
 def get_course_lessons(
     course_id: str = Path(..., min_length=1, max_length=36, description="Course UUID"),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
 ):
     """Get all lessons for a specific course."""
     try:
@@ -214,7 +222,7 @@ async def reindex_course(
 def get_lesson(
     lesson_id: str = Path(..., min_length=1, max_length=36, description="Lesson UUID"),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
 ):
     """Get details of a specific lesson by UUID."""
     try:

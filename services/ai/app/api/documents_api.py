@@ -23,8 +23,8 @@ from sqlalchemy.orm import Session
 
 from app.api.background_jobs import enqueue_or_run
 from app.db.session import get_db
-from app.middleware.auth import CurrentUser, get_current_user
-from app.middleware.course_access import require_course_manager
+from app.middleware.auth import CurrentUser
+from app.middleware.course_access import require_course_manager, require_course_reader
 from app.services import document_service
 from app.workers import pipeline
 from app.workers.pipeline import SUPPORTED_EXTENSIONS, UPLOADS_DIR
@@ -85,7 +85,7 @@ def list_documents(
         default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE, description="Maximum page size"
     ),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ):
     after: tuple[str, str] | None = None
     try:
@@ -266,7 +266,7 @@ async def retry_document(
 def get_document_file(
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -295,7 +295,7 @@ def get_document_file(
 def get_document_status(
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -310,7 +310,7 @@ def get_document_status(
 def get_document_detail(
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ):
     doc = document_service.get_document(db, document_id)
     if doc is None:
@@ -326,7 +326,7 @@ def get_document_preview(
     document_id: str = PathParam(..., description="Document ID"),
     page: int | None = Query(default=None, ge=1, le=2147483647),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ):
     preview = document_service.get_preview(db, document_id, page)
     if preview is None:
@@ -342,7 +342,7 @@ def get_document_preview(
 def get_document_structure(
     document_id: str = PathParam(..., description="Document ID"),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ):
     result = document_service.get_section_tree(db, document_id)
     if result is None:

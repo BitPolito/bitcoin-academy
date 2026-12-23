@@ -1,10 +1,10 @@
 """Course repository - data access for course aggregate."""
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import or_
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Chapter, Course, Lesson, Section
+from app.db.models import Chapter, Course, Enrolment, Lesson, Section
 
 _DEFAULT_SECTION_TITLE = "User Courses"
 
@@ -116,10 +116,19 @@ def create_course(
     return course
 
 
+def readable_by(user_id: str) -> ColumnElement[bool]:
+    """The courses a user owns or is enrolled in."""
+    enrolled = select(Enrolment.course_id).where(Enrolment.user_id == user_id)
+    return or_(Course.owner_id == user_id, Course.id.in_(enrolled))
+
+
 def get_courses_page(
-    db: Session, *, after_id: str | None, limit: int
+    db: Session, *, after_id: str | None, limit: int, reader_id: str | None = None
 ) -> tuple[List[Course], bool]:
+    """Pass `reader_id` to list only the courses that user owns or is enrolled in."""
     query = db.query(Course).filter(Course.is_active == True)
+    if reader_id is not None:
+        query = query.filter(readable_by(reader_id))
     if after_id is not None:
         query = query.filter(Course.id > after_id)
     rows = query.order_by(Course.id.asc()).limit(limit + 1).all()
@@ -278,6 +287,9 @@ def delete_course_cascade(db: Session, course_id: str) -> Optional[Dict[str, int
 
     counts["course_progress"] = (
         db.query(UserCourseProgress).filter(UserCourseProgress.course_id == course_id).delete(synchronize_session=False)
+    )
+    counts["enrolments"] = (
+        db.query(Enrolment).filter(Enrolment.course_id == course_id).delete(synchronize_session=False)
     )
     counts["generation_runs"] = (
         db.query(GenerationRun).filter(GenerationRun.course_id == course_id).delete(synchronize_session=False)

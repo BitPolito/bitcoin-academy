@@ -157,3 +157,50 @@ def test_rolling_back_the_latest_migrations_and_upgrading_again_keeps_the_course
         row = connection.exec_driver_sql(
             "SELECT content, is_stale, is_human_modified FROM lesson").one()
     assert tuple(row) == ("Text", 0, 0)
+
+
+@pytest.mark.integration
+def test_students_who_already_used_a_course_are_enrolled_in_it(migrated):
+    config, engine = migrated
+    command.downgrade(config, "0011")
+    with engine.begin() as connection:
+        run = connection.exec_driver_sql
+        run("INSERT INTO section (id, title) VALUES ('s', 'S')")
+        for user in ("owner", "course", "chapter", "lesson", "certificate", "course-quiz",
+                     "lesson-quiz", "chapter-test", "twice", "new"):
+            run("INSERT INTO app_user (id, email, role) "
+                f"VALUES ('{user}', '{user}@example.com', 'student')")
+        for course, active, owner in (("c", 1, "'owner'"), ("deleted", 0, "'owner'"),
+                                      ("ownerless", 1, "NULL"), ("unused", 1, "'owner'")):
+            run("INSERT INTO course (id, section_id, title, is_active, owner_id) "
+                f"VALUES ('{course}', 's', 'Course', {active}, {owner})")
+        run("INSERT INTO chapter (id, course_id, title) VALUES ('h', 'c', 'Chapter')")
+        run("INSERT INTO lesson (id, chapter_id, title, content) "
+            "VALUES ('l', 'h', 'Lesson', 'Text')")
+        run("INSERT INTO chapter_test (id, chapter_id, title) VALUES ('t', 'h', 'Test')")
+        run("INSERT INTO quiz (id, scope, course_id, lesson_id) VALUES "
+            "('qc', 'course', 'c', NULL), ('ql', 'lesson', NULL, 'l'), "
+            "('qt', 'chapter_test', NULL, NULL)")
+        run("INSERT INTO chapter_test_quiz (chapter_test_id, quiz_id) VALUES ('t', 'qt')")
+
+        run("INSERT INTO user_course_progress (user_id, course_id) VALUES ('course', 'c'), "
+            "('twice', 'c'), ('owner', 'c'), ('new', 'deleted'), ('course', 'ownerless')")
+        run("INSERT INTO user_chapter_progress (user_id, chapter_id) VALUES ('chapter', 'h')")
+        run("INSERT INTO user_lesson_progress (user_id, lesson_id) "
+            "VALUES ('lesson', 'l'), ('twice', 'l')")
+        run("INSERT INTO certificate (id, user_id, course_id, code, verification_hash) "
+            "VALUES ('x', 'certificate', 'c', 'CODE', 'hash')")
+        run("INSERT INTO quiz_attempt (id, quiz_id, user_id) VALUES ('1', 'qc', 'course-quiz'), "
+            "('2', 'ql', 'lesson-quiz'), ('3', 'qt', 'chapter-test')")
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        rows = connection.exec_driver_sql(
+            "SELECT user_id, course_id, enrolled_at FROM course_enrolment").all()
+    assert sorted((user, course) for user, course, _ in rows) == [
+        ("certificate", "c"), ("chapter", "c"), ("chapter-test", "c"), ("course", "c"),
+        ("course", "ownerless"), ("course-quiz", "c"), ("lesson", "c"), ("lesson-quiz", "c"),
+        ("twice", "c"),
+    ]
+    assert all(enrolled_at for *_, enrolled_at in rows)
