@@ -553,3 +553,17 @@ def test_study_rag_only_defaults_to_false(client, db):
 
     # With no sources, generation is still attempted (rag_only defaulted to False)
     assert resp.status_code == 200
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["study", "study/stream"])
+@pytest.mark.parametrize("query", ["     ", " a  "])
+def test_study_refuses_a_query_without_enough_text(client, db, path, query):
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+
+    resp = client.post(
+        f"/api/courses/{course.id}/{path}", json=_study_payload(query=query), headers=_auth(user.id)
+    )
+
+    assert resp.status_code == 422

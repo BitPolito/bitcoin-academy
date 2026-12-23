@@ -265,6 +265,23 @@ describe('Study Flow Integration', () => {
   });
 
   describe('chat integration', () => {
+    it('drops the conversation when another user signs in', async () => {
+      const signIn = (id: string) =>
+        (useSession as jest.Mock).mockReturnValue({ data: { user: { id, accessToken: 'test-token' } } });
+      (sendChatMessageStream as jest.Mock).mockImplementation(async () => {});
+      localStorage.clear();
+      signIn('user-1');
+      const { rerender } = render(<StudyPage />);
+      await userEvent.type(await screen.findByRole('textbox', { name: /message input/i }), 'My question{Enter}');
+      expect(screen.getByText('My question')).toBeInTheDocument();
+
+      signIn('user-2');
+      rerender(<StudyPage />);
+
+      await waitFor(() => expect(screen.queryByText('My question')).not.toBeInTheDocument());
+      expect(localStorage.getItem('study:user-2:course-123')).toBeNull();
+    });
+
     it('sends a message to the chat service with correct courseId', async () => {
       (sendChatMessageStream as jest.Mock).mockImplementation(async () => {});
 

@@ -6,10 +6,11 @@ import json
 import logging
 import os
 import re
+import zipfile
 from collections import Counter
 from pathlib import Path
-from collections.abc import Iterable
-from typing import Any
+from collections.abc import Iterable, Iterator
+from typing import IO, Any
 import httpx
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,12 @@ _SERVICES_AI = _HERE.parents[2]          # services/ai/
 UPLOADS_DIR = Path(os.getenv("UPLOADS_DIR", str(_SERVICES_AI / "uploads")))
 QVAC_INGEST_DIR = Path(os.getenv("QVAC_INGEST_DIR", str(_SERVICES_AI / "qvac_ingest")))
 SUPPORTED_EXTENSIONS = (".pdf", ".pptx", ".docx", ".md", ".txt")
+# Unpacked sizes. The parsers need up to 40 bytes of memory for each byte of XML,
+# and the worker has 1 GB. A 500-page book has less than 2 MB of XML.
+MAX_OFFICE_XML_BYTES = 10 * 1024 * 1024
+# Images are compressed already, so a file at the upload limit of 50 MB stays below this.
+MAX_OFFICE_BYTES = 100 * 1024 * 1024
+_DOCX_MAX_COLUMNS = 63  # of a table in Word
 NO_TEXT_ERROR = (
     "No searchable text was extracted from this document. Image-only or scanned PDFs "
     "are not supported (no OCR). Upload a PDF with selectable text."
@@ -65,6 +72,11 @@ _DEFAULT_INSUFFICIENT_TEXT_ERROR = (
 UNREADABLE_FILE_ERROR = (
     "This file could not be read. It may be damaged, incomplete or protected by a password. "
     "Open it on your computer, remove any password, save it again and upload the new copy."
+)
+OFFICE_FILE_TOO_LARGE_ERROR = (
+    f"This file has too much content: more than {MAX_OFFICE_XML_BYTES >> 20} MB of text, "
+    f"formatting and SVG images, or {MAX_OFFICE_BYTES >> 20} MB in total, once unpacked. "
+    "Split it into smaller files and upload them one by one."
 )
 PROCESSING_FAILED_ERROR = (
     "Something went wrong on our side while processing this document. "
@@ -163,6 +175,12 @@ def _word_count(text: str) -> int:
 _TOKEN_PIECE_RE = re.compile(r"[A-Za-z]+|\d+|[^\sA-Za-z\d]")
 
 
+def _chars_per_token(piece: str) -> int:
+    if piece[0].isalpha():
+        return 6
+    return 2 if piece[0].isdigit() else 1
+
+
 def _estimate_tokens(text: str) -> int:
     """Conservative WordPiece-style token estimate for the embedding model.
 
@@ -170,15 +188,23 @@ def _estimate_tokens(text: str) -> int:
     2 characters (hashes and amounts split into short pieces), and every
     symbol is a token of its own (JSON, hex prefixes, CLI flags).
     """
-    tokens = 0
-    for piece in _TOKEN_PIECE_RE.findall(text):
-        if piece[0].isalpha():
-            tokens += -(-len(piece) // 6)
-        elif piece[0].isdigit():
-            tokens += -(-len(piece) // 2)
-        else:
-            tokens += 1
-    return tokens
+    return sum(
+        -(-len(piece) // _chars_per_token(piece)) for piece in _TOKEN_PIECE_RE.findall(text)
+    )
+
+
+def _cut_word(word: str, max_tokens: int) -> Iterator[str]:
+    """Cut a word into parts of at most max_tokens, reading it once."""
+    start, budget = 0, max_tokens
+    for match in _TOKEN_PIECE_RE.finditer(word):
+        per_token = _chars_per_token(match.group())
+        position = match.start()
+        while match.end() - position > budget * per_token:
+            position += budget * per_token
+            yield word[start:position]
+            start, budget = position, max_tokens
+        budget -= -(-(match.end() - position) // per_token)
+    yield word[start:]
 
 
 def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str]:
@@ -193,11 +219,7 @@ def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str
             units.append(line)
             continue
         for word in line.split():
-            while _estimate_tokens(word) > max_tokens:
-                cut = max(1, len(word) * max_tokens // _estimate_tokens(word))
-                units.append(word[:cut])
-                word = word[cut:]
-            units.append(word)
+            units.extend(_cut_word(word, max_tokens))
 
     segments: list[str] = []
     current: list[str] = []
@@ -214,13 +236,13 @@ def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str
     return [seg for seg in segments if seg]
 
 
-_FIGURE_CAPTION_RE = re.compile(r'_Figure\s+[\d][\d.-]*[^_]*_', re.IGNORECASE)
+_FIGURE_CAPTION_RE = re.compile(r'_Figure\s+\d[^_]*_', re.IGNORECASE)
 
 # Patterns da rimuovere da ogni pagina
 _STRIP_PATTERNS = [
-    re.compile(r'www\.\S+\.ir\b[^\S\n]*', re.IGNORECASE),       # watermark EBooksWorld e simili
-    re.compile(r'www\.\S+\.com/?\s*\n', re.IGNORECASE),          # altri watermark URL inline
-    re.compile(r'^\s*\d+\s*\|\s*Chapter[^\n]*', re.MULTILINE),   # "8 | Chapter 1: Introduction"
+    re.compile(r'www\.\S{1,253}\.ir\b[^\S\n]*', re.IGNORECASE),       # watermark EBooksWorld e simili
+    re.compile(r'www\.\S{1,253}\.com/?\s*\n', re.IGNORECASE),          # altri watermark URL inline
+    re.compile(r'^[^\S\n]*\d+\s*\|\s*Chapter[^\n]*', re.MULTILINE),   # "8 | Chapter 1: Introduction"
     re.compile(r'[­​‌‍﻿]'),                                         # unicode invisibili (soft-hyphen, ZWS, ecc.)
     # PDF running-header artifacts produced by pymupdf4llm for LaTeX books:
     # "## 32"  — even-page running header (just a page number formatted as heading)
@@ -325,10 +347,37 @@ def parse_pdf_pages(file_path: str) -> tuple[list[dict], int]:
     return pages, page_count
 
 
-def _table_rows(table: Any) -> list[str]:
-    """Markdown rows of a python-pptx or python-docx table, keeping empty cells aligned."""
-    rows = ([" ".join(cell.text.split()) for cell in row.cells] for row in table.rows)
-    return ["| " + " | ".join(cells) + " |" for cells in rows if any(cells)]
+def office_file_fits(source: str | IO[bytes]) -> bool:
+    """Whether the unpacked content of a DOCX or PPTX file is within the size limits.
+
+    Raises BadZipFile, RuntimeError, EOFError, ValueError or zlib.error on a damaged file.
+    """
+    total = xml = 0
+    with zipfile.ZipFile(source) as archive:
+        for info in archive.infolist():
+            # Office files use no other method, and reads of the others are not bounded.
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise zipfile.BadZipFile(f"Unexpected compression method in {info.filename}")
+            # zipfile stops at the declared size, which may be false: read up to the limit.
+            info.file_size = MAX_OFFICE_BYTES + 1
+            is_xml = None
+            with archive.open(info) as part:
+                while block := part.read(1024 * 1024):
+                    if is_xml is None:
+                        # By content: the type of a part does not depend on its name.
+                        start = block.lstrip(b" \t\r\n\0\xef\xbb\xbf\xff\xfe")
+                        is_xml = not start or start.startswith(b"<")
+                    total += len(block)
+                    xml += len(block) if is_xml else 0
+                    if total > MAX_OFFICE_BYTES or xml > MAX_OFFICE_XML_BYTES:
+                        return False
+    return True
+
+
+def _table_rows(rows: Iterable[Iterable[str]]) -> list[str]:
+    """Markdown rows of a table, keeping empty cells aligned."""
+    texts = ([" ".join(cell.split()) for cell in row] for row in rows)
+    return ["| " + " | ".join(cells) + " |" for cells in texts if any(cells)]
 
 
 def _extract_pptx_shape_text(
@@ -353,7 +402,7 @@ def _extract_pptx_shape_text(
             if text:
                 parts.append(text)
         elif shape.has_table:
-            parts.extend(_table_rows(shape.table))
+            parts.extend(_table_rows([cell.text for cell in row.cells] for row in shape.table.rows))
         elif hasattr(shape, "shapes"):
             parts.extend(_extract_pptx_shape_text(shape.shapes, skip_shape_id=skip_shape_id))
     return parts
@@ -393,27 +442,56 @@ def parse_pptx_pages(file_path: str) -> tuple[list[dict], int]:
     return slides, len(prs.slides)
 
 
+def _docx_cell_texts(cell: Any) -> Iterator[str]:
+    """Texts of the paragraphs of a cell, and of the tables inside it."""
+    from docx.text.paragraph import Paragraph
+
+    for item in cell.iter_inner_content():
+        if isinstance(item, Paragraph):
+            yield item.text
+        else:
+            for row in item.rows:
+                yield from _docx_row_texts(row)
+
+
+def _docx_row_texts(row: Any) -> Iterator[str]:
+    """Return one text per column. A merged cell has its text in the first one only.
+
+    `row.cells` would repeat the text in every row and column that the cell covers.
+    """
+    from docx.table import _Cell
+
+    for tc in row._tr.tc_lst:
+        is_covered = tc.vMerge == "continue"
+        yield "" if is_covered else " ".join(_docx_cell_texts(_Cell(tc, row.table)))
+        yield from [""] * (min(tc.grid_span, _DOCX_MAX_COLUMNS) - 1)
+
+
 def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
     """python-docx → singola entry [{page=1, text}] (nessun page count affidabile)."""
     from docx import Document
+    from docx.enum.style import WD_STYLE_TYPE
     from docx.table import Table
 
     doc = Document(file_path)
+    # Paragraph.style searches all the styles again for each paragraph.
+    style_names = {s.style_id: s.name for s in doc.styles if s.type == WD_STYLE_TYPE.PARAGRAPH}
+    default_style = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH)
+    default_name = default_style.name if default_style is not None else None
     lines = []
     for para in doc.iter_inner_content():
         if isinstance(para, Table):
-            rows = _table_rows(para)
+            rows = _table_rows(map(_docx_row_texts, para.rows))
             if rows:
                 lines.append("\n".join(rows))
             continue
         if not para.text.strip():
             continue
-        style_name = (para.style.name or "") if para.style is not None else ""
+        style_name = style_names.get(para._p.style, default_name) or ""
         if style_name.startswith("Heading"):
-            try:
-                level = int(style_name.split()[-1])
-            except ValueError:
-                level = 2
+            number = style_name.split()[-1]
+            # Word has nine levels.
+            level = int(number) if len(number) == 1 and number.isdecimal() else 2
             lines.append(f"{'#' * level} {para.text.strip()}")
         else:
             lines.append(para.text.strip())
@@ -1197,6 +1275,10 @@ def run(
             # Stage 1 — PARSING (page-by-page)
             # ------------------------------------------------------------------
             _set_stage(doc, DocumentProcessingStage.PARSING, db)
+
+            if ext in (".docx", ".pptx") and not office_file_fits(file_path):
+                _mark_error(doc, OFFICE_FILE_TOO_LARGE_ERROR, db)
+                return
 
             if ext == ".pdf":
                 if _USE_DOCLING:

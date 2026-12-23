@@ -27,7 +27,7 @@ const mockSend = sendChatMessageStream as jest.MockedFunction<typeof sendChatMes
 const mockStudyStream = sendStudyActionStream as jest.MockedFunction<typeof sendStudyActionStream>;
 
 describe('OutputPane', () => {
-  const defaultProps = { courseId: 'course-123', accessToken: 'tok' };
+  const defaultProps = { courseId: 'course-123', userId: 'user-1', accessToken: 'tok' };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -154,7 +154,7 @@ describe('OutputPane', () => {
         role: i % 2 ? 'assistant' : 'user',
         content: `${i} `.padEnd(2500, 'x'),
       }));
-      localStorage.setItem('study:course-123', JSON.stringify(stored));
+      localStorage.setItem('study:user-1:course-123', JSON.stringify(stored));
 
       render(<OutputPane {...defaultProps} />);
       await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'And then?{Enter}');
@@ -183,6 +183,52 @@ describe('OutputPane', () => {
         expect.any(Array),
         expect.any(AbortSignal),
       );
+    });
+  });
+
+  describe('history', () => {
+    const history = (content: string) => JSON.stringify([{ role: 'user', content }]);
+
+    it('shows a user their own history only', async () => {
+      mockSend.mockImplementation(async (_c, _m, onToken) => onToken('An answer.'));
+      const first = render(<OutputPane {...defaultProps} />);
+      await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'My question{Enter}');
+      await screen.findByText('An answer.');
+      first.unmount();
+
+      const other = render(<OutputPane {...defaultProps} userId="user-2" />);
+      expect(screen.queryByText('My question')).not.toBeInTheDocument();
+      other.unmount();
+
+      render(<OutputPane {...defaultProps} />);
+      expect(screen.getByText('My question')).toBeInTheDocument();
+    });
+
+    it('neither shows nor sends the history saved without a user', async () => {
+      mockSend.mockImplementation(async () => {});
+      localStorage.setItem('study:course-123', history('Old question'));
+      localStorage.setItem('study:undefined:course-123', history('Old question'));
+
+      const { unmount } = render(<OutputPane {...defaultProps} userId={undefined} />);
+      expect(screen.queryByText('Old question')).not.toBeInTheDocument();
+      unmount();
+      render(<OutputPane {...defaultProps} />);
+      expect(screen.queryByText('Old question')).not.toBeInTheDocument();
+      await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'New question{Enter}');
+
+      expect(mockSend.mock.calls[0][5]).toEqual([]);
+      expect(localStorage.getItem('study:course-123')).toBeNull();
+    });
+
+    it('starts over when asked, for this user only', async () => {
+      localStorage.setItem('study:user-1:course-123', history('Mine'));
+      localStorage.setItem('study:user-2:course-123', history('Theirs'));
+
+      render(<OutputPane {...defaultProps} />);
+      await userEvent.click(screen.getByRole('button', { name: /ricomincia da zero/i }));
+
+      expect(localStorage.getItem('study:user-1:course-123')).toBeNull();
+      expect(localStorage.getItem('study:user-2:course-123')).not.toBeNull();
     });
   });
 

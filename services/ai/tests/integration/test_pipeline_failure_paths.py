@@ -11,13 +11,19 @@ Uses the same `_run_pipeline` harness as test_pipeline_e2e.py: QVAC ingest is
 patched out, so none of this requires QVAC, Redis, or the ARQ worker running.
 """
 import tempfile
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from app.db.models import UserRole
-from app.workers.pipeline import PROCESSING_FAILED_ERROR, UNREADABLE_FILE_ERROR
+from app.workers.pipeline import (
+    MAX_OFFICE_XML_BYTES,
+    OFFICE_FILE_TOO_LARGE_ERROR,
+    PROCESSING_FAILED_ERROR,
+    UNREADABLE_FILE_ERROR,
+)
 from tests.conftest import make_course_with_lessons, make_user
 from tests.integration.test_pipeline_e2e import _run_pipeline
 
@@ -112,6 +118,21 @@ def test_unreadable_file_error_tells_the_user_what_to_do(db, caplog, suffix, con
 
     assert (doc.status, doc.error_message) == ("error", UNREADABLE_FILE_ERROR)
     assert "Traceback" in caplog.text, "The real cause must stay in the log"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("suffix", [".docx", ".pptx"])
+def test_office_file_with_too_much_content_is_not_parsed(db, tmp_path, suffix):
+    course, _ = make_course_with_lessons(db)
+    path = tmp_path / f"lecture{suffix}"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("main.xml", b"<x>".ljust(MAX_OFFICE_XML_BYTES + 1))
+
+    with patch(f"app.workers.pipeline.parse_{suffix[1:]}_pages") as parse:
+        _, doc = _run_pipeline(db, path, course.id, path.name)
+
+    parse.assert_not_called()
+    assert (doc.status, doc.error_message) == ("error", OFFICE_FILE_TOO_LARGE_ERROR)
 
 
 @pytest.mark.integration

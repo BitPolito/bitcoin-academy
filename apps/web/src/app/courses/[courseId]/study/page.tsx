@@ -283,7 +283,10 @@ export default function StudyPage() {
           right={
             <ErrorBoundary>
               <OutputPane
+                // Another user can sign in from another tab: start again from their history.
+                key={session?.user?.id}
                 courseId={courseId}
+                userId={session?.user?.id}
                 accessToken={accessToken}
                 selectedLesson={selectedLesson}
                 hasIndexedDocs={hasIndexedDocs}

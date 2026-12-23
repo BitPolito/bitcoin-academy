@@ -16,7 +16,7 @@ from app.schemas.progress_schemas import (
     UpdateLessonProgressRequest,
     UserBadgeResponse,
 )
-from app.services import progress_service
+from app.services import course_service, progress_service
 
 router = APIRouter(prefix="/api", tags=["Progress"])
 
@@ -54,6 +54,9 @@ def update_progress(
     """
     _validate_uuid(body.lesson_id, "lesson_id")
     _validate_uuid(body.course_id, "course_id")
+    lesson = course_service.get_lesson(db, body.lesson_id)
+    if lesson is None or lesson.chapter.course_id != body.course_id:
+        raise NotFoundError(resource="Lesson", identifier=body.lesson_id)
     return progress_service.update_lesson_progress(
         db=db,
         user_id=current_user.sub,

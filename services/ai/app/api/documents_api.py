@@ -1,6 +1,7 @@
 """Documents API controller - upload, list, status, detail, preview, retry."""
 import io
 import zipfile
+import zlib
 from pathlib import Path
 from typing import List
 
@@ -16,6 +17,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -131,7 +133,14 @@ async def upload_document(
         raise HTTPException(status_code=413, detail="File exceeds the 50 MB size limit.")
     if not content.strip():
         raise HTTPException(status_code=422, detail="The file is empty.")
-    if not _content_fits(ext, content):
+    valid = _content_fits(ext, content)
+    if valid and ext in _OFFICE_FOLDER_BY_EXT:
+        try:
+            if not await run_in_threadpool(pipeline.office_file_fits, io.BytesIO(content)):
+                raise HTTPException(status_code=413, detail=pipeline.OFFICE_FILE_TOO_LARGE_ERROR)
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError):
+            valid = False
+    if not valid:
         hint = " saved as UTF-8" if ext in (".md", ".txt") else ""
         raise HTTPException(
             status_code=415,

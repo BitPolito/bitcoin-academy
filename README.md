@@ -146,6 +146,10 @@ Production base only (no dev overrides):
 docker compose -f infra/docker-compose.yml up --build
 ```
 
+The production base needs `SECRET_KEY`, `NEXTAUTH_SECRET`, `POSTGRES_PASSWORD` and `DATABASE_URL`
+in the root `.env`, with values of your own: the API and the web app do not start with the
+published defaults. See `.env.example`.
+
 The production base does not publish the QVAC port: only the API reaches it, over the Compose
 network. The dev command above (with `docker-compose.override.yml`) maps it to `localhost:3001`,
 for example to run the backend natively against the QVAC container.

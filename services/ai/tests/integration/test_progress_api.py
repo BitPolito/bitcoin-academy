@@ -6,7 +6,7 @@ request → service → DB → response path is exercised.
 import pytest
 
 from app.core.config import create_access_token
-from app.db.models import Chapter, Lesson
+from app.db.models import Chapter, Lesson, UserLessonProgress
 from tests.conftest import make_course_with_lessons, make_user
 
 
@@ -290,3 +290,27 @@ def test_progress_is_separate_for_each_student(client, db):
 
     assert progress["percent"] == 0
     assert progress["completed_lesson_ids"] == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("case", ["unknown lesson", "unknown course", "lesson of another course"])
+def test_update_progress_needs_a_lesson_of_the_course(client, db, case):
+    user = make_user(db)
+    course, lessons = make_course_with_lessons(db)
+    other_course, _ = make_course_with_lessons(db)
+    unknown = "00000000-0000-0000-0000-000000000001"
+    lesson_id, course_id = {
+        "unknown lesson": (unknown, course.id),
+        "unknown course": (lessons[0].id, unknown),
+        "lesson of another course": (lessons[0].id, other_course.id),
+    }[case]
+
+    resp = client.post(
+        "/api/progress/update",
+        json={"lesson_id": lesson_id, "course_id": course_id, "status": "completed"},
+        headers=_auth_headers(user.id),
+    )
+
+    assert resp.status_code == 404
+    assert db.query(UserLessonProgress).count() == 0
+    assert client.get("/api/badges/user", headers=_auth_headers(user.id)).json() == []

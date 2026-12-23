@@ -11,6 +11,7 @@ import asyncio
 import io
 import json
 import re
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -375,13 +376,24 @@ def _blank_deck() -> bytes:
 
 
 def _damaged(archive: bytes) -> bytes:
-    """Unreadable content behind an intact file list, which is all the upload checks."""
+    """Unreadable content behind an intact file list."""
     return archive[:100] + bytes(900) + archive[1000:]
+
+
+def _broken_xml(folder: str) -> bytes:
+    """An intact archive, which is all the upload checks, that no parser can read."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types")
+        archive.writestr(f"{folder}/main.xml", "<x/>")
+    return buffer.getvalue()
 
 
 @pytest.mark.parametrize(("filename", "content", "status"), [
     pytest.param("truncated.pptx", lambda: PPTX_PATH.read_bytes()[:9000], 415, id="truncated-pptx"),
     pytest.param("truncated.docx", lambda: _lecture_notes()[:9000], 415, id="truncated-docx"),
+    pytest.param("damaged.pptx", lambda: _damaged(PPTX_PATH.read_bytes()), 415, id="damaged-pptx"),
+    pytest.param("damaged.docx", lambda: _damaged(_lecture_notes()), 415, id="damaged-docx"),
     pytest.param("empty.pptx", lambda: b"", 422, id="empty-pptx"),
     pytest.param("empty.docx", lambda: b"", 422, id="empty-docx"),
 ])
@@ -398,8 +410,8 @@ def test_file_refused_at_upload_leaves_nothing_behind(api, qvac, tmp_path, filen
 
 @pytest.mark.parametrize(("filename", "content", "message"), [
     pytest.param("locked.pdf", _password_protected_pdf, "", id="password-protected-pdf"),
-    pytest.param("damaged.pptx", lambda: _damaged(PPTX_PATH.read_bytes()), "", id="corrupt-pptx"),
-    pytest.param("damaged.docx", lambda: _damaged(_lecture_notes()), "", id="corrupt-docx"),
+    pytest.param("damaged.pptx", lambda: _broken_xml("ppt"), "", id="corrupt-pptx"),
+    pytest.param("damaged.docx", lambda: _broken_xml("word"), "", id="corrupt-docx"),
     pytest.param("blank.pptx", _blank_deck, "No selectable text", id="pptx-without-text"),
     pytest.param("blank.docx", lambda: _docx_bytes(), "No selectable text", id="docx-without-text"),
     pytest.param("short.docx", lambda: _docx_bytes(("Normal", "Too short to index.")),

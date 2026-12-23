@@ -17,15 +17,30 @@ def _token_estimate(text: str) -> int:
     return len(text) // 4
 
 
+def within_budget(
+    chunks: list[EvidenceChunk], max_tokens: int = _MAX_TOKENS, share: int = 1
+) -> list[EvidenceChunk]:
+    """The first chunks that fit in one of `share` equal parts of the budget, at least one."""
+    selected: list[EvidenceChunk] = []
+    token_sum = 0
+    for chunk in chunks[: max(1, _TOP_EVIDENCE // share)]:
+        token_sum += _token_estimate(chunk.text)
+        if token_sum > max_tokens // share and selected:
+            break
+        selected.append(chunk)
+    return selected
+
+
 def build_from_chunks(
     query: str,
     action: str,
     candidates: list[EvidenceChunk],
-    max_tokens: int = _MAX_TOKENS,
+    max_tokens: int | None = _MAX_TOKENS,
 ) -> EvidencePack:
     """Assemble an EvidencePack from an already-retrieved list of EvidenceChunks.
 
-    Pipeline: deduplicate → boost (action-specific) → rerank → token-truncate.
+    Pipeline: deduplicate → boost (action-specific) → rerank → token-truncate
+    (not when max_tokens is None).
 
     Shared by both the debug path (build()) and the QVAC production
     path in study_service, so dedup/boost/rerank logic stays in one place.
@@ -48,24 +63,12 @@ def build_from_chunks(
 
     # Token-aware truncation: take up to _TOP_EVIDENCE chunks but stop when
     # cumulative token estimate exceeds max_tokens.
-    selected: list[EvidenceChunk] = []
-    token_sum = 0
+    ranked = sorted_candidates[:_TOP_EVIDENCE]
     truncated = False
-    for chunk in sorted_candidates[:_TOP_EVIDENCE]:
-        est = _token_estimate(chunk.text)
-        if token_sum + est > max_tokens and selected:
-            truncated = True
-            logger.debug(
-                "Evidence pack truncated at %d chunks (%d tokens) — max_tokens=%d",
-                len(selected),
-                token_sum,
-                max_tokens,
-            )
-            break
-        selected.append(chunk)
-        token_sum += est
-
-    ranked = selected
+    if max_tokens is not None:
+        fitting = within_budget(ranked, max_tokens)
+        truncated = len(fitting) < len(ranked)
+        ranked = fitting
 
     # Parent expansion: swap child text → full parent context for LLM generation.
     # `ranked` keeps child text (used for citation snippets in the API response).

@@ -416,10 +416,20 @@ def _models_not_ready_error() -> ExternalServiceError:
     )
 
 
-_AND_SPLIT = re.compile(
-    r'\b(?:vs\.?|versus|compare(?:d\s+to)?|differ(?:ence)?(?:\s+between)?|between\s+.+\s+and)\b',
+# shortcut: only these English forms, ask a model for the two names if students write others.
+_TWO_SIDES = re.compile(
+    r"(?:.*\b(?:compare|between) )?(.+?) (?:vs\.?|versus|compared (?:to|with)) (.+)"
+    r"|(?:how do(?:es)? )?(.+?) (?:differs? from|compares? (?:to|with)) (.+)"
+    r"|.*\b(?:compare|between) (.+?) (?:and|with|to) (.+)",
     re.IGNORECASE,
 )
+
+
+def _two_sides(question: str) -> list[str]:
+    """Return the two things a question compares, or the whole question."""
+    # Single spaces keep the pattern simple, and fast on a question full of blanks.
+    match = _TWO_SIDES.fullmatch(" ".join(question.split()).rstrip("?. "))
+    return [side for side in match.groups() if side] if match else [question]
 
 
 async def _retrieve_multi(
@@ -427,24 +437,24 @@ async def _retrieve_multi(
 ) -> tuple[str, EvidencePack]:
     """Parallel two-hop retrieval for COMPARE/DERIVE actions with multi-entity queries.
 
-    Splits the question on comparison keywords, runs one sub-retrieval per entity,
-    merges by chunk_id, and builds a unified EvidencePack covering both concepts.
-    Falls back to standard single retrieval when fewer than two parts are detected
+    Runs one sub-retrieval for each side of a comparison, merges by chunk_id, and
+    builds a unified EvidencePack in which each side has half of the budget.
+    Falls back to standard single retrieval when the question has no two sides
     or for any other action type.
     """
     if action not in (StudyAction.COMPARE, StudyAction.DERIVE):
         return await _retrieve(question, course_id, action)
 
-    parts = [p.strip() for p in _AND_SPLIT.split(question) if len(p.strip()) >= 3]
-    if len(parts) < 2:
+    sides = _two_sides(question)
+    if len(sides) < 2:
         return await _retrieve(question, course_id, action)
 
     results = await asyncio.gather(
-        *[_retrieve(p, course_id, action) for p in parts[:2]],
+        *[_retrieve(p, course_id, action) for p in sides],
         return_exceptions=True,
     )
 
-    merged: dict[str, EvidenceChunk] = {}
+    found: list[list[EvidenceChunk]] = []
     raw_answers: list[str] = []
     retrieval_errors: list[ExternalServiceError] = []
     for res in results:
@@ -456,11 +466,10 @@ async def _retrieve_multi(
         raw_ans, pack = res
         if raw_ans:
             raw_answers.append(raw_ans)
-        for chunk in pack.chunks:
-            if chunk.chunk_id not in merged:
-                merged[chunk.chunk_id] = chunk
+        if pack.chunks:
+            found.append(pack.chunks)
 
-    if not merged:
+    if not found:
         logger.info("Two-hop produced no chunks — falling back to single retrieval")
         result = await _retrieve(question, course_id, action)
         # An empty final search does not erase a failed sub-query. Useful
@@ -469,12 +478,18 @@ async def _retrieve_multi(
             raise retrieval_errors[0]
         return result
 
+    merged = {
+        chunk.chunk_id: chunk
+        for chunks in found
+        for chunk in evidence_pack_service.within_budget(chunks, share=len(found))
+    }
     logger.debug(
         "Two-hop retrieval for '%s': %d unique chunks from %d sub-queries",
-        action.value, len(merged), len(parts[:2]),
+        action.value, len(merged), len(sides),
     )
+    # Each side is within its share already: a second cut could remove a whole side.
     combined = evidence_pack_service.build_from_chunks(
-        question, action.value, list(merged.values())
+        question, action.value, list(merged.values()), max_tokens=None
     )
     return raw_answers[0] if raw_answers else "", combined
 

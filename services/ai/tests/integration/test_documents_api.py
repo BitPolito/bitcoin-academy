@@ -13,6 +13,7 @@ Real file bytes from docs/src/ are used for the upload payload.
 import io
 import json
 import zipfile
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ import pytest
 from app.api import documents_api
 from app.core.config import create_access_token
 from app.db.models import ChunkParent, CourseDocument, DocumentStatus, UserRole
+from app.workers import pipeline
 from tests.conftest import make_course_with_lessons, make_user
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -500,3 +502,57 @@ def test_pdf_preview_shows_the_cited_page(client, db, auth_headers):
     assert empty["sample_chunks"] == []
     # The text preview is the start of the document, not of the cited page.
     assert empty["extracted_text_preview"] is None
+
+
+def _wrong_offset(archive: bytes) -> bytes:
+    """The position of the first part becomes negative."""
+    record = archive.rindex(b"PK\5\6") + 16
+    offset = int.from_bytes(archive[record:record + 4], "little") + 10
+    return archive[:record] + offset.to_bytes(4, "little") + archive[record + 4:]
+
+
+def _office_file_with(part: str, content: bytes, declared: int | None = None) -> bytes:
+    """A Word document with one more part, which can declare a smaller size than its own."""
+    buffer = io.BytesIO(_office_file("word"))
+    with zipfile.ZipFile(buffer, "a", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(part, content)
+        if declared is not None:
+            info = archive.getinfo(part)
+            info.file_size, info.CRC = declared, zlib.crc32(content[:declared])
+    return buffer.getvalue()
+
+
+_XML_LIMIT = pipeline.MAX_OFFICE_XML_BYTES
+_TOTAL_LIMIT = pipeline.MAX_OFFICE_BYTES
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("content", "status"), [
+    pytest.param(lambda: _office_file_with("word/a.xml", b"<x>".ljust(_XML_LIMIT // 2)), 201, id="long text"),
+    pytest.param(lambda: _office_file_with("word/a.xml", b"<x>".ljust(_XML_LIMIT)), 413, id="too much text"),
+    pytest.param(lambda: _office_file_with("word/a.xml", b"<x>".rjust(_XML_LIMIT)), 413, id="indented text"),
+    pytest.param(
+        lambda: _office_file_with("word/media/a.png", "<x>".encode("utf-16").ljust(_XML_LIMIT)), 413,
+        id="text with the name of an image",
+    ),
+    pytest.param(lambda: _office_file_with("word/media/a.bmp", b"BM".ljust(_XML_LIMIT)), 201, id="large image"),
+    pytest.param(lambda: _office_file_with("word/media/a.bmp", b"BM".ljust(_TOTAL_LIMIT)), 413, id="huge image"),
+    pytest.param(
+        lambda: _office_file_with("word/a.xml", b"<x>".ljust(_XML_LIMIT), declared=3), 415,
+        id="declared size is not the real one",
+    ),
+    pytest.param(lambda: _office_file_with("word/a.xml", b"<x/>").replace(b"<x/>", b"<y/>", 1), 415, id="damaged part"),
+    pytest.param(lambda: _wrong_offset(_office_file_with("word/a.xml", b"<x/>")), 415, id="damaged directory"),
+])
+def test_upload_limits_the_unpacked_size_of_office_files(client, db, auth_headers, uploads, content, status):
+    course, _ = make_course_with_lessons(db)
+
+    with patch("app.workers.pipeline.run") as run:
+        response = client.post(
+            f"/api/courses/{course.id}/documents",
+            headers=auth_headers,
+            files={"file": ("a.docx", content(), documents_api._MIME_BY_EXT[".docx"])},
+        )
+
+    assert response.status_code == status
+    assert run.called is (status == 201)
