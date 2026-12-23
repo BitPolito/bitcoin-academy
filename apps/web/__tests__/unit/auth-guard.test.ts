@@ -27,7 +27,7 @@ it('keeps the query of the requested page, so a cited page opens after login', a
   expect(location.searchParams.get('callbackUrl')).toBe(path);
 });
 
-it.each(['/login', '/signup', '/api/auth/session', '/_next/webpack-hmr'])(
+it.each(['/login', '/signup', '/forgot-password', '/reset-password', '/api/auth/session', '/_next/webpack-hmr'])(
   'lets a signed-out visitor open %s',
   async (path) => {
     expect((await visit(path)).headers.get('location')).toBeNull();

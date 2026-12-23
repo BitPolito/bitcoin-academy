@@ -1,7 +1,7 @@
 import logging
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Dict, Optional, cast
 
@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 _KEY_PREFIX = "bl:"
 _CONSUMED_PREFIX = "rt:consumed:"
 _FAMILY_PREFIX = "rt:family:"
+_USER_PREFIX = "rt:user:"
 
 
 class TokenBlacklist:
@@ -26,6 +27,7 @@ class TokenBlacklist:
         self._fallback: Dict[str, float] = {}
         self._consumed_fallback: Dict[str, tuple[float, float, str, dict]] = {}
         self._family_fallback: Dict[str, float] = {}
+        self._user_fallback: Dict[str, str] = {}
         self._lock = Lock()
         self._init_redis()
 
@@ -84,7 +86,7 @@ class TokenBlacklist:
 
     def clear(self) -> None:
         if self._redis is not None:
-            for prefix in (_KEY_PREFIX, _CONSUMED_PREFIX, _FAMILY_PREFIX):
+            for prefix in (_KEY_PREFIX, _CONSUMED_PREFIX, _FAMILY_PREFIX, _USER_PREFIX):
                 for key in self._redis.scan_iter(f"{prefix}*"):
                     self._redis.delete(key)
         else:
@@ -92,6 +94,7 @@ class TokenBlacklist:
                 self._fallback.clear()
                 self._consumed_fallback.clear()
                 self._family_fallback.clear()
+                self._user_fallback.clear()
         logger.warning("Token blacklist cleared")
 
     def is_family_revoked(self, family_id: str) -> bool:
@@ -121,6 +124,29 @@ class TokenBlacklist:
             with self._lock:
                 self._family_fallback[family_id] = expires_at.timestamp()
         logger.warning("Refresh token family revoked: %s...", family_id[:8])
+
+    def revoke_user(self, user_id: str, ttl: timedelta, keep_family: str = "") -> None:
+        """Refuse the user's tokens issued until now, except those of the *keep_family* sign-in."""
+        record = f"{datetime.now(timezone.utc).timestamp()}:{keep_family}"
+        if self._redis is not None:
+            self._redis.setex(f"{_USER_PREFIX}{user_id}", int(ttl.total_seconds()), record)
+        else:
+            with self._lock:
+                self._user_fallback[user_id] = record
+
+    def is_user_revoked(self, user_id: str, issued_at: datetime, family_id: str) -> bool:
+        """Whether revoke_user refuses a token of this user."""
+        if self._redis is not None:
+            record = cast(Optional[str], self._redis.get(f"{_USER_PREFIX}{user_id}"))
+        else:
+            with self._lock:
+                record = self._user_fallback.get(user_id)
+        if record is None:
+            return False
+        revoked_at, _, kept_family = record.partition(":")
+        if family_id and family_id == kept_family:
+            return False
+        return issued_at.timestamp() <= float(revoked_at)
 
     def consume_refresh_token(
         self,

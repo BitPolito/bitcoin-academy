@@ -28,6 +28,7 @@ let requests: { path: string; token?: string; body: unknown }[];
 let renewals: number;
 let sessionReads: number;
 let signedOut: boolean;
+let signOutTarget: string | null;
 let answer: () => Response;
 
 async function readSession() {
@@ -54,6 +55,7 @@ global.fetch = jest.fn(async (input: RequestInfo | URL, init: RequestInit = {}) 
   if (url === '/api/auth/csrf') return json({ csrfToken: 'csrf' });
   if (url === '/api/auth/signout') {
     signedOut = true;
+    signOutTarget = new URLSearchParams(String(init.body)).get('callbackUrl');
     return new Promise<Response>(() => {});
   }
   const body = init.body ? JSON.parse(init.body as string) : undefined;
@@ -104,6 +106,17 @@ function stream(...frames: string[]) {
     },
   } as unknown as Response;
 }
+
+it('signs out when the API refuses a token that has not expired', async () => {
+  window.history.pushState({}, '', '/join/abc');
+  cookie.accessTokenExpires = Date.now() + 10 * 60 * 1000;
+  await expect(save()).rejects.toMatchObject({ status: 401 });
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(signedOut).toBe(true);
+  // The user comes back to the page after signing in.
+  expect(signOutTarget).toBe('/login?callbackUrl=%2Fjoin%2Fabc');
+  expect(requests).toHaveLength(1);
+});
 
 describe('a request refused because the access token expired', () => {
   it('is sent again, unchanged, with the renewed token', async () => {
