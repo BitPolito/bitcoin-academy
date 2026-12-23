@@ -33,7 +33,8 @@ export function TopBar() {
   const isStudy = !!courseId && pathname.includes('/study');
   const isPreview = !!courseId && pathname.includes('/preview');
   const isWorkspace = !!courseId && !isStudy && !isPreview;
-  const isCourses = !courseId;
+  const isAccount = pathname === '/account';
+  const isCourses = !courseId && !isAccount;
 
   const tabs = [
     { id: 'courses', label: 'Courses', href: '/courses', active: isCourses },
@@ -137,13 +138,15 @@ export function TopBar() {
             </button>
           )}
 
-          {/* User avatar */}
-          <div
-            className="h-8 w-8 b-thin rounded-md flex items-center justify-center font-mono text-[11px] font-semibold"
+          <Link
+            href="/account"
+            className="h-8 w-8 b-thin rounded-md flex items-center justify-center font-mono text-[11px] font-semibold hover:bg-blue-dark/5 dark:hover:bg-white/10"
             title={name}
+            aria-label={`${initials}, your account`}
+            aria-current={isAccount ? 'page' : undefined}
           >
             {initials}
-          </div>
+          </Link>
         </div>
       </div>
     </header>

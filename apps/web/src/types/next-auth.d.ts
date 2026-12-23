@@ -13,6 +13,7 @@ declare module 'next-auth' {
       displayName?: string | null;
     };
     error?: string;
+    accessTokenExpires?: number;
   }
 
   interface User {

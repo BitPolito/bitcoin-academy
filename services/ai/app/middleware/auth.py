@@ -1,6 +1,6 @@
 """Authentication middleware for protecting routes."""
 from functools import wraps
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -8,7 +8,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutErr
 
 from app.core.config import TokenPayload, validate_access_token
 from app.core.errors import ExternalServiceError
-from app.core.token_blacklist import is_token_blacklisted, is_token_family_revoked
+from app.core.token_blacklist import is_token_blacklisted, is_token_family_revoked, token_blacklist
 from app.db.models import UserRole
 
 
@@ -37,9 +37,9 @@ class AuthorizationError(HTTPException):
         )
 
 
-def _require_unrevoked(check: Callable[[str], bool], identifier: str, detail: str) -> None:
+def _require_unrevoked(check: Callable[..., bool], detail: str, *token: Any) -> None:
     try:
-        revoked = check(identifier)
+        revoked = check(*token)
     except (RedisConnectionError, RedisTimeoutError) as exc:
         raise ExternalServiceError(
             message="Session validation is temporarily unavailable. Please retry.",
@@ -55,9 +55,16 @@ def _validate_unrevoked_token(token: str) -> TokenPayload:
         raise AuthenticationError("Invalid or expired token")
     # Revocation is keyed by the verified jti: every token shares its header prefix.
     if payload.jti:
-        _require_unrevoked(is_token_blacklisted, payload.jti, "Token has been revoked")
+        _require_unrevoked(is_token_blacklisted, "Token has been revoked", payload.jti)
     if payload.family_id:
-        _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
+        _require_unrevoked(is_token_family_revoked, "Token family has been revoked", payload.family_id)
+    _require_unrevoked(
+        token_blacklist.is_user_revoked,
+        "Token has been revoked",
+        payload.sub,
+        payload.iat,
+        payload.family_id,
+    )
 
     return payload
 

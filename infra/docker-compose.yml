@@ -106,6 +106,13 @@ services:
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
       # localhost is the health check below, api is the web container.
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost},localhost,api
+      # Password recovery by email: off without SMTP_HOST and SMTP_FROM.
+      - WEB_URL=${NEXTAUTH_URL:-http://localhost:3000}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
       # uvicorn takes the client address, which the rate limits count, from the
       # X-Forwarded-For of these senders only: caddy and web. Never use "*".
       - FORWARDED_ALLOW_IPS=10.203.17.250,10.203.17.251

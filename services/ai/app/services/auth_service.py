@@ -9,8 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import (
     create_access_token,
+    create_password_reset_token,
     create_refresh_token,
+    decode_token,
     get_password_hash,
+    is_password_reset_payload,
     settings,
     validate_refresh_token,
     verify_password,
@@ -20,6 +23,7 @@ from app.core.token_blacklist import (
     is_refresh_token_consumed,
     is_token_blacklisted,
     is_token_family_revoked,
+    token_blacklist,
 )
 from app.db.models import User, UserRole
 from app.repositories.user_repo import UserRepository
@@ -29,6 +33,7 @@ from app.schemas.auth_schemas import (
     RegisterRequest,
     TokenResponse,
     UserResponse,
+    password_contains_email,
 )
 
 
@@ -111,7 +116,8 @@ class AuthService:
         Raises:
             HTTPException: 401 if credentials are invalid.
         """
-        # Find user by email
+        # Before the password is read: if it changes meanwhile, these tokens are refused.
+        issued_at = datetime.now(timezone.utc)
         user = self.user_repo.get_by_email(request.email)
 
         if user is None:
@@ -130,7 +136,7 @@ class AuthService:
             )
 
         # Generate tokens
-        tokens = self._create_tokens(user)
+        tokens = self._create_tokens(user, issued_at=issued_at)
 
         return AuthResponse(
             user=UserResponse(
@@ -156,7 +162,8 @@ class AuthService:
         Raises:
             HTTPException: 401 if refresh token is invalid.
         """
-        # Validate the refresh token
+        # Before the revocation is read: if the sessions end meanwhile, the new tokens are refused.
+        issued_at = datetime.now(timezone.utc)
         payload = validate_refresh_token(refresh_token)
 
         # Without a jti the token cannot be told apart from other sessions.
@@ -179,6 +186,12 @@ class AuthService:
                 detail="Refresh token family has been revoked",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        if token_blacklist.is_user_revoked(payload.sub, payload.iat, family_id):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Refresh token has been revoked",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         if is_token_blacklisted(token_id) and not is_refresh_token_consumed(token_id):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -196,7 +209,7 @@ class AuthService:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        replacement = self._create_tokens(user, family_id=family_id)
+        replacement = self._create_tokens(user, family_id=family_id, issued_at=issued_at)
         family_expires_at = max(
             payload.exp,
             datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
@@ -228,7 +241,61 @@ class AuthService:
         """
         return self.user_repo.get_by_id(user_id)
 
-    def _create_tokens(self, user: User, family_id: str | None = None) -> TokenResponse:
+    def password_reset_token(self, email: str) -> Optional[Tuple[str, str]]:
+        """Address and reset token of the account with this email, or None without one."""
+        user = self.user_repo.get_by_email(email)
+        if user is None or user.email is None:
+            return None
+        return user.email, create_password_reset_token(user.id, user.password_hash)
+
+    def reset_password(self, token: str, new_password: str) -> User:
+        """Replace a forgotten password and end every session of the user."""
+        payload = decode_token(token) or {}
+        user = self.user_repo.get_by_id(str(payload.get("sub")))
+        if user is None or not is_password_reset_payload(payload, user.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This link has expired or was already used. Ask for a new one.",
+            )
+        self.set_password(user, new_password)
+        return user
+
+    def set_password(self, user: User, new_password: str, keep_family: str = "") -> None:
+        """Store a new password and end the user's sessions, except the *keep_family* one."""
+        if password_contains_email(new_password, user.email or ""):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Password should not contain your email address",
+            )
+        if not self.user_repo.replace_password(user, get_password_hash(new_password)):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The password was changed in the meantime. Please try again.",
+            )
+        self._commit_and_end_sessions(user.id, keep_family)
+
+    def delete_account(self, user: User) -> None:
+        """Delete the user with their personal data and end their sessions."""
+        if self.user_repo.is_only_admin(user):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You are the only administrator: give the role to someone else first",
+            )
+        user_id = user.id
+        self.user_repo.delete(user)
+        self._commit_and_end_sessions(user_id)
+
+    def _commit_and_end_sessions(self, user_id: str, keep_family: str = "") -> None:
+        lifetime = timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+        # First, so that nothing changes when Redis is down.
+        token_blacklist.revoke_user(user_id, lifetime, keep_family)
+        self.db.commit()
+        # Again, for who signed in with the old password before the commit.
+        token_blacklist.revoke_user(user_id, lifetime, keep_family)
+
+    def _create_tokens(
+        self, user: User, family_id: str | None = None, issued_at: datetime | None = None
+    ) -> TokenResponse:
         """
         Create access and refresh tokens for a user.
 
@@ -247,6 +314,7 @@ class AuthService:
             email=user.email,  # type: ignore[arg-type]
             role=role,
             family_id=effective_family_id,
+            issued_at=issued_at,
         )
 
         refresh_token = create_refresh_token(
@@ -254,6 +322,7 @@ class AuthService:
             email=user.email,  # type: ignore[arg-type]
             role=role,
             family_id=effective_family_id,
+            issued_at=issued_at,
         )
 
         return TokenResponse(

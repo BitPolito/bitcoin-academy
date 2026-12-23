@@ -42,7 +42,7 @@ export function errorMessageFromBody(body: unknown): string | null {
     const msgs = b.detail
       .map((d) => (d && typeof d === 'object' ? (d as { msg?: unknown }).msg : undefined))
       .filter((m): m is string => typeof m === 'string' && m.length > 0);
-    if (msgs.length > 0) return msgs.join('; ');
+    if (msgs.length > 0) return msgs.map((m) => m.replace(/^Value error, /, '')).join('; ');
   }
   if (typeof b.error?.message === 'string' && b.error.message) return b.error.message;
   if (typeof b.message === 'string' && b.message) return b.message;
@@ -68,11 +68,16 @@ export async function handleResponse<T>(response: Response): Promise<T> {
 const renewedTokens = new Map<string, string>();
 let renewal: Promise<string | undefined> | undefined;
 
-async function renewAccessToken(): Promise<string | undefined> {
+async function renewAccessToken(refused?: string): Promise<string | undefined> {
   // NextAuth renews an expired token while it reads the session. Read it outside
   // SessionProvider: a new session there makes pages reload and drop what the user typed.
   const session = await getSession({ broadcast: false });
-  if (session?.error === 'RefreshAccessTokenError') void signOut({ callbackUrl: loginFromHere() });
+  // Refused before it expired: the session was ended elsewhere, for example by a password change.
+  const wasRevoked =
+    session?.user.accessToken === refused && Date.now() < (session?.accessTokenExpires ?? 0);
+  if (wasRevoked || session?.error === 'RefreshAccessTokenError') {
+    void signOut({ callbackUrl: loginFromHere() });
+  }
   return session?.user.accessToken;
 }
 
@@ -91,7 +96,7 @@ export async function withRenewal<R extends { status: number }>(
   if (response.status !== 401) return response;
 
   // The refresh token works only once: requests that expire together share one renewal.
-  renewal ??= renewAccessToken().finally(() => {
+  renewal ??= renewAccessToken(token).finally(() => {
     renewal = undefined;
   });
   const renewed = await renewal;

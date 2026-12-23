@@ -9,6 +9,7 @@ from app.repositories import badge_repo
 from app.repositories import progress_repo
 from app.schemas.progress_schemas import (
     BadgeResponse,
+    ChapterTestProgress,
     CourseProgressResponse,
     LessonProgressResponse,
     ProgressUpdateResult,
@@ -135,6 +136,10 @@ def get_course_progress(
         completed_count=len(completed_ids),
         updated_at=record.updated_at if record else datetime.now().isoformat(),
         completed_lesson_ids=completed_ids,
+        chapter_tests=[
+            ChapterTestProgress(chapter_id=chapter_id, title=title, score=score)
+            for chapter_id, title, score in progress_repo.get_chapter_tests(db, user_id, course_id)
+        ],
     )
 
 
