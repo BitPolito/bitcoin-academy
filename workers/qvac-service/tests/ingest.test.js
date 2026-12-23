@@ -379,6 +379,8 @@ describe("deleteDocument", () => {
     vectors = new Map();
     nextId = 0;
     mockRagDeleteEmbeddings.mock.resetCalls();
+    mockRagListWorkspaces.mock.mockImplementation(async () =>
+      ["DEL1", "DEL2", "DEL3", "DEL4", "DEL5", "DEL6", "AGAIN", "OLD", "LOST", "EMPTY"].map((name) => ({ name, open: true })));
     mockRagDeleteEmbeddings.mock.mockImplementation(async ({ ids }) => ids.forEach((id) => vectors.delete(id)));
     // Same rules as the SDK: a text is stored once, and the results list texts
     // repeated in the batch, then texts already stored, then new ones.
@@ -446,6 +448,36 @@ describe("deleteDocument", () => {
   it("cites the right chunk when a text is repeated in the document", async () => {
     await ingestDoc("a", ["one", "one", "two"], "DEL4");
     assert.deepEqual(citations("DEL4"), { one: "a_c0", two: "a_c2" });
+  });
+
+  it("replaces the vectors of a document ingested again with other chunks", async () => {
+    await ingestDoc("a", ["old", "one", "two"], "AGAIN");
+    await ingestDoc("a", ["new", "two", "one"], "AGAIN");
+    assert.deepEqual(citations("AGAIN"), { new: "a_c0", two: "a_c1", one: "a_c2" });
+  });
+
+  it("removes the vectors of a document that has no text to index any more", async () => {
+    await ingestDoc("a", ["one"], "EMPTY");
+    await ingestFromJsonl(writeJsonl("a.jsonl", [{ chunk_type: "code", text: "x = 1", doc_id: "a" }]), "EMPTY");
+    assert.equal(vectors.size, 0);
+  });
+
+  it("cites the right chunks after the index is lost", async () => {
+    await ingestDoc("a", ["one", "two"], "LOST");
+    vectors.clear();
+    mockRagListWorkspaces.mock.mockImplementationOnce(async () => []);
+    await ingestDoc("b", ["new", "one"], "LOST");
+    await ingestDoc("a", ["two", "one"], "LOST");
+    assert.deepEqual(citations("LOST"), { new: "b_c0", one: "b_c1", two: "a_c0" });
+  });
+
+  it("cites the right chunks after an ingest made before text_hash was saved", async () => {
+    await ingestDoc("a", ["one", "two"], "OLD");
+    const meta = readMeta("OLD");
+    for (const entry of Object.values(meta)) delete entry.text_hash;
+    writeFileSync(join(TMP, "OLD_meta.json"), JSON.stringify(meta));
+    await ingestDoc("a", ["new", "one", "two"], "OLD");
+    assert.deepEqual(citations("OLD"), { new: "a_c0", one: "a_c1", two: "a_c2" });
   });
 
   it("does not call the SDK for an unknown document", async () => {
