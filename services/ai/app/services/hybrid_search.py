@@ -7,6 +7,8 @@ import logging
 import os
 import pickle
 import re
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Tuple
 
@@ -83,10 +85,16 @@ _BITCOIN_SYNONYMS: dict[str, list[str]] = {
 }
 
 
+# Saved with each index. Raise it when _tokenize changes, so that older indexes are rebuilt.
+TOKENIZER_VERSION = 2
+_TOKEN = re.compile(r'\d+(?:[.,]\d+)+|\w+')  # numbers such as 4.5 or 21,000,000 stay whole
+
+
 def _tokenize(text: str) -> list[str]:
-    """Tokenize with CamelCase splitting, hyphen normalisation and Bitcoin synonym expansion."""
+    """Split into words without punctuation, with CamelCase splitting and Bitcoin synonym expansion."""
+    text = unicodedata.normalize("NFC", text)  # an accent stored apart from its letter is not a word character
     text = re.sub(r'([a-z])([A-Z])', r'\1 \2', text)
-    tokens = re.sub(r'[-_]', ' ', text).lower().split()
+    tokens = _TOKEN.findall(text.replace("_", " ").lower())
     expanded: list[str] = []
     for tok in tokens:
         expanded.extend(_BITCOIN_SYNONYMS.get(tok, [tok]))
@@ -102,6 +110,16 @@ def _index_paths(course_id: str) -> tuple[Path, Path]:
     )
 
 
+@lru_cache(maxsize=8)
+def _index_with_current_tokenizer(corpus_path: Path, _mtime_ns: int):
+    """Index a saved corpus in memory; the modification time makes the cache follow the file."""
+    from rank_bm25 import BM25Okapi  # noqa: PLC0415
+
+    logger.info("Rebuilding the keyword index of %s: it was saved with another tokenizer", corpus_path.name)
+    corpus: dict[str, dict] = json.loads(corpus_path.read_text(encoding="utf-8"))
+    return BM25Okapi([_tokenize(entry["text"]) for entry in corpus.values()]), list(corpus), corpus
+
+
 def load_bm25_index(course_id: str):
     """Return (bm25, ids, corpus_dict) or None if index absent or corrupt."""
     bm25_path, corpus_path = _index_paths(course_id)
@@ -112,6 +130,9 @@ def load_bm25_index(course_id: str):
             data = pickle.load(f)
         with corpus_path.open(encoding="utf-8") as f:
             corpus: dict[str, dict] = json.load(f)
+        if data.get("tokenizer") != TOKENIZER_VERSION:
+            # Query and index must split words the same way. The next ingest saves a current index.
+            return _index_with_current_tokenizer(corpus_path, corpus_path.stat().st_mtime_ns)
         return data["bm25"], data["ids"], corpus
     except Exception as exc:
         logger.warning("BM25 index load failed for course '%s': %s", course_id, exc)
