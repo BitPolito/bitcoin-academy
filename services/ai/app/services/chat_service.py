@@ -157,7 +157,8 @@ async def answer(
     from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
 
     # Semantic cache — skip pipeline on near-duplicate query.
-    cached = get_cached(question, course_id)
+    # The answer to a follow-up depends on the conversation, which the cache does not know.
+    cached = None if history else get_cached(question, course_id)
     if cached is not None:
         return ChatResult(
             answer=cached["answer"],
@@ -177,6 +178,7 @@ async def answer(
             retrieval_used=False,
         )
 
+    best_passage = context_blocks[0]["text"] if context_blocks else ""
     if history:
         history_lines = [
             f"{'Student' if m['role'] == 'user' else 'Tutor'}: {m['content'][:500]}"
@@ -199,23 +201,25 @@ async def answer(
         answer_text = _clean_answer(gen_resp.json().get("answer", ""))
     except httpx.HTTPError as exc:
         logger.warning("QVAC /generate failed (%s) — returning truncated context snippet", exc)
-        if context_blocks:
-            raw = context_blocks[0]["text"]
-            snippet = raw[:600].rstrip() + ("…" if len(raw) > 600 else "")
+        if best_passage:
+            snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
             answer_text = f"Generazione LLM non disponibile. Passaggio più rilevante:\n\n{snippet}"
         else:
             answer_text = "Risposta non disponibile."
+        # A failure is not an answer to keep.
+        return ChatResult(answer=answer_text, citations=citations, retrieval_used=bool(citations))
 
     citations_json = [
         {"snippet": c.snippet, "score": c.score, "label": c.label,
          "page": c.page, "slide": c.slide, "section": c.section, "doc_id": c.doc_id}
         for c in citations
     ]
-    set_cached(question, course_id, {
-        "answer": answer_text,
-        "citations": citations_json,
-        "retrieval_used": bool(citations),
-    })
+    if not history:
+        set_cached(question, course_id, {
+            "answer": answer_text,
+            "citations": citations_json,
+            "retrieval_used": bool(citations),
+        })
 
     return ChatResult(answer=answer_text, citations=citations, retrieval_used=bool(citations))
 
@@ -236,7 +240,8 @@ async def stream_answer(
     from app.rag.query_rewriter import expand_query  # noqa: PLC0415
     from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
 
-    cached = get_cached(question, course_id)
+    # The answer to a follow-up depends on the conversation, which the cache does not know.
+    cached = None if history else get_cached(question, course_id)
     if cached is not None:
         yield cached["answer"]
         yield "\x00CITATIONS\x00" + _json.dumps(cached.get("citations", []))
@@ -251,6 +256,7 @@ async def stream_answer(
         yield "Il servizio di ricerca non è disponibile. Riprova tra qualche istante."
         return
 
+    best_passage = context_blocks[0]["text"] if context_blocks else ""
     if history:
         history_lines = [
             f"{'Student' if m['role'] == 'user' else 'Tutor'}: {m['content'][:500]}"
@@ -318,17 +324,16 @@ async def stream_answer(
             accumulated.append(token)
         except httpx.HTTPError as exc2:
             logger.warning("QVAC /generate also failed (%s)", exc2)
-            if context_blocks:
-                raw = context_blocks[0]["text"]
-                snippet = raw[:600].rstrip() + ("…" if len(raw) > 600 else "")
+            if best_passage:
+                snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
                 token = f"Generazione LLM non disponibile. Passaggio più rilevante:\n\n{snippet}"
             else:
                 token = "Risposta non disponibile."
             yield token
-            accumulated.append(token)
+            accumulated.clear()  # a failure is not an answer to keep
 
     full_answer = "".join(accumulated)
-    if full_answer:
+    if full_answer and not history:
         set_cached(question, course_id, {
             "answer": full_answer,
             "citations": citations_json,
