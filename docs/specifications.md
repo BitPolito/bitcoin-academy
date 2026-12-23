@@ -338,7 +338,8 @@ and lesson edits can pass browser preflight checks. The editing endpoints still
 require authentication and the appropriate instructor/admin role.
 
 Course-material writes (document upload, retry, reindex, delete and course reindex) require the
-instructor/admin role, the same guard as course create, update and delete;
+instructor/admin role. Any signed-in user can create a course and becomes its owner; renaming and
+deleting a course is open to its owner, instructors and admins.
 `tests/integration/test_document_write_authorization.py` asserts `403` for students and success for
 both roles on each of them.
 
