@@ -1,5 +1,5 @@
 # Reverse proxy for Bitcoin Academy.
-# Routes /api/* to the FastAPI backend, except NextAuth, and everything else to Next.js.
+# Routes /api/* and /health to the FastAPI backend, except NextAuth, and everything else to Next.js.
 #
 # For production with automatic TLS, replace ":80" with your domain:
 #   academy.example.com {
@@ -9,7 +9,7 @@
 
 :80 {
     @api {
-        path /api/*
+        path /api/* /health
         # These belong to NextAuth, in the web app: sign-in fails if the API gets them.
         not path /api/auth/signin /api/auth/signin/* /api/auth/callback/* /api/auth/signout /api/auth/session /api/auth/csrf /api/auth/providers /api/auth/error /api/auth/verify-request /api/auth/_log
     }
