@@ -31,11 +31,13 @@ const mockRagIngest = mock.fn(async () => ({
   droppedIndices: [],
 }));
 const mockRagDeleteWorkspace = mock.fn(async () => {});
+const mockRagReindex = mock.fn(async () => ({ reindexed: true }));
 
 await mock.module("@qvac/sdk", {
   namedExports: {
     ragIngest: mockRagIngest,
     ragDeleteWorkspace: mockRagDeleteWorkspace,
+    ragReindex: mockRagReindex,
     ragSearch: mock.fn(),
     completion: mock.fn(),
     loadModel: mock.fn(),
@@ -88,6 +90,7 @@ describe("ingestFromJsonl", () => {
   beforeEach(() => {
     mockRagIngest.mock.resetCalls();
     mockRagDeleteWorkspace.mock.resetCalls();
+    mockRagReindex.mock.resetCalls();
     mockGetEmbeddingModelId.mock.resetCalls();
     // Restore default implementation after any per-test override
     mockGetEmbeddingModelId.mock.restore?.();
@@ -216,6 +219,33 @@ describe("ingestFromJsonl", () => {
     const path = writeJsonl("default-rebuild.jsonl", [PARA]);
     await ingestFromJsonl(path, "WS1");
     assert.equal(mockRagDeleteWorkspace.mock.calls.length, 0);
+  });
+
+  // --- vector index ---
+
+  it("rebuilds the vector index after every ingest", async () => {
+    let vectorsSaved = false;
+    mockRagIngest.mock.mockImplementationOnce(async () => {
+      vectorsSaved = true;
+      return { processed: [], droppedIndices: [] };
+    });
+    mockRagReindex.mock.mockImplementationOnce(async () => {
+      assert.ok(vectorsSaved);
+      return { reindexed: true };
+    });
+
+    await ingestFromJsonl(writeJsonl("reindex.jsonl", [PARA]), "WS1");
+    assert.deepEqual(mockRagReindex.mock.calls.map((c) => c.arguments[0]), [{ workspace: "WS1" }]);
+  });
+
+  it("reports a failed rebuild, and keeps the citations of the saved vectors", async () => {
+    mockRagReindex.mock.mockImplementationOnce(async () => {
+      throw new Error("disk full");
+    });
+
+    const path = writeJsonl("reindex-fails.jsonl", [PARA]);
+    await assert.rejects(() => ingestFromJsonl(path, "WS_REINDEX"), /disk full/);
+    assert.ok(existsSync(join(TMP, "WS_REINDEX_meta.json")));
   });
 
   // --- guard: model not loaded ---
