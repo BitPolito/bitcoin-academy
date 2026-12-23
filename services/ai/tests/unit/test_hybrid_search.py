@@ -11,11 +11,13 @@ import pytest
 
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk
 from app.services.hybrid_search import (
+    TOKENIZER_VERSION,
     bm25_search,
     load_bm25_index,
     normalized_hybrid_fuse,
     rrf_fuse,
 )
+from app.workers import pipeline
 
 
 # ---------------------------------------------------------------------------
@@ -51,7 +53,7 @@ def _write_bm25_index(tmp_path: Path, ids: list, tokenized: list) -> None:
         for i, (cid, toks) in enumerate(zip(ids, tokenized))
     }
     with (tmp_path / "COURSE1_bm25.pkl").open("wb") as f:
-        pickle.dump({"bm25": bm25, "ids": ids}, f)
+        pickle.dump({"bm25": bm25, "ids": ids, "tokenizer": TOKENIZER_VERSION}, f)
     with (tmp_path / "COURSE1_corpus.json").open("w", encoding="utf-8") as f:
         json.dump(corpus, f)
 
@@ -165,6 +167,77 @@ def test_bm25_search_respects_top_k(tmp_path):
         results = bm25_search("bitcoin", "COURSE1", top_k=3)
 
     assert len(results) <= 3
+
+
+# ---------------------------------------------------------------------------
+# Punctuation: chunks indexed by the pipeline, then searched
+# ---------------------------------------------------------------------------
+
+_FILLER = ["Blocks hold a header.", "Miners look for a nonce.", "Peers relay messages."]
+
+
+@pytest.fixture
+def index(tmp_path, monkeypatch):
+    """Index the texts the way an ingest does; chunk ids are their positions."""
+    monkeypatch.setattr("app.services.hybrid_search._QVAC_INGEST_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "QVAC_INGEST_DIR", tmp_path)
+
+    def build(*texts: str) -> None:
+        pipeline._build_bm25_index([
+            {"id": str(i), "text": text, "doc_id": "DOC1", "citation_label": "p. 1",
+             "citation_page": 1, "citation_section": ""}
+            for i, text in enumerate([*texts, *_FILLER])
+        ], "COURSE1", "DOC1")
+
+    return build
+
+
+def _found(query: str) -> list[str]:
+    return [chunk_id for chunk_id, _ in bm25_search(query, "COURSE1", top_k=5)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, query", [
+    ("Coins live in the UTXO set", "What is a UTXO?"),
+    ("Every output (UTXO), once spent, disappears", "utxo"),
+    ("It is an unspent amount", "UTXO?"),  # through the synonym table
+    ("Data goes after OP_RETURN.", "What does OP_RETURN do?"),
+    ("Wallets derive keys as in BIP-32, a standard", "Explain BIP-32!"),
+    ("A P2PKH: the classic address", "P2PKH?"),
+    ("Version 4.5, released later", "What changed in 4.5?"),
+    ("The cap is 21,000,000.", "Why 21,000,000?"),
+    ("Paying 12 sat/vB.", "How much is a sat/vB?"),
+    ("La difficolt\u00e0, spiegata", "Cos'\u00e8 la difficolt\u00e0?"),
+    ("La velocita\u0300 di propagazione", "Quale velocit\u00e0?"),  # PDFs may split letter and accent
+    ("Il valore dell\u2019UTXO", "utxo"),
+    ("Keys\u2014unlike addresses\u2014stay secret", "keys?"),
+])
+def test_search_ignores_punctuation_around_a_term(index, text, query):
+    index(text)
+    assert _found(query)[:1] == ["0"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("query", ["4.6", "45", "21"])
+def test_a_number_is_searched_as_a_whole(index, query):
+    index("Version 4.5 and 21,000,000 coins")
+    assert _found(query) == []
+
+
+@pytest.mark.unit
+def test_an_index_built_with_other_token_rules_is_not_searched_as_is(index, tmp_path):
+    """Courses indexed before a tokenizer change must match new queries without a reindex."""
+    from rank_bm25 import BM25Okapi
+
+    index("Refunds (timelock), then payments")
+    corpus = json.loads((tmp_path / "COURSE1_corpus.json").read_text(encoding="utf-8"))
+    old = {"ids": list(corpus), "bm25": BM25Okapi([c["text"].lower().split() for c in corpus.values()])}
+    (tmp_path / "COURSE1_bm25.pkl").write_bytes(pickle.dumps(old))
+
+    assert _found("timelock") == ["0"]
+
+    index("The document was replaced by one about halving.")
+    assert _found("halving?") == ["0"]
 
 
 # ---------------------------------------------------------------------------

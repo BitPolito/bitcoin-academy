@@ -130,6 +130,10 @@ Both the study actions and the conversational path run one shared pipeline
 and parent expansion. Action-specific boosting and two-hop retrieval stay in the study layer;
 compression and the context token budget stay in the chat layer.
 
+The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
+change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
+one, so courses need no reindex.
+
 **Gap.** The quality improvement for the study actions has not yet been measured with the RAG
 evaluation suite (`services/ai/tests/test_rag.py`); no before/after numbers are recorded.
 

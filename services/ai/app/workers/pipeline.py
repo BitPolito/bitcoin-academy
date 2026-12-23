@@ -1062,14 +1062,14 @@ def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> 
         with corpus_path.open("w", encoding="utf-8") as f:
             json.dump(corpus, f, ensure_ascii=False)
 
-        from app.services.hybrid_search import _tokenize  # noqa: PLC0415
+        from app.services.hybrid_search import TOKENIZER_VERSION, _tokenize  # noqa: PLC0415
         ids = list(corpus.keys())
         tokenized = [_tokenize(corpus[i]["text"]) for i in ids]
         bm25 = BM25Okapi(tokenized)
 
         import pickle
         with bm25_path.open("wb") as f:
-            pickle.dump({"ids": ids, "bm25": bm25}, f)
+            pickle.dump({"ids": ids, "bm25": bm25, "tokenizer": TOKENIZER_VERSION}, f)
 
     logger.info("BM25 index aggiornato per workspace '%s': %d chunk totali", workspace, len(ids))
 
