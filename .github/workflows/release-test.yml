@@ -34,6 +34,8 @@ jobs:
             tests: test_course_building.py
           - part: outages
             tests: test_outages.py
+          - part: browser
+            tests: test_browser.py
 
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +44,13 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
+
+      - name: Install Chromium
+        if: matrix.part == 'browser'
+        working-directory: infra/release-test
+        run: |
+          uv run --no-project --python 3.11 --with-requirements requirements.txt \
+            playwright install --with-deps chromium
 
       # The models are not cached: rag-eval.yml holds them in the format of the
       # QVAC registry, and Compose downloads them over HTTPS.
@@ -52,7 +61,9 @@ jobs:
         working-directory: infra/release-test
         run: |
           uv run --no-project --python 3.11 --with-requirements requirements.txt \
-            pytest -v --tb=short -p no:cacheprovider ${{ matrix.tests }} test_containers.py
+            pytest -v --tb=short -p no:cacheprovider --screenshot only-on-failure --full-page-screenshot \
+            --tracing retain-on-failure --output "$GITHUB_WORKSPACE/release-test-logs/browser" \
+            ${{ matrix.tests }} test_containers.py
 
       - name: Collect the container logs
         if: always()
