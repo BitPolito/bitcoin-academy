@@ -16,7 +16,11 @@ permissions:
 jobs:
   release-test:
     name: Release test (${{ matrix.part }})
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'release-test')
+    # Any other label added to the pull request does not start a run.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (contains(github.event.pull_request.labels.*.name, 'release-test') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'release-test'))
     runs-on: ubuntu-latest
     timeout-minutes: 350
     # A part can take hours: a new push waits for the same part instead of throwing it away.
