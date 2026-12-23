@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
 
 from app import main
+from app.db import session as app_session
 
 
 @pytest.fixture(autouse=True)
@@ -18,7 +20,9 @@ def no_side_effects(monkeypatch):
     monkeypatch.setattr(main.app.state, "arq_pool", None, raising=False)
 
 
-def test_starts_without_redis_and_ingests_in_process(monkeypatch):
+def test_starts_without_redis_and_ingests_in_process(monkeypatch, engine):
+    # Startup closes the interrupted generation runs, so it needs a database.
+    monkeypatch.setattr(app_session, "SessionLocal", sessionmaker(bind=engine))
     monkeypatch.delenv("REDIS_URL", raising=False)
     with TestClient(main.app) as client:
         assert main.app.state.arq_pool is None

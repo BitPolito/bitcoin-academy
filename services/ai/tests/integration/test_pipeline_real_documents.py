@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import httpx
 import pymupdf
 import pytest
+from arq import func
 from docx import Document
 from pptx import Presentation
 from sqlalchemy.orm import sessionmaker
@@ -372,12 +373,32 @@ def _blank_deck() -> bytes:
     return buffer.getvalue()
 
 
+def _damaged(archive: bytes) -> bytes:
+    """Unreadable content behind an intact file list, which is all the upload checks."""
+    return archive[:100] + bytes(900) + archive[1000:]
+
+
+@pytest.mark.parametrize(("filename", "content", "status"), [
+    pytest.param("truncated.pptx", lambda: PPTX_PATH.read_bytes()[:9000], 415, id="truncated-pptx"),
+    pytest.param("truncated.docx", lambda: _lecture_notes()[:9000], 415, id="truncated-docx"),
+    pytest.param("empty.pptx", lambda: b"", 422, id="empty-pptx"),
+    pytest.param("empty.docx", lambda: b"", 422, id="empty-docx"),
+])
+def test_file_refused_at_upload_leaves_nothing_behind(api, qvac, tmp_path, filename, content, status):
+    response = api.client.post(
+        f"/api/courses/{api.course_id}/documents",
+        files={"file": (filename, content(), MIME[Path(filename).suffix])},
+    )
+    assert response.status_code == status
+    assert api.client.get(f"/api/courses/{api.course_id}/documents").json()["items"] == []
+    assert not [path for path in tmp_path.rglob("*") if path.is_file()]
+    assert qvac.rows == {}
+
+
 @pytest.mark.parametrize(("filename", "content", "message"), [
     pytest.param("locked.pdf", _password_protected_pdf, "", id="password-protected-pdf"),
-    pytest.param("truncated.pptx", lambda: PPTX_PATH.read_bytes()[:9000], "", id="corrupt-pptx"),
-    pytest.param("truncated.docx", lambda: _lecture_notes()[:9000], "", id="corrupt-docx"),
-    pytest.param("empty.pptx", lambda: b"", "", id="empty-pptx"),
-    pytest.param("empty.docx", lambda: b"", "", id="empty-docx"),
+    pytest.param("damaged.pptx", lambda: _damaged(PPTX_PATH.read_bytes()), "", id="corrupt-pptx"),
+    pytest.param("damaged.docx", lambda: _damaged(_lecture_notes()), "", id="corrupt-docx"),
     pytest.param("blank.pptx", _blank_deck, "No selectable text", id="pptx-without-text"),
     pytest.param("blank.docx", lambda: _docx_bytes(), "No selectable text", id="docx-without-text"),
     pytest.param("short.docx", lambda: _docx_bytes(("Normal", "Too short to index.")),
@@ -481,7 +502,7 @@ def test_document_waits_in_the_queue_until_a_worker_starts(api, qvac, monkeypatc
 
     # A worker starts and runs the job exactly as it was queued
     [(name, kwargs)] = jobs
-    worker = {function.__name__: function for function in arq_worker.WorkerSettings.functions}
+    worker = {job.name: job.coroutine for job in map(func, arq_worker.WorkerSettings.functions)}
     asyncio.run(worker[name]({}, **kwargs))
     assert api.detail(doc_id)["status"] == "ready"
     assert PROBE.quote in api.study(PROBE.question).json()["citations"][0]["snippet"]
