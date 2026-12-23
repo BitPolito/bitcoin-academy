@@ -553,10 +553,14 @@ implementation, tracked in #134.
 
 The system must issue completion certificates and allow public verification by code.
 
-**Implementation.** A student who has completed every published lesson of a course can claim a
-certificate on the study page, which then shows its code, also after a reload. Progress is computed
-when the certificate is requested. A certificate that was already issued stays valid when lessons
-are added later, and asking again returns the same one.
+**Implementation.** A student who has completed every published lesson of a course, and passed the
+test of every published chapter that has one, can claim a certificate on the study page, which then
+shows its code, also after a reload. The study page links to the chapter tests and shows which ones
+are still to pass. The grade on the certificate is the average of the best passing scores; without
+chapter tests there is no grade. A pass on an earlier version of a test counts. Progress is computed
+when the certificate is requested. A certificate that was already issued stays valid when lessons or
+tests are added later, and asking again returns the same one. Every course can give certificates,
+whoever created it.
 
 `GET /certificates/verify/{code}` is public and ignores letter case. It returns whether the
 certificate is valid or revoked, the course name and the issue date, and nothing about the student.
@@ -565,8 +569,7 @@ Codes are 16 random hexadecimal characters.
 Only admins can revoke a certificate. Deleting a course revokes all of its certificates. A student
 whose certificate was revoked cannot get a new one for that course: the request fails with `409`.
 
-**Gap.** The only criterion is 100% lesson progress. Whether quizzes or chapter tests must also be
-passed is still to be decided (#71). The web app has no page to verify a code, only the API does.
+**Gap.** The web app has no page to verify a code, only the API does.
 
 ---
 

@@ -140,6 +140,7 @@ describe('progress service', () => {
     completed_count: 2,
     updated_at: '2026-01-01T00:00:00',
     completed_lesson_ids: ['l1', 'l2'],
+    chapter_tests: [{ chapter_id: 'c1', title: 'Keys', score: null }],
   };
 
   it('maps every snake_case field to its camelCase counterpart', async () => {
@@ -153,6 +154,7 @@ describe('progress service', () => {
       completedCount: 2,
       updatedAt: '2026-01-01T00:00:00',
       completedLessonIds: ['l1', 'l2'],
+      chapterTests: [{ chapterId: 'c1', title: 'Keys', score: null }],
     });
   });
 

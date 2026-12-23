@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import type { ApiStudyResponse, StudyAction } from '@/lib/api/types';
@@ -174,6 +175,8 @@ export default function StudyPage() {
   );
 
   const qvacNotice = QVAC_NOTICES[qvacStatus];
+  const canClaimCertificate =
+    courseProgress?.percent === 100 && courseProgress.chapterTests.every((t) => t.score !== null);
 
   if (loading) {
     return (
@@ -230,6 +233,27 @@ export default function StudyPage() {
         </div>
       )}
 
+      {/* Chapter tests: the certificate needs all of them */}
+      {courseProgress && courseProgress.chapterTests.length > 0 && (
+        <nav
+          aria-label="Chapter tests"
+          className="flex-shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-6 py-2 b-thin-b bg-white text-[12px]"
+        >
+          <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-70">
+            Chapter tests
+          </span>
+          {courseProgress.chapterTests.map((test) => (
+            <Link
+              key={test.chapterId}
+              href={`/courses/${courseId}/chapters/${test.chapterId}/test`}
+              className="underline"
+            >
+              {test.title} ({test.score === null ? 'to pass' : `${test.score}%`})
+            </Link>
+          ))}
+        </nav>
+      )}
+
       {/* Badge notification */}
       {newBadges.length > 0 && (
         <div className="flex-shrink-0 flex items-center gap-3 px-6 py-2 b-thin-b bg-white">
@@ -244,8 +268,8 @@ export default function StudyPage() {
         </div>
       )}
 
-      {/* Certificate CTA — shown when course is 100% complete */}
-      {courseProgress?.percent === 100 && !certificate && (
+      {/* Certificate CTA — shown when the lessons and the chapter tests are done */}
+      {canClaimCertificate && !certificate && (
         <div className="flex-shrink-0 flex items-center gap-4 px-6 py-2.5 b-thin-b bg-white dark:bg-blue-dark/20">
           <svg className="w-4 h-4 flex-shrink-0 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 01-1.043 3.296 3.745 3.745 0 01-3.296 1.043A3.745 3.745 0 0112 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 01-3.296-1.043 3.745 3.745 0 01-1.043-3.296A3.745 3.745 0 013 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 011.043-3.296 3.746 3.746 0 013.296-1.043A3.746 3.746 0 0112 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 013.296 1.043 3.746 3.746 0 011.043 3.296A3.745 3.745 0 0121 12z" />
