@@ -197,6 +197,9 @@ def test_upload_tiny_file(client, db, auth_headers):
         ("notes.md", "application/octet-stream", "text/markdown"),
         ("notes.txt", "text/plain", "text/plain"),
         ("notes.txt", "application/octet-stream", "text/plain"),
+        # The extension picks the parser, so it also decides the served type.
+        ("notes.md", "application/pdf", "text/markdown"),
+        ("slides.pdf", "text/plain", "application/pdf"),
         (
             "notes.docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

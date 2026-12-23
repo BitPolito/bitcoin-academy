@@ -37,17 +37,17 @@ from app.schemas.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, CursorPage,
 
 router = APIRouter(prefix="/api", tags=["Documents"])
 
-_ALLOWED_MIME_TYPES = {
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-    "text/markdown",
-    "text/x-markdown",
+# The extension picks the parser, so it also decides the type stored and served.
+_MIME_BY_EXT = {
+    ".pdf": "application/pdf",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
 }
+_ALLOWED_MIME_TYPES = {*_MIME_BY_EXT.values(), "text/x-markdown"}
 # Browsers often report .md and .txt as octet-stream or leave the type empty
 _GENERIC_MIME_TYPES = {"", "application/octet-stream"}
-_TEXT_MIME_BY_EXT = {".md": "text/markdown", ".txt": "text/plain"}
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 _MAX_FILENAME_BYTES = 200  # file systems allow 255, and the document id is put in front
 
@@ -95,7 +95,7 @@ async def upload_document(
 ):
     ext = Path(file.filename or "").suffix.lower()
     content_type = file.content_type or ""
-    is_generic_text = ext in _TEXT_MIME_BY_EXT and content_type in _GENERIC_MIME_TYPES
+    is_generic_text = ext in (".md", ".txt") and content_type in _GENERIC_MIME_TYPES
     if ext not in SUPPORTED_EXTENSIONS or not (content_type in _ALLOWED_MIME_TYPES or is_generic_text):
         raise HTTPException(
             status_code=415,
@@ -121,7 +121,7 @@ async def upload_document(
         course_id=course_id,
         filename=filename,
         size=len(content),
-        mime_type=_TEXT_MIME_BY_EXT[ext] if is_generic_text else content_type,
+        mime_type=_MIME_BY_EXT[ext],
         document_type=document_type,
     )
 
