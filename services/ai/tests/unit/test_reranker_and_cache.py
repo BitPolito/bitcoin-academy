@@ -8,6 +8,7 @@ results when present. That is what is pinned here.
 Model and Redis backends are patched throughout: these tests must run in CI
 without downloading a cross-encoder or starting a Redis server.
 """
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -127,6 +128,36 @@ def test_both_backends_failing_preserves_the_input_order():
         result = reranker.rerank("query", chunks)
 
     assert [c.chunk_id for c in result] == ["c1", "c2"]
+
+
+def test_missing_flashrank_package_uses_the_cross_encoder(monkeypatch):
+    cross_encoder = MagicMock()
+    cross_encoder.predict.return_value = MagicMock(tolist=lambda: [0.2, 0.9])
+    monkeypatch.setitem(sys.modules, "flashrank", None)
+    monkeypatch.setitem(sys.modules, "sentence_transformers",
+                        MagicMock(CrossEncoder=MagicMock(return_value=cross_encoder)))
+
+    result = reranker.rerank("query", [_chunk("c1", "a"), _chunk("c2", "b")])
+
+    assert [c.chunk_id for c in result] == ["c2", "c1"]
+
+
+def test_missing_rerank_and_embedding_packages_keep_the_retrieval_order(monkeypatch):
+    for package in ("flashrank", "sentence_transformers", "fastembed"):
+        monkeypatch.setitem(sys.modules, package, None)
+    chunks = [_chunk("c1", "a", 0.9), _chunk("c2", "b", 0.8), _chunk("c3", "c", 0.7)]
+
+    result = reranker.mmr_select(reranker.rerank("query", chunks), top_k=2)
+
+    assert [c.chunk_id for c in result] == ["c1", "c2"]
+
+
+def test_equal_rerank_scores_keep_the_retrieval_order():
+    ranker = MagicMock()
+    ranker.rerank.return_value = [{"id": i, "score": 0.5} for i in (2, 0, 1)]
+    with patch.object(reranker, "_get_flashrank", return_value=ranker):
+        result = reranker.rerank("query", [_chunk(c, c) for c in ("c1", "c2", "c3")])
+    assert [c.chunk_id for c in result] == ["c1", "c2", "c3"]
 
 
 def test_backend_loading_is_attempted_only_once():
