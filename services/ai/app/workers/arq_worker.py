@@ -82,24 +82,29 @@ async def generate_course_content(
         )
 
 
-async def _heartbeat(ctx) -> None:
-    """Keep the queue's "in progress" mark of a job alive only while its worker is.
+async def heartbeat(ctx) -> None:
+    """Keep the queue's "in progress" mark of a job alive only while its process is.
 
     ARQ sets the mark once, for longer than the longest time limit, so the job of
     a killed worker would look busy until then.
     """
+    failing = False
     while True:
         try:
             await ctx["redis"].psetex(
                 in_progress_key_prefix + ctx["job_id"], int(4 * HEARTBEAT_SECONDS * 1000), b"1"
             )
+            failing = False
         except (RedisError, OSError) as exc:
-            logger.warning("Heartbeat of job %s failed: %s", ctx["job_id"], exc)
-        await asyncio.sleep(HEARTBEAT_SECONDS)
+            if not failing:
+                logger.warning("Heartbeat of job %s failed: %s", ctx["job_id"], exc)
+            failing = True
+        # After an outage the mark must be back before close_lost_runs looks twice.
+        await asyncio.sleep(min(HEARTBEAT_SECONDS, 0.5) if failing else HEARTBEAT_SECONDS)
 
 
 async def _start_heartbeat(ctx) -> None:
-    ctx["heartbeat"] = asyncio.create_task(_heartbeat(ctx))
+    ctx["heartbeat"] = asyncio.create_task(heartbeat(ctx))
 
 
 async def _stop_heartbeat(ctx) -> None:

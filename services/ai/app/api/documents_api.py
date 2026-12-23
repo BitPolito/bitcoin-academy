@@ -19,6 +19,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.api.background_jobs import enqueue_or_run
 from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
 from app.middleware.course_access import require_course_manager
@@ -161,25 +162,17 @@ async def upload_document(
         document_service.delete_document(db, doc.id)
         raise HTTPException(status_code=500, detail="Failed to save uploaded file.") from exc
 
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "ingest_document",
-            document_id=doc.id,
-            course_id=course_id,
-            filename=filename,
-            file_path=str(file_path),
-            material_type=document_type,
-        )
-    else:
-        background_tasks.add_task(
-            pipeline.run,
-            document_id=doc.id,
-            course_id=course_id,
-            filename=filename,
-            file_path=str(file_path),
-            material_type=document_type,
-        )
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "ingest_document",
+        pipeline.run,
+        document_id=doc.id,
+        course_id=course_id,
+        filename=filename,
+        file_path=str(file_path),
+        material_type=document_type,
+    )
     return doc
 
 
@@ -207,19 +200,14 @@ async def reindex_document(
             detail="JSONL index file not found. Re-upload the document to rebuild it.",
         )
 
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "reindex_document_qvac",
-            document_id=document_id,
-            course_id=doc.course_id,
-        )
-    else:
-        background_tasks.add_task(
-            pipeline.reindex_qvac,
-            document_id=document_id,
-            course_id=doc.course_id,
-        )
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "reindex_document_qvac",
+        pipeline.reindex_qvac,
+        document_id=document_id,
+        course_id=doc.course_id,
+    )
     return document_service.get_document(db, document_id)
 
 
@@ -248,25 +236,17 @@ async def retry_document(
 
     document_service.reset_status(db, document_id)
 
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "ingest_document",
-            document_id=doc.id,
-            course_id=doc.course_id,
-            filename=doc.filename,
-            file_path=str(file_path),
-            material_type=doc.document_type,
-        )
-    else:
-        background_tasks.add_task(
-            pipeline.run,
-            document_id=doc.id,
-            course_id=doc.course_id,
-            filename=doc.filename,
-            file_path=str(file_path),
-            material_type=doc.document_type,
-        )
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "ingest_document",
+        pipeline.run,
+        document_id=doc.id,
+        course_id=doc.course_id,
+        filename=doc.filename,
+        file_path=str(file_path),
+        material_type=doc.document_type,
+    )
     return document_service.get_document(db, document_id)
 
 

@@ -109,8 +109,9 @@ def _call(client, method, path, ids, headers, kwargs):
 def test_matrix_covers_every_guarded_endpoint():
     guarded = {
         (method, route.path)
-        for module in pkgutil.iter_modules(api.__path__, "app.api.")
-        for route in importlib.import_module(module.name).router.routes
+        for info in pkgutil.iter_modules(api.__path__, "app.api.")
+        if hasattr(module := importlib.import_module(info.name), "router")
+        for route in module.router.routes
         for method in route.methods
         if any(d.call is require_course_manager for d in route.dependant.dependencies)
     }

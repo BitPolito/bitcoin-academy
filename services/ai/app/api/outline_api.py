@@ -13,6 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Path, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.api.background_jobs import enqueue_or_run
 from app.core.errors import NotFoundError, ValidationError_
 from app.core.rate_limit import limiter
 from app.db.models import (
@@ -192,18 +193,17 @@ async def generate_outline(
         prompt_version=OUTLINE_PROMPT_VERSION,
         options_json=json.dumps(body.options) if body.options else None,
     )
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    await generation_run_service.start_run(db, run, arq_pool)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "generate_course_outline",
-            course_id=course_id,
-            doc_ids=doc_ids,
-            run_id=run.id,
-            _job_id=run.id,
-        )
-    else:
-        background_tasks.add_task(_run_outline_bg, course_id, doc_ids, run.id)
+    await generation_run_service.start_run(db, run, getattr(request.app.state, "arq_pool", None))
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "generate_course_outline",
+        _run_outline_bg,
+        course_id=course_id,
+        doc_ids=doc_ids,
+        run_id=run.id,
+        job_id=run.id,
+    )
 
     return {"run_id": run.id, "status": run.status}
 

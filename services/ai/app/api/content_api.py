@@ -15,6 +15,7 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Request
 from sqlalchemy.orm import Session
 
+from app.api.background_jobs import enqueue_or_run
 from app.core.errors import NotFoundError, ValidationError_
 from app.core.rate_limit import limiter
 from app.db.models import (
@@ -214,18 +215,17 @@ async def generate_content(
         status=GenerationRunStatus.QUEUED,
         prompt_version=lesson_service.CONTENT_PROMPT_VERSION,
     )
-    arq_pool = getattr(request.app.state, "arq_pool", None)
-    await generation_run_service.start_run(db, run, arq_pool)
-    if arq_pool is not None:
-        await arq_pool.enqueue_job(
-            "generate_course_content",
-            course_id=course_id,
-            run_id=run.id,
-            lesson_ids=body.lesson_ids,
-            _job_id=run.id,
-        )
-    else:
-        background_tasks.add_task(_run_content_bg, course_id, run.id, body.lesson_ids)
+    await generation_run_service.start_run(db, run, getattr(request.app.state, "arq_pool", None))
+    await enqueue_or_run(
+        request,
+        background_tasks,
+        "generate_course_content",
+        _run_content_bg,
+        course_id=course_id,
+        run_id=run.id,
+        lesson_ids=body.lesson_ids,
+        job_id=run.id,
+    )
 
     return {"run_id": run.id, "status": run.status, "draft_lessons": draft_count}
 
