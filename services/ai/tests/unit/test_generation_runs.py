@@ -280,3 +280,20 @@ async def test_a_cancelled_content_run_is_not_left_running(db, course):
     with pytest.raises(asyncio.CancelledError):
         await _generate_content(db, asyncio.CancelledError())
     assert db.get(GenerationRun, "run").status == GenerationRunStatus.ERROR
+
+
+async def test_a_lesson_deleted_during_the_run_does_not_stop_the_others(db, course):
+    """Regenerating the outline, or a reviewer, can delete lessons meanwhile."""
+    def delete_next_lesson(*_args, **_kwargs):
+        apply_action(db, "c", OutlineActionBody(action="delete_lesson", lesson_id="l2"))
+        return _CONTENT
+
+    answers = iter([delete_next_lesson, lambda *a, **k: _PASS])
+    with patch("app.services.lesson_service.generate_json",
+               AsyncMock(side_effect=lambda *a, **k: next(answers)(*a, **k))), \
+         patch("app.services.quiz_generation.quiz_harness.run", AsyncMock(return_value=_NO_QUIZ)):
+        await lesson_service.generate_course_content(course_id="c", db=db, run_id="run")
+
+    db.expire_all()
+    assert db.get(GenerationRun, "run").status == GenerationRunStatus.DONE
+    assert db.get(Lesson, "l1").status == "published"

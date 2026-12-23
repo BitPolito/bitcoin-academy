@@ -281,12 +281,13 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
 
     Returns the final lesson status: "published", "needs_review", or "skipped".
     The lesson is skipped if:
-      - it has no source refs (can't generate grounded content)
+      - it no longer exists
       - its content_hash is unchanged (already generated from the same sources)
     """
     lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
     if lesson is None:
-        raise ValueError(f"Lesson {lesson_id} not found")
+        logger.info("lesson %s: deleted since the run started — skipping", lesson_id)
+        return "skipped"
 
     # ---- Cache check ----
     current_hash = compute_content_hash(lesson)
@@ -441,15 +442,17 @@ async def generate_course_content(
         _update_run(run, db, GenerationRunStatus.ERROR, error="No draft lessons found for this course")
         return
 
-    total = len(lessons)
+    # Plain IDs: a lesson deleted during the run cannot be read from its row any more.
+    pending_ids = [lesson.id for lesson in lessons]
+    total = len(pending_ids)
     published = 0
     needs_review = 0
     skipped = 0
 
-    for idx, lesson in enumerate(lessons):
+    for idx, lesson_id in enumerate(pending_ids):
         _update_run(run, db, GenerationRunStatus.RUNNING, f"lesson_{idx + 1}/{total}")
         try:
-            result = await process_lesson(lesson.id, db)
+            result = await process_lesson(lesson_id, db)
             if result == "published":
                 published += 1
             elif result == "needs_review":
@@ -460,7 +463,7 @@ async def generate_course_content(
             _update_run(run, db, GenerationRunStatus.ERROR, error=f"LLM disabled: {exc}")
             return
         except Exception as exc:
-            logger.exception("lesson %s: unexpected error", lesson.id)
+            logger.exception("lesson %s: unexpected error", lesson_id)
             _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
             return
 
