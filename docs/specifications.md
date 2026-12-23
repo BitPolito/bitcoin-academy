@@ -192,7 +192,8 @@ objects carrying document, page, slide and section. The UI renders citation card
 that navigates to the originating passage.
 PowerPoint citation links open passages from the cited slide, even when the slide is outside
 the initial document preview sample. Older PowerPoint links using a page parameter also
-resolve by slide number.
+resolve by slide number. The "Chunks" view of a PDF works the same way: it
+shows the passages of the cited page, or says that the page has no extracted text.
 
 Original uploads are retained after ingestion until their document or course is
 deleted. PDF previews fetch the source with the signed-in user's bearer token and
