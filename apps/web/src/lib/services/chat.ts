@@ -39,6 +39,7 @@ export async function sendChatMessageStream(
   onCitations: (citations: Citation[]) => void,
   accessToken?: string,
   history?: HistoryEntry[],
+  signal?: AbortSignal,
 ): Promise<void> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
@@ -47,6 +48,7 @@ export async function sendChatMessageStream(
     method: 'POST',
     headers,
     body: JSON.stringify({ message, history: history ?? [] }),
+    signal,
   });
 
   if (!response.ok || !response.body) {

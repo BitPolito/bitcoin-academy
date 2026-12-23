@@ -144,6 +144,7 @@ describe('OutputPane', () => {
         expect.any(Function),
         'tok',
         expect.any(Array),
+        expect.any(AbortSignal),
       );
     });
 
@@ -162,6 +163,7 @@ describe('OutputPane', () => {
         expect.any(Function),
         'my-token',
         expect.any(Array),
+        expect.any(AbortSignal),
       );
     });
   });
@@ -300,7 +302,7 @@ describe('OutputPane', () => {
       fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Different question' } });
       fireEvent.click(screen.getByRole('button', { name: /retry/i }));
       await waitFor(() => expect(screen.getByText('Complete answer')).toBeInTheDocument());
-      expect(mockStudyStream).toHaveBeenLastCalledWith('course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false);
+      expect(mockStudyStream).toHaveBeenLastCalledWith('course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false, expect.any(AbortSignal));
       expect(onActionResult).toHaveBeenCalledTimes(1);
       expect(mockSend).not.toHaveBeenCalled();
     });
@@ -368,7 +370,7 @@ describe('OutputPane', () => {
         expect(await screen.findByText('Preparing practice questions…')).toBeInTheDocument();
         expect(screen.queryByText(hiddenAnswer, { exact: false })).not.toBeInTheDocument();
         expect(mockStudyStream).toHaveBeenCalledWith(
-          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false,
+          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false, expect.any(AbortSignal),
         );
         expect(sendStudyAction).not.toHaveBeenCalled();
         finish();

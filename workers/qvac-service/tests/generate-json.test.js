@@ -18,7 +18,7 @@ let completionCalls = [];
 const mockCompletion = mock.fn((params) => {
   completionCalls.push(structuredClone(params.history));
   const next = completionOutputs.shift() ?? "";
-  return { text: Promise.resolve(next) };
+  return { tokenStream: (async function* () { yield next; })(), final: Promise.resolve({}) };
 });
 
 await mock.module("@qvac/sdk", {

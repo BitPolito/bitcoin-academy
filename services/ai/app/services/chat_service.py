@@ -56,7 +56,7 @@ _DEFAULT_QVAC_URL = settings.QVAC_SERVICE_URL
 _RETRIEVAL_DOWN_ANSWER = "Il servizio di ricerca non è disponibile. Riprova tra qualche istante."
 _MODELS_NOT_READY_ANSWER = "I modelli AI non sono ancora pronti. Riprova tra qualche minuto."
 
-_client = httpx.AsyncClient(base_url=_DEFAULT_QVAC_URL, timeout=60.0)
+_client = qvac_router.generation_client(_DEFAULT_QVAC_URL)
 _routed_clients: Dict[str, httpx.AsyncClient] = {}
 
 
@@ -65,7 +65,7 @@ def _client_for(base_url: str) -> httpx.AsyncClient:
         return _client
     client = _routed_clients.get(base_url)
     if client is None:
-        client = httpx.AsyncClient(base_url=base_url, timeout=60.0)
+        client = qvac_router.generation_client(base_url)
         _routed_clients[base_url] = client
     return client
 
@@ -286,7 +286,6 @@ async def stream_answer(
         async with stream_client.stream(
             "POST", "/stream",
             json={"question": question, "context": context_blocks},
-            timeout=120.0,
         ) as stream_resp:
             stream_resp.raise_for_status()
             async for line in stream_resp.aiter_lines():

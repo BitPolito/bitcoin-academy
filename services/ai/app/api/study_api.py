@@ -1,12 +1,17 @@
 """Study API — action-aware RAG endpoints."""
 import asyncio
 import json
+import logging
 from typing import List
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
 
+from app.core.disconnect import until_disconnect
+from app.core.errors import ExternalServiceError, NotFoundError
 from app.core.rate_limit import limiter
+from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
 from app.schemas.study_schemas import (
     STUDY_ACTION_REGISTRY,
@@ -16,13 +21,27 @@ from app.schemas.study_schemas import (
     StudyDispatchRequest,
     StudyDispatchResponse,
 )
-from app.services import study_service
+from app.services import course_service, study_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["Study"])
 
 # Keepalive interval for SSE streams: emit a comment line if no token arrives within
 # this many seconds. Prevents nginx/CloudFlare from closing idle connections (default 60 s).
 _SSE_KEEPALIVE_INTERVAL = 15.0
+
+
+def existing_course(
+    course_id: str = Path(..., description="Course whose documents to search"),
+    db: Session = Depends(get_db),
+) -> str:
+    """Unknown courses answer 404: the id selects the vector workspace and the cached answers."""
+    course = course_service.get_course(db, course_id)
+    db.close()  # an answer can stream for minutes: do not hold a connection meanwhile
+    if course is None:
+        raise NotFoundError(resource="Course", identifier=course_id)
+    return course_id
 
 
 @router.post(
@@ -41,15 +60,15 @@ _SSE_KEEPALIVE_INTERVAL = 15.0
 async def study(
     request: Request,
     body: StudyDispatchRequest,
-    course_id: str = Path(..., description="Course whose documents to search"),
     _current_user: CurrentUser = Depends(get_current_user),
+    course_id: str = Depends(existing_course),
 ) -> StudyDispatchResponse:
-    result = await study_service.dispatch(
+    result = await until_disconnect(request, study_service.dispatch(
         question=body.query,
         course_id=course_id,
         action=body.action,
         rag_only=body.rag_only,
-    )
+    ))
     return StudyDispatchResponse(
         answer=result.answer,
         citations=[
@@ -91,8 +110,8 @@ async def study(
 async def study_stream(
     request: Request,
     body: StudyDispatchRequest,
-    course_id: str = Path(..., description="Course whose documents to search"),
     _current_user: CurrentUser = Depends(get_current_user),
+    course_id: str = Depends(existing_course),
 ) -> StreamingResponse:
     async def _event_generator():
         # Drive the async generator manually so we can interleave keepalive comments
@@ -130,15 +149,17 @@ async def study_stream(
                 finally:
                     pending = None
                 yield f"data: {_sse_encode(chunk)}\n\n"
-        except Exception as exc:
-            yield f"data: {_sse_encode('[ERROR] ' + str(exc))}\n\n"
+        except ExternalServiceError as exc:
+            yield f"data: {_sse_encode('[ERROR] ' + exc.message)}\n\n"
+        except Exception:
+            logger.exception("Study stream failed for course %s", course_id)
+            yield f"data: {_sse_encode('[ERROR] The answer could not be completed. Please retry.')}\n\n"
         finally:
             if pending is not None:
                 pending.cancel()
-                try:
-                    await pending
-                except (asyncio.CancelledError, StopAsyncIteration, Exception):
-                    pass
+                # Not `await pending`: when the client leaves, this task is cancelled
+                # again, which would cancel pending too, before it closes its connection.
+                await asyncio.wait({pending})
             await gen.aclose()
         yield "data: [DONE]\n\n"
 

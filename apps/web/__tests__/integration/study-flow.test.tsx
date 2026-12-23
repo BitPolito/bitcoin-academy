@@ -278,6 +278,7 @@ describe('Study Flow Integration', () => {
           expect.any(Function),
           'test-token',
           expect.any(Array),
+          expect.any(AbortSignal),
         );
       });
     });

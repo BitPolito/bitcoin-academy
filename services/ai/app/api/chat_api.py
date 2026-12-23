@@ -4,16 +4,15 @@ import json
 import logging
 from typing import AsyncGenerator, List
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
 
-from app.core.errors import NotFoundError
+from app.api.study_api import existing_course
+from app.core.disconnect import until_disconnect
 from app.core.rate_limit import limiter
-from app.db.session import get_db
 from app.middleware.auth import CurrentUser, get_current_user
-from app.services import chat_service, course_service
+from app.services import chat_service
 
 logger = logging.getLogger(__name__)
 
@@ -61,18 +60,6 @@ class ChatResponse(BaseModel):
     retrieval_used: bool
 
 
-def _existing_course(
-    course_id: str = Path(..., description="Course whose documents to search"),
-    db: Session = Depends(get_db),
-) -> str:
-    """The id selects the vector workspace and the cached answers, so it must be a real one."""
-    course = course_service.get_course(db, course_id)
-    db.close()  # an answer can stream for minutes: do not hold a connection meanwhile
-    if course is None:
-        raise NotFoundError(resource="Course", identifier=course_id)
-    return course_id
-
-
 # ---------------------------------------------------------------------------
 # Endpoint
 # ---------------------------------------------------------------------------
@@ -92,10 +79,12 @@ async def chat(
     request: Request,
     body: ChatRequest,
     _current_user: CurrentUser = Depends(get_current_user),
-    course_id: str = Depends(_existing_course),
+    course_id: str = Depends(existing_course),
 ) -> ChatResponse:
     history = [{"role": h.role, "content": h.content} for h in body.history]
-    result = await chat_service.answer(question=body.message, course_id=course_id, history=history)
+    result = await until_disconnect(
+        request, chat_service.answer(question=body.message, course_id=course_id, history=history)
+    )
     return ChatResponse(
         answer=result.answer,
         citations=[
@@ -129,7 +118,7 @@ async def chat_stream(
     request: Request,
     body: ChatRequest,
     _current_user: CurrentUser = Depends(get_current_user),
-    course_id: str = Depends(_existing_course),
+    course_id: str = Depends(existing_course),
 ) -> StreamingResponse:
     history = [{"role": h.role, "content": h.content} for h in body.history]
 
