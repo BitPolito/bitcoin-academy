@@ -37,6 +37,9 @@ def _clean_answer(text: str) -> str:
     return text if text else "Risposta non disponibile."
 
 
+# Same wording as the study stream; the client shows it below the partial answer.
+INTERRUPTED = "[ERROR] Answer interrupted. Please retry."
+
 # RAG_MAX_CONTEXT_TOKENS: rough token budget (words × 1.3) for context blocks.
 _MAX_CONTEXT_TOKENS = int(os.getenv("RAG_MAX_CONTEXT_TOKENS", "6000"))
 

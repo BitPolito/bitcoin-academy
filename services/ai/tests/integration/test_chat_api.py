@@ -442,3 +442,45 @@ def test_chat_stream_uses_the_buffered_answer_when_streaming_is_down(client, db)
     frames, _ = _stream(client, db, connect_error=httpx.ConnectError("refused"), generate="Whole answer.")
     assert json.loads(frames[0]) == "Whole answer."
     assert frames[-1] == "[DONE]"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("error", [RuntimeError("db-host:5432"), TimeoutError("db-host:5432")])
+def test_unexpected_error_ends_the_chat_stream_with_an_error_frame(client, db, error):
+    async def broken(**kwargs):
+        yield "Half"
+        raise error
+
+    with patch("app.services.chat_service.stream_answer", broken):
+        frames, _ = _stream(client, db)
+
+    assert [json.loads(f) for f in frames[:-1]] == [
+        "Half", "[ERROR] Answer interrupted. Please retry.",
+    ]
+    assert frames[-1] == "[DONE]"
+
+
+@pytest.mark.integration
+async def test_closing_the_page_stops_the_answer(db, monkeypatch):
+    """Otherwise the model keeps generating for a reader who has left."""
+    stopped = asyncio.Event()
+
+    async def slow(**kwargs):
+        try:
+            yield "First"
+            await asyncio.sleep(60)
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr("app.services.chat_service.stream_answer", slow)
+    monkeypatch.setattr("app.api.chat_api._HEARTBEAT_INTERVAL", 0.01)
+    response = await chat_stream.__wrapped__(
+        request=None, body=ChatRequest(message="What is Bitcoin?"), course_id="c"
+    )
+    events = response.body_iterator
+    assert await anext(events) == 'data: "First"\n\n'
+    assert await anext(events) == ": keep-alive\n\n"
+
+    await events.aclose()
+
+    assert stopped.is_set()
