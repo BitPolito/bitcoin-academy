@@ -228,7 +228,7 @@ jobs:
         run: docker build -t bitcoin-academy-qvac:ci ./workers/qvac-service
 
       - name: Smoke test QVAC container
-        # The server listens only after loading its models, so this also waits
+        # /health answers 503 until the models are loaded, so this also waits
         # for the embedding model download (~670 MB). The LLM is disabled to keep
         # the download small; the native runtime still loads, which is what this
         # step guards (missing shared library, wrong libc, illegal instruction).
@@ -240,6 +240,9 @@ jobs:
             fi
             if [ "$(docker inspect -f '{{.State.Running}}' qvac-smoke)" != "true" ]; then
               echo "QVAC container exited during startup"; docker logs qvac-smoke; exit 1
+            fi
+            if curl -s http://localhost:3001/health | grep -q '"status":"failed"'; then
+              echo "QVAC failed to load a model"; docker logs qvac-smoke; exit 1
             fi
             sleep 5
           done

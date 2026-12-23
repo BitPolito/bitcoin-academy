@@ -125,7 +125,10 @@ async def generate_json(
             continue
 
         if resp.status_code == 503:
-            raise LlmDisabledError(resp.json().get("error", "LLM disabled"))
+            error = resp.json()
+            if error.get("code") == "MODELS_NOT_READY":
+                raise httpx.HTTPStatusError(error["error"], request=resp.request, response=resp)
+            raise LlmDisabledError(error.get("error", "LLM disabled"))
         if resp.status_code == 422:
             body = resp.json()
             raise StructuredGenerationError(

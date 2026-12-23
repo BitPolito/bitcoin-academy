@@ -1075,7 +1075,8 @@ def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str
     """POST the JSONL path to QVAC for embedding + HyperDB indexing.
 
     Returns the document's indexing_status: "indexed" on success,
-    "qvac_pending" when QVAC is unreachable (BM25-only until a reindex),
+    "qvac_pending" when QVAC is unreachable or its models are not ready
+    (BM25-only until a reindex),
     "qvac_failed" when QVAC rejected the batch.
     Timeout configurable via QVAC_INGEST_TIMEOUT env (default 300s).
     """
@@ -1091,6 +1092,9 @@ def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str
             logger.info("QVAC ingest accepted — workspace '%s', status %d", workspace, resp.status_code)
             return "indexed"
     except httpx.HTTPStatusError as exc:
+        if qvac_router.models_not_ready(exc):
+            logger.warning("QVAC models are not ready, skipping QVAC ingest: %s", exc)
+            return "qvac_pending"
         logger.error("QVAC rejected the ingest for workspace '%s': %s", workspace, exc)
         return "qvac_failed"
     except httpx.HTTPError as exc:
