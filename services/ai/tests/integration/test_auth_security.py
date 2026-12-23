@@ -313,6 +313,33 @@ class TestTokenLifecycle:
             f"(status {response.status_code})."
         )
 
+    def test_logout_ends_the_whole_session_and_no_other(self):
+        first = _register("locktest@example.com")["tokens"]
+        other = client.post(
+            "/api/auth/login",
+            json={"email": "locktest@example.com", "password": VALID_PASSWORD},
+        ).json()["tokens"]
+        renewed = client.post(
+            "/api/auth/refresh", json={"refresh_token": first["refresh_token"]}
+        ).json()
+
+        def me(tokens: dict) -> int:
+            headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+            return client.get("/api/auth/me", headers=headers).status_code
+
+        logout = client.post(
+            "/api/auth/logout",
+            headers={"Authorization": f"Bearer {renewed['access_token']}"},
+        )
+
+        assert logout.status_code == 200, logout.text
+        assert (me(first), me(renewed), me(other)) == (401, 401, 200)
+        for tokens, expected in ((first, 401), (renewed, 401), (other, 200)):
+            refreshed = client.post(
+                "/api/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+            )
+            assert refreshed.status_code == expected
+
     def test_logout_revokes_the_refresh_token(self):
         """The point of logout: the refresh token must stop working."""
         registered = _register("locktest@example.com")

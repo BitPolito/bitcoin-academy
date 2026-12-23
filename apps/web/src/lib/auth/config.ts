@@ -143,6 +143,18 @@ export const authOptions: AuthOptions = {
       return session;
     },
   },
+  events: {
+    // NextAuth only drops its cookie: the API has to end the session itself.
+    async signOut({ token }) {
+      const isExpired = Date.now() >= (token.accessTokenExpires ?? 0);
+      const { accessToken } = isExpired ? await refreshAccessTokenSingleFlight(token) : token;
+      await fetch(`${API_BASE_URL}/auth/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+    },
+  },
   pages: {
     signIn: '/login',
     error: '/login',
