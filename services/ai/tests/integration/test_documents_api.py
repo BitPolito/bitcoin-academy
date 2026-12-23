@@ -11,6 +11,7 @@ The pipeline background task is patched so tests remain fast and deterministic.
 Real file bytes from docs/src/ are used for the upload payload.
 """
 import io
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -55,7 +56,7 @@ def _upload(client, headers, course_id: str, filename: str = "a.pdf", content_ty
     """Send the file name byte for byte: a test client would escape it."""
     body = (
         f'--b\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-        f"Content-Type: {content_type}\r\n\r\ncontent\r\n--b--\r\n"
+        f"Content-Type: {content_type}\r\n\r\n%PDF-1.4 content\r\n--b--\r\n"
     ).encode()
     with patch("app.workers.pipeline.run"):
         return client.post(
@@ -63,6 +64,23 @@ def _upload(client, headers, course_id: str, filename: str = "a.pdf", content_ty
             content=body,
             headers={**headers, "Content-Type": "multipart/form-data; boundary=b"},
         )
+
+
+def _office_file(folder: str) -> bytes:
+    """The least that makes a file a Word ("word") or PowerPoint ("ppt") document."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(f"{folder}/main.xml", "<x/>")
+    return buffer.getvalue()
+
+
+_CONTENT = {
+    "pdf": b"%PDF-1.4 content",
+    "docx": _office_file("word"),
+    "pptx": _office_file("ppt"),
+    "md": b"# Title\n\nBody text.",
+    "txt": b"Body text.",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +232,7 @@ def test_upload_accepts_text_and_docx(client, db, auth_headers, filename, conten
         resp = client.post(
             f"/api/courses/{course.id}/documents",
             headers=auth_headers,
-            files={"file": (filename, b"# Title\n\nBody text.", content_type)},
+            files={"file": (filename, _CONTENT[filename.rsplit(".")[-1]], content_type)},
         )
 
     assert resp.status_code == 201
@@ -244,6 +262,60 @@ def test_upload_rejects_unsupported_formats_with_415(client, db, auth_headers, f
     assert resp.status_code == 415
     assert "MD, TXT" in resp.json()["error"]["message"]
     mock_run.assert_not_called()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("extension", list(_CONTENT))
+@pytest.mark.parametrize("content", [
+    *(pytest.param(content, id=f"content of {name}") for name, content in _CONTENT.items()),
+    pytest.param(b"\r\n%PDF-1.4 content", id="pdf after a blank line"),
+    pytest.param("caff\u00e8".encode(), id="accented text"),
+    pytest.param("caff\u00e8".encode("utf-16"), id="utf-16 text"),
+    pytest.param(_CONTENT["docx"][:20], id="cut docx"),
+    pytest.param(b"\x89PNG\r\n\x1a\n\0\0", id="image"),
+])
+def test_upload_accepts_only_content_that_fits_the_extension(
+    client, db, auth_headers, uploads, request, extension, content
+):
+    """The parser would fail on it later, after the upload looked fine."""
+    course, _ = make_course_with_lessons(db)
+    case = request.node.callspec.id
+    fits = {
+        "pdf": ("content of pdf", "pdf after a blank line"),
+        "docx": ("content of docx",),
+        "pptx": ("content of pptx",),
+    }.get(extension, ("content of md", "content of txt", "accented text"))
+
+    with patch("app.workers.pipeline.run") as run:
+        response = client.post(
+            f"/api/courses/{course.id}/documents",
+            headers=auth_headers,
+            files={"file": (f"a.{extension}", content, documents_api._MIME_BY_EXT[f".{extension}"])},
+        )
+
+    accepted = case.startswith(tuple(fits))
+    assert response.status_code == (201 if accepted else 415)
+    assert run.called is accepted
+    assert db.query(CourseDocument).count() == accepted
+    if not accepted:
+        assert extension.upper() in response.json()["error"]["message"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("extension", list(_CONTENT))
+@pytest.mark.parametrize("content", [b"", b" \r\n\t"])
+def test_upload_refuses_an_empty_file(client, db, auth_headers, uploads, extension, content):
+    course, _ = make_course_with_lessons(db)
+
+    response = client.post(
+        f"/api/courses/{course.id}/documents",
+        headers=auth_headers,
+        files={"file": (f"a.{extension}", content, documents_api._MIME_BY_EXT[f".{extension}"])},
+    )
+
+    assert response.status_code == 422
+    assert "empty" in response.json()["error"]["message"]
+    assert db.query(CourseDocument).count() == 0
 
 
 @pytest.mark.integration
@@ -299,7 +371,7 @@ def test_uploaded_file_name_is_made_safe_and_can_be_downloaded(
     assert files == [uploads / course.id / f"{doc['id']}_{stored}"]
     download = client.get(f"/api/documents/{doc['id']}/file", headers=auth_headers)
     assert download.status_code == 200
-    assert download.content == b"content"
+    assert download.content == b"%PDF-1.4 content"
     assert download.headers["content-disposition"].startswith("inline;")
 
 

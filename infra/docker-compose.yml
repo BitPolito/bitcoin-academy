@@ -100,6 +100,8 @@ services:
       - SECRET_KEY=${SECRET_KEY:-CHANGE-ME-INSECURE-DEFAULT-32-CHARS!!}
       - ENVIRONMENT=${ENVIRONMENT:-production}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      # localhost is the health check below, api is the web container.
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost},localhost,api
       - QVAC_SERVICE_URL=http://qvac:3001
       - QVAC_INGEST_DIR=/qvac_ingest
       - REDIS_URL=redis://redis:6379/0

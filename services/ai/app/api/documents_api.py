@@ -1,4 +1,6 @@
 """Documents API controller - upload, list, status, detail, preview, retry."""
+import io
+import zipfile
 from pathlib import Path
 from typing import List
 
@@ -48,8 +50,24 @@ _MIME_BY_EXT = {
 _ALLOWED_MIME_TYPES = {*_MIME_BY_EXT.values(), "text/x-markdown"}
 # Browsers often report .md and .txt as octet-stream or leave the type empty
 _GENERIC_MIME_TYPES = {"", "application/octet-stream"}
+# An Office file is a ZIP archive; the folder inside tells Word from PowerPoint.
+_OFFICE_FOLDER_BY_EXT = {".docx": "word/", ".pptx": "ppt/"}
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 _MAX_FILENAME_BYTES = 200  # file systems allow 255, and the document id is put in front
+
+
+def _content_fits(ext: str, content: bytes) -> bool:
+    """Whether a file is what its extension says, as far as its signature tells."""
+    if ext == ".pdf":
+        return b"%PDF" in content[:1024]  # PDF readers accept other bytes before the header
+    if ext in _OFFICE_FOLDER_BY_EXT:
+        try:
+            names = zipfile.ZipFile(io.BytesIO(content)).namelist()
+        except (zipfile.BadZipFile, NotImplementedError, ValueError):
+            return False
+        return any(name.startswith(_OFFICE_FOLDER_BY_EXT[ext]) for name in names)
+    # Text has no signature. The parser reads UTF-8, where a zero byte means a binary or UTF-16 file.
+    return b"\0" not in content and not content.lstrip().startswith(b"%PDF")
 
 
 @router.get(
@@ -109,6 +127,14 @@ async def upload_document(
     content = await file.read(_MAX_UPLOAD_BYTES + 1)
     if len(content) > _MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds the 50 MB size limit.")
+    if not content.strip():
+        raise HTTPException(status_code=422, detail="The file is empty.")
+    if not _content_fits(ext, content):
+        hint = " saved as UTF-8" if ext in (".md", ".txt") else ""
+        raise HTTPException(
+            status_code=415,
+            detail=f"The content of this file is not a valid {ext[1:].upper()} document{hint}.",
+        )
 
     # Browsers on Windows can send a path; control characters break the file system.
     filename = Path((file.filename or "upload").replace("\\", "/")).name
