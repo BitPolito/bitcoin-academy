@@ -101,7 +101,10 @@ export default function StudyPage() {
         ]);
         setCourse(courseData);
         setLessons(lessonsData);
-        if (lessonsData.length > 0) setSelectedLesson(lessonsData[0]);
+        // A renewed token loads the page again: keep the place of the student.
+        setSelectedLesson(
+          (current) => lessonsData.find((l) => l.id === current?.id) ?? lessonsData[0] ?? null,
+        );
         setHasIndexedDocs(docs.some((d) => d.status === 'ready'));
       } catch {
         // empty state shown in SourcePane
