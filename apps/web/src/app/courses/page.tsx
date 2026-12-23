@@ -12,6 +12,7 @@ import {
 import { getDocumentListRows } from '@/lib/api/documents';
 import { CourseCard } from '@/components/courses/CourseCard';
 import { CreateCourseModal } from '@/components/courses/CreateCourseModal';
+import { useToast } from '@/components/ui/Toast';
 
 type Filter = 'all';
 
@@ -52,6 +53,7 @@ export default function CoursesPage() {
   const { data: session, status } = useSession();
   const token = session?.user?.accessToken;
   const router = useRouter();
+  const { showToast } = useToast();
   const [courses, setCourses] = useState<Course[]>([]);
   const [docStats, setDocStats] = useState<Record<string | number, DocStats>>({});
   const [globalStats, setGlobalStats] = useState({ docs: 0, indexed: 0, processing: 0 });
@@ -111,8 +113,8 @@ export default function CoursesPage() {
         processing: current.processing + totals.processing,
       }));
       setNextCursor(page.next_cursor);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load more courses');
+    } catch {
+      showToast('Could not load more courses. Try again.', 'err');
     } finally {
       setLoadingMore(false);
     }

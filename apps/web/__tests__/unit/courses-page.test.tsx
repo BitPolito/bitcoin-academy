@@ -104,6 +104,16 @@ describe('more courses than one page', () => {
     expect(screen.queryByText('Load more courses')).not.toBeInTheDocument();
   });
 
+  it('keeps the loaded courses when the next page fails', async () => {
+    mockCourses.mockRejectedValueOnce(new Error('down'));
+    render(<CoursesPage />);
+    fireEvent.click(await screen.findByText('Load more courses'));
+
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.any(String), 'err'));
+    expect(screen.getByRole('heading', { name: 'Course 1' })).toBeInTheDocument();
+    expect(screen.getByText('Load more courses')).toBeEnabled();
+  });
+
   it('keeps the loaded pages when the browser checks the session again', async () => {
     mockCourses.mockResolvedValueOnce(page([2]));
     const { rerender } = render(<CoursesPage />);
