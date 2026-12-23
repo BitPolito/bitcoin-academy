@@ -268,6 +268,22 @@ class TestTokenLifecycle:
             f"(status {reused.status_code})."
         )
 
+    def test_logout_with_unsigned_token_does_not_revoke_other_sessions(self):
+        """Logout must only revoke tokens it can verify, never a shared prefix."""
+        victim_access = _register("victim@example.com")["tokens"]["access_token"]
+        caller_access = _register("caller@example.com")["tokens"]["access_token"]
+        unsigned = victim_access.split(".")[0] + ".e30.invalid-signature"
+
+        logout = client.post(
+            "/api/auth/logout",
+            headers={"Authorization": f"Bearer {caller_access}"},
+            json={"refresh_token": unsigned},
+        )
+        assert logout.status_code == 200, logout.text
+
+        me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {victim_access}"})
+        assert me.status_code == 200, me.text
+
     def test_garbage_refresh_token_is_rejected(self):
         assert client.post(
             "/api/auth/refresh", json={"refresh_token": "not-a-jwt"}
