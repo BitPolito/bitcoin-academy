@@ -4,6 +4,7 @@ import traceback
 from typing import Any, Dict, Optional, Union
 
 from fastapi import Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
@@ -298,6 +299,19 @@ async def validation_exception_handler(
     )
 
 
+async def request_validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    """FastAPI's default 422 body, minus the rejected input, which can be a password."""
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+        },
+    )
+
+
 async def sqlalchemy_exception_handler(
     request: Request,
     exc: SQLAlchemyError,
@@ -433,6 +447,9 @@ def register_exception_handlers(app: Any) -> None:
 
     # Pydantic validation errors
     app.add_exception_handler(ValidationError, validation_exception_handler)
+
+    # Request body, path and query validation errors
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
 
     # SQLAlchemy database errors
     app.add_exception_handler(SQLAlchemyError, sqlalchemy_exception_handler)

@@ -173,6 +173,16 @@ class TestCredentialDisclosure:
         assert "password_hash" not in body
         assert VALID_PASSWORD not in body
 
+    def test_validation_errors_do_not_send_the_password_back(self):
+        weak = "WeakPassword-without-digit"
+        response = client.post(
+            "/api/auth/register", json={"email": "weak@example.com", "password": weak}
+        )
+        assert response.status_code == 422
+        assert weak not in response.text
+        # The sign-up form shows these messages to the user.
+        assert "digit" in response.json()["detail"][0]["msg"]
+
     def test_two_simultaneous_registrations_report_a_conflict(self, monkeypatch):
         """Both requests pass the existence check; the unique index stops the second."""
         _register("race@example.com")
