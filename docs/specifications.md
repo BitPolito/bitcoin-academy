@@ -128,7 +128,9 @@ Both the study actions and the conversational path run one shared pipeline
 (`app/rag/retriever.py`): dense QVAC retrieval (ChromaDB fallback) and BM25 sparse retrieval over a
 `RAG_RETRIEVE_K` candidate pool, normalised fusion, cross-encoder reranking, MMR down to `RAG_TOP_K`,
 and parent expansion. Action-specific boosting and two-hop retrieval stay in the study layer;
-compression and the context token budget stay in the chat layer.
+compression and the context token budget stay in the chat layer. For `compare` and `derive`, a
+question that names two sides ("A vs B", "difference between A and B") gives one search for each
+side, and each side gets half of the evidence budget.
 
 The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
 change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
