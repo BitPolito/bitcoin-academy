@@ -11,8 +11,10 @@ fi
 password=$(openssl rand -hex 24)
 (
   umask 077
+  # Another HTTPS port, because 443 was sometimes taken on the runner. The tests use HTTP only.
   sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(openssl rand -hex 32)|" \
     -e "s|^NEXTAUTH_SECRET=.*|NEXTAUTH_SECRET=$(openssl rand -hex 32)|" \
+    -e "s|^HTTPS_PORT=.*|HTTPS_PORT=8443|" \
     -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$password|" \
     -e "s|:bitcoin_academy@|:$password@|" .env.example > infra/.env
 )
