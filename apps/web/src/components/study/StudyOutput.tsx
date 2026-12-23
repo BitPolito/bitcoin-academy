@@ -1,10 +1,9 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import type { ApiStudyResponse } from '@/lib/api/types';
 import { CitationCard } from './CitationCard';
+import { Markdown } from './Markdown';
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -83,7 +82,7 @@ export function StudyOutput({ result, courseId }: StudyOutputProps) {
           ) : result.action === 'open_questions' ? (
             <QuestionsOutput text={result.answer} />
           ) : (
-            <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{result.answer}</ReactMarkdown></div>
+            <Markdown>{result.answer}</Markdown>
           )}
         </div>
       )}
@@ -399,7 +398,7 @@ function OralOutput({ text }: { text: string }) {
 
   if (questions.length === 0) {
     return (
-      <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div>
+      <Markdown>{text}</Markdown>
     );
   }
 

@@ -80,6 +80,12 @@ const nextConfig = {
     'micromark-extension-gfm-task-list-item',
     'remark-gfm',
     'zwitch',
+    'devlop',
+    'estree-util-is-identifier-name',
+    'hast-util-to-jsx-runtime',
+    'html-url-attributes',
+    'micromark-util-edit-map',
+    'trim-lines',
     // Nested under mdast-util-find-and-replace as an ESM-only v5.
     'escape-string-regexp',
   ],

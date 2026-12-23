@@ -2,13 +2,12 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { useToast } from '@/components/ui/Toast';
 import { sendChatMessageStream, submitFeedback, type Citation, type HistoryEntry } from '@/lib/services/chat';
 import { sendStudyAction, sendStudyActionStream } from '@/lib/services/study';
 import type { ApiCitationOut, ApiStudyResponse, StudyAction } from '@/lib/api/types';
 import type { Lesson } from '@/lib/services/courses';
+import { Markdown } from './Markdown';
 import { StudyActionBar } from './StudyActionBar';
 import { StudyOutput } from './StudyOutput';
 
@@ -711,7 +710,7 @@ export function OutputPane({
                   )
                 ) : (
                   <div className="b-thin rounded-lg p-4">
-                    <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown></div>
+                    <Markdown>{msg.content}</Markdown>
                   </div>
                 )}
               </div>
