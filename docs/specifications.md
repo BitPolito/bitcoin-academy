@@ -41,11 +41,12 @@ messages.
 processing status per document, supports retry and deletion, and surfaces actionable errors. A
 processing panel and progress indicator render the state in the course workspace.
 
-Changing course material is restricted to instructors and admins: uploading a document, retrying or
-re-indexing it, deleting it, and re-indexing a whole course (`POST /api/courses/{id}/reindex`)
-return `403` for students. Students keep read access to the material (document list, status, detail,
-preview, structure and original file), and the course workspace hides the upload panel, "Reindex
-all" and the per-document delete action from them.
+Changing course material is restricted to the course owner, instructors and admins: uploading a
+document, retrying or re-indexing it, deleting it, and re-indexing a whole course
+(`POST /api/courses/{id}/reindex`) return `403` for any other student. Those students keep read
+access to the material (document list, status, detail, preview, structure and original file), and the
+course workspace hides the upload panel, "Reindex all", "Review" and the per-document delete action
+from them.
 
 ---
 
@@ -374,15 +375,25 @@ a retry in seconds; server diagnostics are not shown in the login error.
 
 CORS permits `PATCH` requests from configured frontend origins so course, outline
 and lesson edits can pass browser preflight checks. The editing endpoints still
-require authentication and the appropriate instructor/admin role.
+require authentication and the right to manage the course (see below).
 
-Course-material writes (document upload, retry, reindex, delete and course reindex) require the
-instructor/admin role, the same guard as course create, update and delete;
-`tests/integration/test_document_write_authorization.py` asserts `403` for students and success for
-both roles on each of them.
+Any signed-in user can create a course and becomes its owner. The owner can run the whole course
+builder in it: rename and delete the course; upload, retry, reindex and delete documents; generate
+and edit the outline; generate, edit, approve and publish lessons, drafts included; and build chapter
+tests. Instructors and admins can do the same in every course. A course without an owner is open to
+instructors and admins only, and in a course they do not own students keep read access to the
+documents and the published lessons. Published courses are not moderated: every signed-in user sees
+them.
 
-These write endpoints use the shared authentication dependency before checking
-the instructor/admin role. Invalid, expired or revoked credentials return `401`
+All these endpoints use one check, `require_course_manager` in `app/middleware/course_access.py`,
+which finds the course on the server from the course, document, chapter or lesson id in the URL.
+Uploads are limited to 50 MB per file and 10 per minute per user; retry, reindex, outline generation
+and content generation are also limited to 10 per minute per user.
+`tests/integration/test_course_manager_authorization.py` asserts the result for the owner, another
+student, both reviewer roles and an anonymous caller on each endpoint.
+
+These endpoints use the shared authentication dependency before checking the
+right to manage the course. Invalid, expired or revoked credentials return `401`
 without changing documents or scheduling ingestion work.
 
 Endpoint protection is asserted structurally rather than by convention:
@@ -505,12 +516,13 @@ Students can submit feedback on answer quality, persisted for later analysis.
 
 ### 28. Manual course-outline editing — ✅ Implemented
 
-Reviewers must be able to correct a generated course outline without regenerating it. They can
-rename, reorder, create and delete chapters and lessons; move lessons between chapters; and merge
-or split chapters from the course review page. Every operation is persisted immediately.
+Reviewers (the course owner, instructors and admins) must be able to correct a generated course
+outline without regenerating it. They can rename, reorder, create and delete chapters and lessons;
+move lessons between chapters; and merge or split chapters from the course review page. Every
+operation is persisted immediately.
 
-**Implementation.** Instructor/admin-only outline actions are applied transactionally. Moving a
-lesson keeps its generated content, quiz relationship and source references intact. Destructive
+**Implementation.** Outline actions, open to those reviewers only, are applied transactionally.
+Moving a lesson keeps its generated content, quiz relationship and source references intact. Destructive
 operations require explicit UI confirmation, and deleting a non-empty chapter requires the API
 caller to either confirm cascading deletion or identify a destination chapter. Chapters and
 lessons record whether and when a human modified them, and the review UI displays that provenance.
