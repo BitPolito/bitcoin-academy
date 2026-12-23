@@ -4,6 +4,8 @@
  */
 import '@testing-library/jest-dom';
 import { act, render, screen } from '@testing-library/react';
+import { ApiError } from '@/lib/api';
+import { getCourse } from '@/lib/services/courses';
 import { fetchHealthStatus } from '@/lib/services/health';
 import StudyPage from '@/app/courses/[courseId]/study/page';
 
@@ -67,4 +69,12 @@ it.each([
   render(<StudyPage />);
   await advance(0);
   expect(screen.getByRole('alert')).toHaveTextContent(DOWN);
+});
+
+it('says that the course cannot be read instead of asking for documents', async () => {
+  mockHealth.mockResolvedValue({ qvac: 'connected' });
+  (getCourse as jest.Mock).mockRejectedValueOnce(new ApiError(404, 'Course not found'));
+  render(<StudyPage />);
+  await advance(0);
+  expect(screen.getByText(/you are not enrolled in it/)).toBeInTheDocument();
 });

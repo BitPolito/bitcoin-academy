@@ -7,7 +7,7 @@ import pytest
 
 from app.core.config import create_access_token
 from app.db.models import Chapter, Lesson, UserLessonProgress
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 
 def _auth_headers(user_id: str, email: str = "u@test.com", role: str = "student") -> dict:
@@ -61,6 +61,7 @@ def test_get_course_progress_requires_auth(client, db):
 def test_get_course_progress_default(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db, n_lessons=3)
+    enrol(db, user, course)
 
     resp = client.get(
         f"/api/progress/{course.id}", headers=_auth_headers(user.id)
@@ -78,7 +79,7 @@ def test_get_course_progress_default(client, db):
 def test_get_course_progress_invalid_uuid(client, db):
     user = make_user(db)
     resp = client.get("/api/progress/not-a-uuid", headers=_auth_headers(user.id))
-    assert resp.status_code == 422
+    assert resp.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +101,7 @@ def test_update_progress_requires_auth(client, db):
 def test_update_progress_in_progress(client, db):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=2)
+    enrol(db, user, course)
 
     resp = client.post(
         "/api/progress/update",
@@ -118,6 +120,7 @@ def test_update_progress_in_progress(client, db):
 def test_update_progress_completed_awards_badge(client, db):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=2)
+    enrol(db, user, course)
 
     resp = client.post(
         "/api/progress/update",
@@ -137,6 +140,7 @@ def test_update_progress_completed_awards_badge(client, db):
 def test_update_progress_full_course_completion(client, db):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=2)
+    enrol(db, user, course)
 
     client.post(
         "/api/progress/update",
@@ -161,6 +165,7 @@ def test_update_progress_full_course_completion(client, db):
 def test_update_progress_with_score(client, db):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=1)
+    enrol(db, user, course)
 
     resp = client.post(
         "/api/progress/update",
@@ -198,6 +203,7 @@ def test_update_progress_invalid_status(client, db):
 def test_badges_appear_in_user_badges_after_completion(client, db):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=1)
+    enrol(db, user, course)
 
     client.post(
         "/api/progress/update",
@@ -229,6 +235,7 @@ def _complete(client, user, course, lesson):
 def test_unpublished_lessons_do_not_block_completion(client, db, hidden):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=2)
+    enrol(db, user, course)
     if hidden == "lesson":
         lessons[1].status = "needs_review"
     else:
@@ -249,6 +256,7 @@ def test_unpublished_lessons_do_not_block_completion(client, db, hidden):
 def test_completed_lesson_stops_counting_when_unpublished(client, db):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=3)
+    enrol(db, user, course)
     _complete(client, user, course, lessons[0])
     lessons[0].status = "needs_review"
     db.commit()
@@ -264,6 +272,7 @@ def test_completed_lesson_stops_counting_when_unpublished(client, db):
 def test_progress_drops_when_a_lesson_is_added(client, db):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=3)
+    enrol(db, user, course)
     for lesson in lessons:
         _complete(client, user, course, lesson)
     db.add(Lesson(chapter_id=lessons[0].chapter_id, title="New lesson", content="New"))
@@ -282,6 +291,8 @@ def test_progress_drops_when_a_lesson_is_added(client, db):
 def test_progress_is_separate_for_each_student(client, db):
     student, other = make_user(db), make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=1)
+    enrol(db, student, course)
+    enrol(db, other, course)
     _complete(client, other, course, lessons[0])
 
     progress = client.get(
@@ -297,7 +308,9 @@ def test_progress_is_separate_for_each_student(client, db):
 def test_update_progress_needs_a_lesson_of_the_course(client, db, case):
     user = make_user(db)
     course, lessons = make_course_with_lessons(db)
+    enrol(db, user, course)
     other_course, _ = make_course_with_lessons(db)
+    enrol(db, user, other_course)
     unknown = "00000000-0000-0000-0000-000000000001"
     lesson_id, course_id = {
         "unknown lesson": (unknown, course.id),

@@ -6,6 +6,7 @@ import { useSession } from 'next-auth/react';
 import CoursesPage from '@/app/courses/page';
 import { getDocumentListRows } from '@/lib/api/documents';
 import { createCourse, getCoursesPage } from '@/lib/services/courses';
+import { enrolInCourse } from '@/lib/services/enrolment';
 
 const push = jest.fn();
 const router = { push };
@@ -14,6 +15,7 @@ jest.mock('next/navigation', () => ({ useRouter: () => router }));
 jest.mock('next-auth/react', () => ({ useSession: jest.fn() }));
 jest.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast }) }));
 jest.mock('@/lib/api/documents', () => ({ getDocumentListRows: jest.fn() }));
+jest.mock('@/lib/services/enrolment', () => ({ enrolInCourse: jest.fn() }));
 jest.mock('@/lib/services/courses', () => ({
   COURSES_PAGE_SIZE: 20,
   getCoursesPage: jest.fn(),
@@ -161,5 +163,39 @@ describe('creating a course', () => {
     expect(title()).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByText('Create a course workspace')).not.toBeInTheDocument();
+  });
+});
+
+describe('an open course the user has not joined', () => {
+  beforeEach(() => {
+    mockCourses.mockResolvedValue({
+      items: [{ id: 1, title: 'Mine', can_read: true }, { id: 2, title: 'Open one', can_read: false }],
+      next_cursor: null,
+    });
+  });
+
+  it('has a button to enrol instead of a link, and its documents are not requested', async () => {
+    (enrolInCourse as jest.Mock).mockResolvedValue({ id: 2 });
+    render(<CoursesPage />);
+
+    expect((await heading('Mine')).closest('a')).toHaveAttribute('href', '/courses/1');
+    expect((await heading('Open one')).closest('a')).toBeNull();
+    expect(mockDocs.mock.calls.map(([id]) => id)).toEqual(['1']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enrol in Open one' }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/courses/2'));
+    expect(enrolInCourse).toHaveBeenCalledWith('2', 'tok');
+  });
+
+  it('says so when enrolling fails, and can be tried again', async () => {
+    (enrolInCourse as jest.Mock).mockRejectedValue(new Error('gone'));
+    render(<CoursesPage />);
+    const button = await screen.findByRole('button', { name: 'Enrol in Open one' });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining('Could not enrol'), 'err')
+    );
+    expect(button).toBeEnabled();
+    expect(push).not.toHaveBeenCalled();
   });
 });

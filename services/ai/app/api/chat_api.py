@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.api.study_api import existing_course
+from app.api.study_api import searchable_course
 from app.core.disconnect import until_disconnect
 from app.core.rate_limit import limiter
 from app.middleware.auth import CurrentUser, get_current_user
@@ -79,7 +79,7 @@ async def chat(
     request: Request,
     body: ChatRequest,
     _current_user: CurrentUser = Depends(get_current_user),
-    course_id: str = Depends(existing_course),
+    course_id: str = Depends(searchable_course),
 ) -> ChatResponse:
     history = [{"role": h.role, "content": h.content} for h in body.history]
     result = await until_disconnect(
@@ -118,7 +118,7 @@ async def chat_stream(
     request: Request,
     body: ChatRequest,
     _current_user: CurrentUser = Depends(get_current_user),
-    course_id: str = Depends(existing_course),
+    course_id: str = Depends(searchable_course),
 ) -> StreamingResponse:
     history = [{"role": h.role, "content": h.content} for h in body.history]
 
