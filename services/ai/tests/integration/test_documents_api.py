@@ -273,6 +273,40 @@ def test_upload_leaves_no_record_when_the_file_cannot_be_saved(client, db, auth_
     assert resp.status_code == 500
     assert db.query(CourseDocument).count() == 0
 
+@pytest.mark.integration
+@pytest.mark.parametrize("sent,stored", [
+    ("../../../evil.pdf", "evil.pdf"),
+    ("..\\..\\evil.pdf", "evil.pdf"),
+    ("/etc/evil.pdf", "evil.pdf"),
+    ("nul\x00byte.pdf", "nulbyte.pdf"),
+    ("perche\u0301.pdf", "perche\u0301.pdf"),  # an accent as macOS writes it
+    ("lezione – 1.pdf", "lezione – 1.pdf"),
+])
+def test_uploaded_file_name_is_made_safe_and_can_be_downloaded(
+    client, db, auth_headers, uploads, sent, stored
+):
+    course, _ = make_course_with_lessons(db)
+
+    resp = _upload(client, auth_headers, course.id, sent)
+
+    assert resp.status_code == 201, resp.text
+    doc = resp.json()
+    assert doc["filename"] == stored
+    files = [p for p in uploads.parent.rglob("*") if p.is_file()]
+    assert files == [uploads / course.id / f"{doc['id']}_{stored}"]
+    download = client.get(f"/api/documents/{doc['id']}/file", headers=auth_headers)
+    assert download.status_code == 200
+    assert download.content == b"content"
+    assert download.headers["content-disposition"].startswith("inline;")
+
+
+@pytest.mark.integration
+def test_upload_with_a_name_too_long_to_store_is_refused(client, db, auth_headers, uploads):
+    course, _ = make_course_with_lessons(db)
+    resp = _upload(client, auth_headers, course.id, "è" * 110 + ".pdf")
+    assert resp.status_code == 422
+    assert "name" in resp.json()["error"]["message"]
+
 # ---------------------------------------------------------------------------
 # Status endpoint
 # ---------------------------------------------------------------------------
