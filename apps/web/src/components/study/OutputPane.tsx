@@ -38,6 +38,8 @@ interface ActionMessage {
   query: string;
   result: ApiStudyResponse;
   durationMs?: number;
+  /** Stored in a server session, so it must not be kept (or imported) locally. */
+  synced?: boolean;
 }
 
 interface ActionStreamingMessage {
@@ -294,10 +296,9 @@ function saveMessages(courseId: string, msgs: Message[]) {
 }
 
 // ── Server-side session persistence (issue #136) ─────────────────────────────
-// localStorage now holds only a pointer to the active server session, not the
-// messages themselves — the server is the source of truth. A legacy pointer
-// predating this change (raw messages under STORAGE_PREFIX, no session yet)
-// is migrated into a session once, then the old key is removed.
+// Study results live in the active server session. localStorage keeps the
+// pointer to that session plus whatever the server does not have: free-form
+// chat, and results from before this change that are not imported yet.
 
 const ACTIVE_SESSION_PREFIX = 'study:activeSession:';
 
@@ -329,6 +330,17 @@ function clearActiveSessionId(courseId: string) {
   }
 }
 
+const ACTION_PROMPT = /^\[(explain|summarize|retrieve|open_questions|quiz|oral|derive|compare)\] /;
+
+/** Messages the server session does not hold: chat and results not imported yet. */
+function unsyncedMessages(msgs: Message[]): Message[] {
+  return msgs.filter((m) =>
+    m.role === 'action-result'
+      ? !m.synced
+      : !(m.role === 'user' && ACTION_PROMPT.test(m.content)),
+  );
+}
+
 function turnToCitations(citations: ApiCitationOut[]) {
   return citations.map((c) => ({
     doc_id: c.doc_id,
@@ -348,6 +360,7 @@ function turnsToMessages(turns: ApiStudyTurnOut[]): ActionMessage[] {
     action: t.action as StudyAction,
     query: t.query,
     durationMs: t.duration_ms ?? undefined,
+    synced: true,
     result: {
       answer: t.answer,
       action: t.action,
@@ -411,71 +424,74 @@ export function OutputPane({
   }, [messages, loading]);
 
   useEffect(() => {
-    // Server session active: it is now the source of truth, not localStorage.
-    if (!studySessionId && messages.length > 0) saveMessages(courseId, messages);
+    if (studySessionId) saveMessages(courseId, unsyncedMessages(messages));
+    else if (messages.length > 0) saveMessages(courseId, messages);
   }, [courseId, messages, studySessionId]);
 
-  // On mount: resume the active server session if one exists for this course,
-  // otherwise migrate any pre-existing localStorage history into a fresh one.
-  // Best-effort — a failure here must not block using study actions at all,
-  // it only means the next action lazily creates a session via ensureStudySession.
+  // On mount: resume the active server session if there is one, and import any
+  // results that exist only in localStorage. Each result leaves localStorage
+  // once the server has it, so a failed import is retried on the next load.
+  // Best-effort — a failure here must not block using study actions at all.
   useEffect(() => {
     let cancelled = false;
 
     async function resumeOrMigrate(): Promise<string | null> {
       const pointer = loadActiveSessionId(courseId);
-      if (pointer) {
-        try {
-          const detail = await getStudySession(courseId, pointer, accessToken);
-          if (cancelled) return null;
-          setMessages(turnsToMessages(detail.turns));
-          setSessionRestored(detail.turns.length > 0);
-          updateStudySessionId(detail.id);
-          return detail.id;
-        } catch {
-          clearActiveSessionId(courseId);
-        }
-      }
+      let detail = pointer
+        ? await getStudySession(courseId, pointer, accessToken).catch(() => null)
+        : null;
+      if (cancelled) return null;
+      if (pointer && !detail) clearActiveSessionId(courseId);
 
-      const legacy = loadStoredMessages(courseId);
-      const legacyResults = legacy.filter((m): m is ActionMessage => m.role === 'action-result');
-      if (legacyResults.length === 0) return null;
+      const stored = loadStoredMessages(courseId);
+      const pending = stored.filter((m): m is ActionMessage => m.role === 'action-result');
+      if (!detail && pending.length === 0) return null;
 
+      let sessionId: string;
       try {
-        const created = await createStudySession(courseId, undefined, accessToken);
-        let allImported = true;
-        for (const m of legacyResults) {
-          if (cancelled) return null;
-          try {
-            await importStudyTurn(
-              courseId,
-              created.id,
-              {
-                action: m.action,
-                query: m.query,
-                answer: m.result.answer,
-                citations: turnToCitations(m.result.citations),
-                duration_ms: m.durationMs ?? null,
-              },
-              accessToken,
-            );
-          } catch {
-            allImported = false;
-            /* one turn failing to import must not abort the rest */
-          }
-        }
-        if (cancelled) return null;
-        saveActiveSessionId(courseId, created.id);
-        if (allImported) {
-          localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
-        }
-        updateStudySessionId(created.id);
-        return created.id;
+        sessionId = detail?.id ?? (await createStudySession(courseId, undefined, accessToken)).id;
       } catch {
-        /* migration failed entirely — legacy localStorage content is left in
-           place (still readable via loadStoredMessages) and nothing is lost */
         return null;
       }
+      if (cancelled) return null;
+      saveActiveSessionId(courseId, sessionId);
+
+      const imported = new Set<Message>();
+      for (const m of pending) {
+        try {
+          await importStudyTurn(
+            courseId,
+            sessionId,
+            {
+              action: m.action,
+              query: m.query,
+              answer: m.result.answer,
+              citations: turnToCitations(m.result.citations),
+              duration_ms: m.durationMs ?? null,
+            },
+            accessToken,
+          );
+          imported.add(m);
+          saveMessages(courseId, stored.filter((s) => !imported.has(s)));
+        } catch {
+          /* stays in localStorage; one failure must not abort the rest */
+        }
+        if (cancelled) return null;
+      }
+      if (imported.size > 0) {
+        detail = await getStudySession(courseId, sessionId, accessToken).catch(() => null);
+        if (cancelled) return null;
+      }
+
+      const restored = [
+        ...unsyncedMessages(stored.filter((m) => !imported.has(m))),
+        ...turnsToMessages(detail?.turns ?? []),
+      ];
+      // Keep anything the user sent while this was loading.
+      setMessages((prev) => [...restored, ...prev.slice(stored.length)]);
+      setSessionRestored(restored.length > 0);
+      updateStudySessionId(sessionId);
+      return sessionId;
     }
 
     sessionInitRef.current = resumeOrMigrate();
@@ -503,12 +519,17 @@ export function OutputPane({
     }
   }
 
-  function startNewSession() {
+  function leaveSession() {
     clearActiveSessionId(courseId);
-    localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
+    sessionInitRef.current = null;
     updateStudySessionId(null);
-    setMessages([]);
     setSessionRestored(false);
+  }
+
+  function startNewSession() {
+    leaveSession();
+    localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
+    setMessages([]);
   }
 
   // Last action result for drawers
@@ -679,7 +700,10 @@ export function OutputPane({
         retrieval_used: streamingCitations.length > 0,
         action,
       };
-      const resultMessage: ActionMessage = { role: 'action-result', action, query, result: finalResult, durationMs };
+      const resultMessage: ActionMessage = {
+        role: 'action-result', action, query, result: finalResult, durationMs,
+        synced: studySessionIdForThisTurn !== null,
+      };
       setMessages((prev) => replaceLastStreaming(prev, () => resultMessage));
 
       if (streamingCitations.length > 0) setShowEvidence(true);
@@ -698,7 +722,7 @@ export function OutputPane({
       const durationMs = Date.now() - t0;
       setMessages((prev) => [
         ...prev,
-        { role: 'action-result', action, query, result, durationMs },
+        { role: 'action-result', action, query, result, durationMs, synced: Boolean(result.turn_id) },
       ]);
       if (result.citations.length > 0) setShowEvidence(true);
       onActionResult?.(result, selectedLesson ?? null);
@@ -1113,16 +1137,22 @@ export function OutputPane({
                 onResume={async (sessionId) => {
                   try {
                     const detail = await getStudySession(courseId, sessionId, accessToken);
-                    setMessages(turnsToMessages(detail.turns));
+                    setMessages((prev) => [
+                      ...unsyncedMessages(prev),
+                      ...turnsToMessages(detail.turns),
+                    ]);
                     setSessionRestored(detail.turns.length > 0);
-                    setStudySessionId(detail.id);
+                    updateStudySessionId(detail.id);
                     saveActiveSessionId(courseId, detail.id);
                   } catch {
                     showToast('Could not load that session.', 'err');
                   }
                   setShowHistory(false);
                 }}
-                onDeletedCurrent={startNewSession}
+                onDeletedCurrent={() => {
+                  leaveSession();
+                  setMessages(unsyncedMessages);
+                }}
               />
             )}
           </div>

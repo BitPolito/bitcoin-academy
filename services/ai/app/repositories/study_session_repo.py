@@ -117,7 +117,3 @@ def list_turns(db: Session, session_id: str) -> List[StudyTurn]:
         .order_by(StudyTurn.created_at)
         .all()
     )
-
-
-def count_turns(db: Session, session_id: str) -> int:
-    return db.query(StudyTurn).filter_by(session_id=session_id).count()

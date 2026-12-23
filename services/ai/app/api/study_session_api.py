@@ -7,14 +7,16 @@ never confirmed to a user who doesn't own it.
 """
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import TokenPayload
 from app.core.errors import NotFoundError
+from app.core.rate_limit import limiter
 from app.db.session import get_db
 from app.middleware.auth import get_current_user
+from app.repositories import course_repo
 from app.schemas.study_schemas import StudyAction
 from app.schemas.study_session_schemas import (
     StudySessionDetailOut,
@@ -42,6 +44,8 @@ def create_session(
     db: Session = Depends(get_db),
     current_user: TokenPayload = Depends(get_current_user),
 ) -> StudySessionOut:
+    if course_repo.get_course_by_id(db, course_id) is None:
+        raise NotFoundError(resource="Course", identifier=course_id)
     return study_session_service.create_session(db, current_user.sub, course_id, body.title)
 
 
@@ -83,7 +87,7 @@ class ImportCitationIn(BaseModel):
     slide: Optional[int] = None
     chunk_id: Optional[str] = Field(default=None, max_length=200)
     chunk_type: Optional[str] = Field(default=None, max_length=100)
-    snippet: str = Field(default="", max_length=4000)
+    snippet: str = Field(default="", max_length=20000)
 
 
 class ImportTurnRequest(BaseModel):
@@ -107,7 +111,9 @@ class ImportTurnRequest(BaseModel):
     response_model=StudyTurnOut,
     summary="Import a historical turn into a session (localStorage migration only)",
 )
+@limiter.limit("60/minute")
 def import_turn(
+    request: Request,
     body: ImportTurnRequest,
     course_id: str = Path(...),
     session_id: str = Path(...),

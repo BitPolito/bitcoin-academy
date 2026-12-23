@@ -6,7 +6,10 @@ another course's path, even for the same user).
 """
 import pytest
 
+from app.api import study_api
 from app.core.config import create_access_token
+from app.repositories import study_session_repo
+from app.services.study_service import SourceChunk
 from tests.conftest import make_course_with_lessons, make_user
 
 
@@ -191,3 +194,23 @@ def test_import_turn_rejects_foreign_session(client, db):
         headers=_auth(intruder.id),
     )
     assert resp.status_code == 404
+
+
+@pytest.mark.integration
+def test_create_session_for_unknown_course_is_not_found(client, db):
+    user = make_user(db)
+    resp = client.post("/api/courses/nope/sessions", json={}, headers=_auth(user.id))
+    assert resp.status_code == 404
+
+
+@pytest.mark.integration
+def test_turn_with_a_parent_sized_snippet_is_persisted(client, db):
+    """Parent chunks are about 1200 words, well above 4000 characters."""
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+    session = study_session_repo.create_session(db, user.id, course.id)
+    source = SourceChunk(snippet="word " * 1200, score=1.0, label="deck", doc_id="d1")
+    turn_id = study_api._persist_turn(
+        user.id, course.id, session.id, "explain", "q", "a", [source]
+    )
+    assert turn_id is not None

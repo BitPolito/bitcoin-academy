@@ -508,10 +508,10 @@ requirements call for a TTL; none have surfaced yet.
 
 **Frontend.** The study workspace lazily creates a server session on first use per course,
 tags every study action (buffered or streamed) with it, and keeps only the session's id in
-`localStorage` — not the messages themselves. On load, it resumes the pointed-to session from the
-server, or, the first time a browser with pre-existing raw-message history visits post-migration,
-imports that history into a new session turn by turn (best-effort) and stops writing the legacy
-key. A history panel lists, resumes and deletes past sessions for the current course.
+`localStorage`, together with what the server does not have: free-form chat, and older results not
+imported yet. On load it resumes that session and imports any remaining local results turn by turn.
+A result leaves `localStorage` only once the server has stored it, so a failed import is retried on
+the next load. A history panel lists, resumes and deletes past sessions for the current course.
 
 **Not yet done.** Only study actions persist — the free-form chat (requirement 26) path is
 unaffected. Streamed answers don't return a `turn_id` over SSE, so a streamed turn can't yet be

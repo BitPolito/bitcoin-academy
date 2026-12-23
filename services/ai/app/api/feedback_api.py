@@ -25,10 +25,8 @@ class FeedbackRequest(BaseModel):
         max_length=36,
         description=(
             "Id of the persisted study_turn this feedback is about (issue #136), "
-            "when the answer came from a study session. Not verified against the "
-            "caller's own sessions here — an invalid/foreign id is stored as-is "
-            "(FK is ON DELETE SET NULL) since feedback is additive signal, not an "
-            "authorization-sensitive read."
+            "when the answer came from a study session. Ignored unless the turn "
+            "belongs to the caller and to this course."
         ),
     )
 
