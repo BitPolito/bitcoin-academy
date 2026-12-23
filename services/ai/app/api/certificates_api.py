@@ -77,7 +77,7 @@ def _find_certificate(db: Session, user_id: str, course_id: str) -> Optional[dic
     return _to_dict(existing, course.title if course else course_id)
 
 
-def _issue_certificate(db: Session, user_id: str, course_id: str, grade_pct: int) -> dict:
+def _issue_certificate(db: Session, user_id: str, course_id: str, grade_pct: Optional[int]) -> dict:
     from app.db.models import Certificate, Course
 
     code = uuid.uuid4().hex[:16].upper()
@@ -139,7 +139,16 @@ def issue_certificate(
             detail="Course not yet completed. Finish all lessons to earn a certificate.",
         )
 
-    cert = _issue_certificate(db, current_user.sub, course_id, grade_pct=progress.percent)
+    to_pass = [test.title for test in progress.chapter_tests if test.score is None]
+    if to_pass:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Pass the chapter tests to earn a certificate: {', '.join(to_pass)}.",
+        )
+
+    scores = [test.score for test in progress.chapter_tests if test.score is not None]
+    grade = round(sum(scores) / len(scores)) if scores else None
+    cert = _issue_certificate(db, current_user.sub, course_id, grade_pct=grade)
     return JSONResponse(status_code=status.HTTP_201_CREATED, content=cert)
 
 

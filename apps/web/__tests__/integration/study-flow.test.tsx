@@ -86,6 +86,7 @@ const PROGRESS = {
   lessonCount: 2,
   completedCount: 0,
   updatedAt: '2026-01-01T00:00:00Z',
+  chapterTests: [],
 };
 
 function setupMocks() {
@@ -381,6 +382,27 @@ describe('Study Flow Integration', () => {
       render(<StudyPage />);
 
       expect(await screen.findByText(CERTIFICATE.code)).toBeInTheDocument();
+      expect(claimButton()).not.toBeInTheDocument();
+    });
+
+    it('links to the chapter tests and waits until all of them are passed', async () => {
+      (getCourseProgress as jest.Mock).mockResolvedValue({
+        ...PROGRESS,
+        percent: 100,
+        completedLessonIds: ['1', '2'],
+        chapterTests: [
+          { chapterId: 'c1', title: 'Keys', score: 80 },
+          { chapterId: 'c2', title: 'Mining', score: null },
+        ],
+      });
+
+      render(<StudyPage />);
+
+      expect(await screen.findByRole('link', { name: 'Keys (80%)' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Mining (to pass)' })).toHaveAttribute(
+        'href',
+        '/courses/course-123/chapters/c2/test'
+      );
       expect(claimButton()).not.toBeInTheDocument();
     });
 
