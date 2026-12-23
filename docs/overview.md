@@ -67,7 +67,7 @@ certificates. A conversational endpoint with history complements the explicit st
 free-form follow-up questions.
 
 This layer is officially part of the product. Some of its components are complete (authentication,
-progress, badges) while others are currently scaffolding only (quiz backend, certificates) — see
+progress, badges) while others are partly implemented (assessment, certificates). See
 [`specifications.md`](specifications.md) for the exact status of each.
 
 ---

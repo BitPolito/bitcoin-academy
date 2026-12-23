@@ -1,11 +1,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useSession } from 'next-auth/react';
+import LessonQuizPage from '@/app/courses/[courseId]/lessons/[lessonId]/quiz/page';
 import { QuizPage } from '@/components/assessment/QuizPage';
 import { SourcePane } from '@/components/study/SourcePane';
 import { submitQuizAttempt } from '@/lib/services/chapterTests';
 
 jest.mock('next-auth/react', () => ({ useSession: jest.fn() }));
-jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn() }),
+  useParams: () => ({ courseId: 'course-1', lessonId: 'lesson-7' }),
+}));
 jest.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast: jest.fn() }) }));
 jest.mock('@/components/study/ContentChunks', () => ({ ContentChunks: () => null }));
 jest.mock('@/lib/services/chapterTests', () => ({ submitQuizAttempt: jest.fn() }));
@@ -69,6 +73,19 @@ it.each([
   expect(await screen.findByRole('status')).toHaveTextContent(
     `${passed ? 'Passed' : 'Not passed'} — ${score}%`
   );
+});
+
+it('loads the lesson quiz from the endpoint open to students', async () => {
+  // The reviewer endpoint /lessons/{id}/content answers 403 to students.
+  global.fetch = jest.fn(async (url: string) =>
+    url.endsWith('/lessons/lesson-7/quiz')
+      ? { ok: true, status: 200, json: async () => quiz }
+      : { ok: false, status: 403, json: async () => ({}) }
+  ) as unknown as typeof fetch;
+
+  render(<LessonQuizPage />);
+
+  expect(await screen.findByText('Select the supported answer')).toBeInTheDocument();
 });
 
 it('waits for authentication and shows a clear state when no quiz exists', async () => {

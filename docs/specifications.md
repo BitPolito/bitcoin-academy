@@ -424,7 +424,10 @@ and exposed through the courses API and lesson navigation UI.
 The system must track study progress and reward milestones.
 
 **Implementation.** Progress is tracked at lesson, chapter and course level, with a progress API and
-a badge system (definitions plus per-user awards) rendered in the UI.
+a badge system (definitions plus per-user awards) rendered in the UI. Course progress is computed
+from the current data each time it is shown. It counts only the lessons students can see, meaning
+published lessons in published chapters, so drafts do not block completion and a newly published
+lesson lowers the percentage.
 
 ---
 
@@ -441,13 +444,24 @@ Course-filtered attempt history includes course quizzes, lesson quizzes through
 their chapter, and chapter tests through their chapter. It remains restricted to
 the authenticated learner's attempts.
 
-The Study source pane links to a saved lesson quiz. Lesson quizzes and chapter
+The Study source pane links to a saved lesson quiz, which the page reads from
+`GET /lessons/{id}/quiz`. Lesson quizzes and chapter
 tests share one authenticated answer-submission form, which displays the server's
 passing threshold, score and corrections. A missing saved quiz shows an explicit
 unavailable state instead of submitting an ad-hoc Study action.
 
-**Quiz question quality (#134).** Both quiz callers (the course builder's
-per-lesson quizzes and the study page's ad-hoc topic quizzes) generate
+Students can open and attempt a lesson quiz only when the lesson and its chapter
+are published, and a chapter test only when the chapter is published. Otherwise
+the API answers `404`. Instructors and admins can also open unpublished ones.
+
+**Gap.** The **Quiz** action on the study page is separate from all of this. It streams plain
+text from the model (`POST /courses/{course_id}/study/stream`), and the browser parses that text
+into question cards (`StudyOutput.tsx`). It creates no quiz and saves no attempt or score. The API
+can generate and save a quiz on a topic (`POST /courses/{course_id}/quizzes/generate`), but the web
+app does not call it.
+
+**Quiz question quality (#134).** Lesson quizzes from the course builder and
+topic quizzes from `POST /courses/{course_id}/quizzes/generate` generate
 questions through an agent harness (`quiz_harness.py`) rather than a single
 schema-validated model call. For a target of `N` questions, the harness runs:
 
@@ -481,15 +495,24 @@ implementation, tracked in #134.
 
 ---
 
-### 25. Completion certificates — 🔴 Not implemented
+### 25. Completion certificates — 🟡 Partially implemented
 
 The system must issue completion certificates and allow public verification by code.
 
-**Implementation.** The certificate entity is modelled and migrated, and both endpoints (list own
-certificates, verify by code) are defined.
+**Implementation.** A student who has completed every published lesson of a course can claim a
+certificate on the study page, which then shows its code, also after a reload. Progress is computed
+when the certificate is requested. A certificate that was already issued stays valid when lessons
+are added later, and asking again returns the same one.
 
-**Gap.** The endpoints are stubs returning an empty list and an always-invalid verification. The
-certificate service contains no logic.
+`GET /certificates/verify/{code}` is public and ignores letter case. It returns whether the
+certificate is valid or revoked, the course name and the issue date, and nothing about the student.
+Codes are 16 random hexadecimal characters.
+
+Only admins can revoke a certificate. Deleting a course revokes all of its certificates. A student
+whose certificate was revoked cannot get a new one for that course: the request fails with `409`.
+
+**Gap.** The only criterion is 100% lesson progress. Whether quizzes or chapter tests must also be
+passed is still to be decided (#71). The web app has no page to verify a code, only the API does.
 
 ---
 
@@ -547,8 +570,8 @@ read.
 | Status | Count | Requirements |
 |---|---|---|
 | ✅ Implemented | 23 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23, 26, 27, 28 |
-| 🟡 Partial | 3 | 8, 15, 20 |
-| 🔴 Not implemented | 2 | 24, 25 |
+| 🟡 Partial | 5 | 8, 15, 20, 24, 25 |
+| 🔴 Not implemented | 0 | — |
 
 The study core specified in Part I is substantially complete. The open work concentrates in three
 areas: unifying the two retrieval paths (requirement 8, which also unblocks 20), completing the
