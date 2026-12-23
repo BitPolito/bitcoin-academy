@@ -71,6 +71,7 @@ const STREAMING_ACTIONS = new Set<StudyAction>([
 
 interface OutputPaneProps {
   courseId: string;
+  userId?: string;
   accessToken?: string;
   selectedLesson?: Lesson | null;
   hasIndexedDocs?: boolean;
@@ -257,30 +258,35 @@ const NEXT_ACTIONS: Array<{ action: StudyAction; glyph: string; label: string }>
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-const STORAGE_PREFIX = 'study:';
+/** One history for each user: people share computers. Without a user nothing is stored. */
+function storageKey(userId: string, courseId: string): string {
+  return `study:${userId}:${courseId}`;
+}
+
 const STORAGE_MAX_MESSAGES = 20;
 
 // Limits of HistoryEntry and ChatRequest in chat_api.py: the API refuses a longer history.
 const MAX_HISTORY_ENTRIES = 10;
 const MAX_HISTORY_CHARS = 2000;
 
-function loadStoredMessages(courseId: string): Message[] {
+function loadStoredMessages(userId: string | undefined, courseId: string): Message[] {
+  if (!userId) return [];
   try {
-    const raw = localStorage.getItem(`${STORAGE_PREFIX}${courseId}`);
+    const raw = localStorage.getItem(storageKey(userId, courseId));
     return raw ? (JSON.parse(raw) as Message[]) : [];
   } catch {
     return [];
   }
 }
 
-function saveMessages(courseId: string, msgs: Message[]) {
+function saveMessages(userId: string, courseId: string, msgs: Message[]) {
   try {
     // Exclude in-flight streaming messages — they have no `result` field and would
     // crash on restore if any code path accesses msg.result.
     const toSave = msgs
       .filter((m) => m.role !== 'action-streaming')
       .slice(-STORAGE_MAX_MESSAGES);
-    localStorage.setItem(`${STORAGE_PREFIX}${courseId}`, JSON.stringify(toSave));
+    localStorage.setItem(storageKey(userId, courseId), JSON.stringify(toSave));
   } catch {
     /* storage unavailable */
   }
@@ -288,6 +294,7 @@ function saveMessages(courseId: string, msgs: Message[]) {
 
 export function OutputPane({
   courseId,
+  userId,
   accessToken,
   selectedLesson,
   hasIndexedDocs = true,
@@ -295,8 +302,8 @@ export function OutputPane({
   initialAction = null,
   onActionResult,
 }: OutputPaneProps) {
-  const [messages, setMessages] = useState<Message[]>(() => loadStoredMessages(courseId));
-  const [sessionRestored, setSessionRestored] = useState(() => loadStoredMessages(courseId).length > 0);
+  const [messages, setMessages] = useState<Message[]>(() => loadStoredMessages(userId, courseId));
+  const [sessionRestored, setSessionRestored] = useState(() => loadStoredMessages(userId, courseId).length > 0);
   const [input, setInput] = useState(initialQuery);
   const [loading, setLoading] = useState(false);
   const [activeAction, setActiveAction] = useState<StudyAction | null>(null);
@@ -328,8 +335,8 @@ export function OutputPane({
   }, [messages, loading]);
 
   useEffect(() => {
-    if (messages.length > 0) saveMessages(courseId, messages);
-  }, [courseId, messages]);
+    if (userId && messages.length > 0) saveMessages(userId, courseId, messages);
+  }, [userId, courseId, messages]);
 
   // Last action result for drawers
   const lastActionResult = [...messages]
@@ -633,7 +640,7 @@ export function OutputPane({
               onClick={() => {
                 setMessages([]);
                 setSessionRestored(false);
-                localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
+                if (userId) localStorage.removeItem(storageKey(userId, courseId));
               }}
               className="ml-auto underline hover:opacity-100"
             >
