@@ -329,6 +329,72 @@ def test_patch_outline_reorders_chapters(client, db, auth_headers):
     assert ch1.order_index == 0
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("change", ["chapter", "lesson"])
+def test_patched_items_are_protected_from_regeneration(client, db, auth_headers, change):
+    course, _ = make_course_with_lessons(db)
+    chapter, lesson = _make_draft_chapter(db, course.id)
+    _make_ready_doc(db, course.id)
+    patch_body = {"id": chapter.id}
+    if change == "chapter":
+        patch_body.update(title="By hand", description="By hand", order_index=3)
+    else:
+        patch_body["lessons"] = [
+            {"id": lesson.id, "title": "By hand", "description": "By hand", "order_index": 2}
+        ]
+    resp = client.patch(
+        f"/api/courses/{course.id}/outline", headers=auth_headers, json={"chapters": [patch_body]})
+    assert resp.status_code == 200
+    db.expire_all()
+    edited = chapter if change == "chapter" else lesson
+    assert (edited.title, edited.description) == ("By hand", "By hand")
+
+    with patch("app.api.outline_api._run_outline_bg", new_callable=AsyncMock) as job:
+        resp = client.post(f"/api/courses/{course.id}/outline/generate", headers=auth_headers, json={})
+
+    assert resp.status_code == 422
+    job.assert_not_called()
+
+
+@pytest.mark.integration
+def test_patch_outline_ignores_chapters_and_lessons_of_another_course(client, db, auth_headers):
+    course, _ = make_course_with_lessons(db)
+    chapter, _ = _make_draft_chapter(db, course.id)
+    other, _ = make_course_with_lessons(db)
+    other_chapter, other_lesson = _make_draft_chapter(db, other.id)
+
+    resp = client.patch(f"/api/courses/{course.id}/outline", headers=auth_headers, json={"chapters": [
+        {"id": other_chapter.id, "delete": True},
+        {"id": chapter.id, "lessons": [{"id": other_lesson.id, "delete": True}]},
+    ]})
+
+    assert resp.status_code == 200
+    db.expire_all()
+    assert db.query(Chapter).filter_by(id=other_chapter.id).one().lessons[0].id == other_lesson.id
+
+
+@pytest.mark.integration
+def test_a_chapter_added_after_a_patch_delete_comes_last(client, db, auth_headers):
+    course, _ = make_course_with_lessons(db)
+    first, _ = _make_draft_chapter(db, course.id, title="First", order_index=1)
+    _make_draft_chapter(db, course.id, title="Second", order_index=2)
+    url = f"/api/courses/{course.id}/outline"
+
+    client.patch(url, headers=auth_headers, json={"chapters": [{"id": first.id, "delete": True}]})
+    resp = client.post(f"{url}/actions", headers=auth_headers, json={"action": "create_chapter", "title": "New"})
+
+    assert [(ch["order_index"], ch["title"]) for ch in resp.json()["chapters"]] == [
+        (0, "Test Chapter"), (1, "Second"), (2, "New")]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("method, path", [("patch", "outline"), ("post", "outline/actions")])
+def test_editing_the_outline_of_an_unknown_course_404(client, auth_headers, method, path):
+    body = {"chapters": []} if method == "patch" else {"action": "create_chapter"}
+    resp = client.request(method, f"/api/courses/{uuid.uuid4()}/{path}", headers=auth_headers, json=body)
+    assert resp.status_code == 404
+
+
 # ---------------------------------------------------------------------------
 # PATCH /api/courses/{id}/outline — delete chapter
 # ---------------------------------------------------------------------------

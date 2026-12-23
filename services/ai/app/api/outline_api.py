@@ -265,6 +265,8 @@ def patch_outline(
     if course is None:
         raise NotFoundError("Course", course_id)
 
+    from app.services.outline_edit_service import mark_edited, normalize_chapters, normalize_lessons
+
     for ch_patch in body.chapters:
         chapter = (
             db.query(Chapter)
@@ -275,15 +277,8 @@ def patch_outline(
             continue
 
         if ch_patch.delete:
-            lesson_ids = [
-                row.id
-                for row in db.query(Lesson.id)
-                .filter(Lesson.chapter_id == chapter.id)
-                .all()
-            ]
-            course_repo.delete_lessons_cascade(db, lesson_ids)
-            db.delete(chapter)
-            db.flush()
+            course_repo.delete_chapters_cascade(db, [chapter.id])
+            normalize_chapters(db, course_id)
             continue
 
         if ch_patch.title is not None:
@@ -292,6 +287,8 @@ def patch_outline(
             chapter.description = ch_patch.description
         if ch_patch.order_index is not None:
             chapter.order_index = ch_patch.order_index
+        if ch_patch.model_fields_set - {"id", "lessons"}:
+            mark_edited(chapter)
 
         for ls_patch in ch_patch.lessons:
             lesson = (
@@ -303,6 +300,8 @@ def patch_outline(
                 continue
             if ls_patch.delete:
                 course_repo.delete_lessons_cascade(db, [lesson.id])
+                normalize_lessons(db, chapter.id)
+                mark_edited(chapter)
                 continue
             if ls_patch.title is not None:
                 lesson.title = ls_patch.title
@@ -310,6 +309,7 @@ def patch_outline(
                 lesson.description = ls_patch.description
             if ls_patch.order_index is not None:
                 lesson.order_index = ls_patch.order_index
+            mark_edited(lesson)
 
     db.commit()
 

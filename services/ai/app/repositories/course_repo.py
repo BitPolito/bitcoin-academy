@@ -9,57 +9,55 @@ from app.db.models import Chapter, Course, Lesson, Section
 _DEFAULT_SECTION_TITLE = "User Courses"
 
 
-def delete_lessons_cascade(db: Session, lesson_ids: List[str]) -> None:
-    """Delete lessons and everything that references them.
+def delete_quizzes_cascade(db: Session, quiz_ids: List[str]) -> None:
+    """Delete quizzes with their questions, attempts and chapter test links.
 
-    A lesson may own one or more Quiz rows (created during content generation);
-    Quiz.lesson_id has no ON DELETE, so deleting the lesson first violates the
-    FK on Postgres and orphans rows on SQLite. Order: attempt answers → attempts
-    → option choices → questions → quizzes → lesson progress → lessons.
     Does NOT commit — the caller owns the transaction boundary.
     """
     from app.db.models import (
         AttemptAnswer,
+        ChapterTestQuiz,
         OptionChoice,
         Question,
         Quiz,
         QuizAttempt,
-        UserLessonProgress,
     )
+
+    if not quiz_ids:
+        return
+
+    question_ids = [
+        row.id for row in db.query(Question.id).filter(Question.quiz_id.in_(quiz_ids)).all()
+    ]
+    attempt_ids = [
+        row.id for row in db.query(QuizAttempt.id).filter(QuizAttempt.quiz_id.in_(quiz_ids)).all()
+    ]
+    for model, column, ids in (
+        (AttemptAnswer, AttemptAnswer.attempt_id, attempt_ids),
+        (QuizAttempt, QuizAttempt.id, attempt_ids),
+        (OptionChoice, OptionChoice.question_id, question_ids),
+        (Question, Question.id, question_ids),
+        (ChapterTestQuiz, ChapterTestQuiz.quiz_id, quiz_ids),
+        (Quiz, Quiz.id, quiz_ids),
+    ):
+        db.query(model).filter(column.in_(ids)).delete(synchronize_session=False)
+
+
+def delete_lessons_cascade(db: Session, lesson_ids: List[str]) -> None:
+    """Delete lessons and everything that references them.
+
+    No foreign key has ON DELETE, so children go first: on Postgres a missed
+    one fails the whole request.
+    Does NOT commit — the caller owns the transaction boundary.
+    """
+    from app.db.models import Quiz, UserLessonProgress
 
     if not lesson_ids:
         return
 
-    quiz_ids = [
-        row.id for row in db.query(Quiz.id).filter(Quiz.lesson_id.in_(lesson_ids)).all()
-    ]
-    if quiz_ids:
-        question_ids = [
-            row.id
-            for row in db.query(Question.id).filter(Question.quiz_id.in_(quiz_ids)).all()
-        ]
-        attempt_ids = [
-            row.id
-            for row in db.query(QuizAttempt.id)
-            .filter(QuizAttempt.quiz_id.in_(quiz_ids))
-            .all()
-        ]
-        if attempt_ids:
-            db.query(AttemptAnswer).filter(
-                AttemptAnswer.attempt_id.in_(attempt_ids)
-            ).delete(synchronize_session=False)
-            db.query(QuizAttempt).filter(QuizAttempt.id.in_(attempt_ids)).delete(
-                synchronize_session=False
-            )
-        if question_ids:
-            db.query(OptionChoice).filter(
-                OptionChoice.question_id.in_(question_ids)
-            ).delete(synchronize_session=False)
-            db.query(Question).filter(Question.id.in_(question_ids)).delete(
-                synchronize_session=False
-            )
-        db.query(Quiz).filter(Quiz.id.in_(quiz_ids)).delete(synchronize_session=False)
-
+    delete_quizzes_cascade(
+        db, [row.id for row in db.query(Quiz.id).filter(Quiz.lesson_id.in_(lesson_ids)).all()]
+    )
     db.query(UserLessonProgress).filter(
         UserLessonProgress.lesson_id.in_(lesson_ids)
     ).delete(synchronize_session=False)
@@ -67,6 +65,35 @@ def delete_lessons_cascade(db: Session, lesson_ids: List[str]) -> None:
         synchronize_session=False
     )
     db.flush()
+
+
+def delete_chapters_cascade(db: Session, chapter_ids: List[str]) -> None:
+    """Delete chapters with their lessons, chapter tests and student progress.
+
+    Lessons moved to another chapter before the call are kept.
+    Does NOT commit — the caller owns the transaction boundary.
+    """
+    from app.db.models import ChapterTest, ChapterTestQuiz, UserChapterProgress
+
+    db.flush()  # the session does not autoflush: write pending lesson moves first
+    delete_lessons_cascade(
+        db,
+        [row.id for row in db.query(Lesson.id).filter(Lesson.chapter_id.in_(chapter_ids)).all()],
+    )
+    test_ids = [
+        row.id for row in db.query(ChapterTest.id).filter(ChapterTest.chapter_id.in_(chapter_ids)).all()
+    ]
+    delete_quizzes_cascade(db, [
+        row.quiz_id
+        for row in db.query(ChapterTestQuiz.quiz_id)
+        .filter(ChapterTestQuiz.chapter_test_id.in_(test_ids))
+        .all()
+    ])
+    db.query(ChapterTest).filter(ChapterTest.id.in_(test_ids)).delete(synchronize_session=False)
+    db.query(UserChapterProgress).filter(
+        UserChapterProgress.chapter_id.in_(chapter_ids)
+    ).delete(synchronize_session=False)
+    db.query(Chapter).filter(Chapter.id.in_(chapter_ids)).delete(synchronize_session=False)
 
 
 def _get_or_create_default_section(db: Session) -> str:
@@ -85,10 +112,6 @@ def create_course(db: Session, title: str, description: Optional[str] = None) ->
     db.commit()
     db.refresh(course)
     return course
-
-
-def get_all_courses(db: Session, skip: int = 0, limit: int = 100) -> List[Course]:
-    return db.query(Course).filter(Course.is_active == True).offset(skip).limit(limit).all()
 
 
 def get_courses_page(
@@ -171,6 +194,7 @@ def delete_course_cascade(db: Session, course_id: str) -> Optional[Dict[str, int
         Question,
         Quiz,
         QuizAttempt,
+        UserChapterProgress,
         UserCourseProgress,
         UserLessonProgress,
     )
@@ -241,6 +265,9 @@ def delete_course_cascade(db: Session, course_id: str) -> Optional[Dict[str, int
         )
         counts["lessons"] = db.query(Lesson).filter(Lesson.id.in_(lesson_ids)).delete(synchronize_session=False)
     if chapter_ids:
+        counts["chapter_progress"] = (
+            db.query(UserChapterProgress).filter(UserChapterProgress.chapter_id.in_(chapter_ids)).delete(synchronize_session=False)
+        )
         counts["chapters"] = db.query(Chapter).filter(Chapter.id.in_(chapter_ids)).delete(synchronize_session=False)
 
     counts["course_progress"] = (
