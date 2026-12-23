@@ -380,7 +380,7 @@ describe("deleteDocument", () => {
     nextId = 0;
     mockRagDeleteEmbeddings.mock.resetCalls();
     mockRagListWorkspaces.mock.mockImplementation(async () =>
-      ["DEL1", "DEL2", "DEL3", "DEL4", "DEL5", "DEL6", "AGAIN", "OLD", "LOST"].map((name) => ({ name, open: true })));
+      ["DEL1", "DEL2", "DEL3", "DEL4", "DEL5", "DEL6", "AGAIN", "OLD", "LOST", "EMPTY"].map((name) => ({ name, open: true })));
     mockRagDeleteEmbeddings.mock.mockImplementation(async ({ ids }) => ids.forEach((id) => vectors.delete(id)));
     // Same rules as the SDK: a text is stored once, and the results list texts
     // repeated in the batch, then texts already stored, then new ones.
@@ -456,13 +456,19 @@ describe("deleteDocument", () => {
     assert.deepEqual(citations("AGAIN"), { new: "a_c0", two: "a_c1", one: "a_c2" });
   });
 
-  it("ingests a document again when its index no longer exists", async () => {
-    await ingestDoc("a", ["one"], "LOST");
+  it("removes the vectors of a document that has no text to index any more", async () => {
+    await ingestDoc("a", ["one"], "EMPTY");
+    await ingestFromJsonl(writeJsonl("a.jsonl", [{ chunk_type: "code", text: "x = 1", doc_id: "a" }]), "EMPTY");
+    assert.equal(vectors.size, 0);
+  });
+
+  it("cites the right chunks after the index is lost", async () => {
+    await ingestDoc("a", ["one", "two"], "LOST");
     vectors.clear();
     mockRagListWorkspaces.mock.mockImplementationOnce(async () => []);
-    await ingestDoc("a", ["one"], "LOST");
-    assert.equal(mockRagDeleteEmbeddings.mock.calls.length, 0);
-    assert.deepEqual(citations("LOST"), { one: "a_c0" });
+    await ingestDoc("b", ["new", "one"], "LOST");
+    await ingestDoc("a", ["two", "one"], "LOST");
+    assert.deepEqual(citations("LOST"), { new: "b_c0", one: "b_c1", two: "a_c0" });
   });
 
   it("cites the right chunks after an ingest made before text_hash was saved", async () => {

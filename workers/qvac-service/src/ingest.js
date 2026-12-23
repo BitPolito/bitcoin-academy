@@ -90,12 +90,16 @@ async function removeDocument(docId, workspace) {
   }
   // Vectors first: if this fails, the metadata still names their document.
   // The SDK refuses a workspace that does not exist: its vectors are already gone.
-  if (ids.length > 0 && (await ragListWorkspaces()).some((w) => w.name === workspace)) {
+  if (ids.length > 0 && (await workspaceExists(workspace))) {
     await ragDeleteEmbeddings({ workspace, ids });
   }
   if (existsSync(metaPath(workspace))) saveMeta(workspace, meta);
   console.log(`[ingest] document '${docId}' removed from '${workspace}': ${ids.length} vectors`);
   return ids.length;
+}
+
+async function workspaceExists(workspace) {
+  return (await ragListWorkspaces()).some((w) => w.name === workspace);
 }
 
 // The SDK refuses to delete an open workspace and to close one that is not open.
@@ -121,6 +125,16 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
     (c) => c.chunk_type === "paragraph" || c.chunk_type === "table"
   );
 
+  if (!rebuild) {
+    // Citations of an index that is gone would be given to the wrong passages.
+    if (!(await workspaceExists(workspace))) saveMeta(workspace, {});
+    // A reindexed document may be parsed differently: a text it no longer has must not be
+    // cited, and a text it kept must get the ids and the page of its new chunk.
+    for (const docId of new Set(lines.map((c) => c.doc_id))) {
+      if (docId) await removeDocument(docId, workspace);
+    }
+  }
+
   if (indexableChunks.length === 0) {
     console.warn("[ingest] no indexable chunks found in", jsonlPath);
     return;
@@ -129,11 +143,6 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
   if (rebuild) {
     await dropWorkspace(workspace);
     saveMeta(workspace, {});
-  }
-  // A reindexed document may be parsed differently: a text it no longer has must not be
-  // cited, and a text it kept must get the ids and the page of its new chunk.
-  for (const docId of new Set(indexableChunks.map((c) => c.doc_id))) {
-    if (docId) await removeDocument(docId, workspace);
   }
 
   console.log(`[ingest] indexing ${indexableChunks.length} chunks into '${workspace}'...`);
