@@ -22,13 +22,17 @@ jobs:
     name: Release test (${{ matrix.part }})
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'release-test')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: study
-            tests: test_account.py
+            tests: test_account.py test_documents_and_study.py test_renewal.py
+          - part: course
+            tests: test_course_building.py
+          - part: outages
+            tests: test_outages.py
 
     steps:
       - uses: actions/checkout@v4
