@@ -228,7 +228,8 @@ def get_lesson(
     result = course_service.get_lesson(db, lesson_id)
     if result is None:
         raise NotFoundError(resource="Lesson", identifier=lesson_id)
-    if result.status != "published" and not can_manage_course(
+    is_visible = result.status == "published" and result.chapter.status == "published"
+    if not is_visible and not can_manage_course(
         db, current_user, lesson_id=lesson_id
     ):
         raise NotFoundError(resource="Lesson", identifier=lesson_id)

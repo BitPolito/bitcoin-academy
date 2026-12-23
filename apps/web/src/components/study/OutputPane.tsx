@@ -271,6 +271,7 @@ const MAX_HISTORY_CHARS = 2000;
 function loadStoredMessages(userId: string | undefined, courseId: string): Message[] {
   if (!userId) return [];
   try {
+    localStorage.removeItem(`study:${courseId}`); // saved by older versions, for nobody in particular
     const raw = localStorage.getItem(storageKey(userId, courseId));
     return raw ? (JSON.parse(raw) as Message[]) : [];
   } catch {
