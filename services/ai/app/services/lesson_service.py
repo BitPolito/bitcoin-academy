@@ -32,6 +32,8 @@ from app.db.models import (
     QuizScope,
 )
 from app.services import quiz_generation
+from app.services.generation_run_service import ends_run
+from app.services.generation_run_service import update_run as _update_run
 from app.services.outline_staleness_service import accept_item, clear_resolved, source_snapshot
 from app.services.qvac_structured import (
     LlmDisabledError,
@@ -195,24 +197,6 @@ def _load_context(lesson: Lesson, db: Session) -> Tuple[List[str], List[Dict[str
             context_items.append({"label": cid, "text": rows[cid].text, "chunk_id": cid})
             used_ids.append(cid)
     return used_ids, context_items
-
-
-def _now_iso() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _update_run(run: GenerationRun, db: Session, status: str, stage: Optional[str] = None, error: Optional[str] = None) -> None:
-    run.status = status
-    if stage is not None:
-        run.stage = stage
-    if error is not None:
-        run.error_message = error
-    if status == GenerationRunStatus.RUNNING and run.started_at is None:
-        run.started_at = _now_iso()
-    if status in (GenerationRunStatus.DONE, GenerationRunStatus.ERROR):
-        run.finished_at = _now_iso()
-    db.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -415,6 +399,7 @@ async def process_lesson(lesson_id: str, db: Session) -> str:
 # Course-level orchestrator
 # ---------------------------------------------------------------------------
 
+@ends_run
 async def generate_course_content(
     course_id: str,
     db: Session,

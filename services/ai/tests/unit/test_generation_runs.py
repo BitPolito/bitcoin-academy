@@ -1,0 +1,236 @@
+"""Outline and content generation runs that go wrong, or meet human edits.
+
+Whatever happens, a run must end (the review page polls it until it does) and
+must not cost the reviewer the course they already had.
+"""
+import asyncio
+import json
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy.orm import Session
+
+from app.db.models import (
+    Chapter,
+    ChapterTest,
+    ChunkParent,
+    Course,
+    CourseDocument,
+    DocumentStatus,
+    GenerationRun,
+    GenerationRunStatus,
+    Lesson,
+    Question,
+    Quiz,
+    Section,
+)
+from app.schemas.outline_schemas import OutlineActionBody
+from app.services import lesson_service, outline_service
+from app.services.outline_edit_service import apply_action
+from app.services.qvac_structured import LlmDisabledError, StructuredGenerationError
+
+pytestmark = pytest.mark.usefixtures("enforce_foreign_keys")
+
+
+@pytest.fixture
+def course(db) -> Course:
+    """One published chapter, one draft chapter with a written lesson, one ready document."""
+    course = Course(id="c", title="Course", section=Section(title="S"))
+    db.add(course)
+    db.flush()
+    db.add_all([
+        Chapter(id="live", course_id="c", title="Live", order_index=0, status="published"),
+        Chapter(id="draft", course_id="c", title="Draft", order_index=1, status="draft"),
+        CourseDocument(id="doc", course_id="c", filename="notes.pdf", size=1, status=DocumentStatus.READY,
+                       section_tree_json=json.dumps([_section("One", "p1"), _section("Two", "p2")])),
+        ChunkParent(id="p1", doc_id="doc", course_id="c", text="Bitcoin blocks hold transactions."),
+        ChunkParent(id="p2", doc_id="doc", course_id="c", text="Bitcoin miners order transactions."),
+    ])
+    db.flush()
+    db.add_all([
+        Lesson(id=f"l{n}", chapter_id="draft", title=f"Lesson {n}", content="", order_index=n - 1,
+               status="draft", source_refs_json=json.dumps([f"p{n}"]))
+        for n in (1, 2)
+    ])
+    db.add(GenerationRun(id="run", course_id="c", doc_ids_json='["doc"]'))
+    db.commit()
+    return course
+
+
+def _section(title: str, chunk_id: str) -> dict:
+    return {"title": title, "level": 1, "parent_chunk_ids": [chunk_id], "children": []}
+
+
+def _topic(title: str) -> dict:
+    return {"lessons": [{"title": title, "key_concepts": ["k"], "difficulty": "beginner"}]}
+
+
+def _outline(*titles: str) -> dict:
+    return {"chapters": [
+        {"title": title, "description": "", "lessons": [
+            {"title": f"{title} lesson", "description": "", "objectives": ["o"], "candidate_indices": [0]}
+        ]} for title in titles
+    ]}
+
+
+async def _generate_outline(db, *answers, doc_ids=("doc",)) -> GenerationRun:
+    """Run outline generation with the model's answers (or errors) in call order."""
+    with patch("app.services.outline_service.generate_json", AsyncMock(side_effect=answers)):
+        await outline_service.generate_outline(course_id="c", doc_ids=list(doc_ids), db=db, run_id="run")
+    db.expire_all()
+    return db.get(GenerationRun, "run")
+
+
+def _chapters(db) -> list[tuple[int, str]]:
+    return [(ch.order_index, ch.title)
+            for ch in db.query(Chapter).filter_by(course_id="c").order_by(Chapter.order_index)]
+
+
+BEFORE = [(0, "Live"), (1, "Draft")]
+
+
+# ---------------------------------------------------------------------------
+# Outline
+# ---------------------------------------------------------------------------
+
+async def test_one_unreadable_section_does_not_lose_the_others(db, course):
+    run = await _generate_outline(
+        db, StructuredGenerationError("bad JSON"), _topic("B"), _outline("Only"))
+
+    assert run.status == GenerationRunStatus.DONE
+    lesson = db.query(Lesson).filter_by(title="Only lesson").one()
+    assert json.loads(lesson.source_refs_json) == ["p2"]
+
+
+@pytest.mark.parametrize("answers", [
+    pytest.param([LlmDisabledError("off")], id="model off while reading documents"),
+    pytest.param([httpx.ConnectError("refused")], id="service down while reading documents"),
+    pytest.param([_topic("A"), _topic("B"), LlmDisabledError("off")], id="model off while grouping"),
+    pytest.param([_topic("A"), _topic("B"), StructuredGenerationError("bad JSON")], id="bad JSON while grouping"),
+    pytest.param([_topic("A"), _topic("B"), httpx.ConnectError("refused")], id="service down while grouping"),
+    pytest.param([_topic("A"), _topic("B"), {"chapters": []}], id="no chapters"),
+    pytest.param([_topic("A"), _topic("B"), {"chapters": [*_outline("Ok")["chapters"], {"lessons": []}]}],
+                 id="second chapter malformed"),
+])
+async def test_a_failed_outline_run_ends_and_keeps_the_previous_outline(db, course, answers):
+    run = await _generate_outline(db, *answers)
+
+    assert run.status == GenerationRunStatus.ERROR
+    assert run.error_message and run.finished_at
+    assert _chapters(db) == BEFORE
+    assert db.query(Lesson).count() == 2
+
+
+async def test_a_database_error_while_saving_ends_the_run(db, course):
+    """A failed flush leaves the session unusable until it is rolled back."""
+    unsaveable = _outline("Bad")
+    unsaveable["chapters"][0]["title"] = None
+
+    run = await _generate_outline(db, _topic("A"), _topic("B"), unsaveable)
+
+    assert run.status == GenerationRunStatus.ERROR
+    assert _chapters(db) == BEFORE
+
+
+async def test_a_cancelled_outline_run_is_not_left_running(db, course):
+    """The job queue cancels a job that exceeds its time limit."""
+    with pytest.raises(asyncio.CancelledError):
+        await _generate_outline(db, asyncio.CancelledError())
+
+    run = db.get(GenerationRun, "run")
+    assert run.status == GenerationRunStatus.ERROR
+    assert run.finished_at
+
+
+async def test_a_retried_run_drops_the_error_of_the_first_attempt(db, course):
+    with pytest.raises(asyncio.CancelledError):
+        await _generate_outline(db, asyncio.CancelledError())
+
+    run = await _generate_outline(db, _topic("A"), _topic("B"), _outline("New"))
+
+    assert (run.status, run.error_message) == (GenerationRunStatus.DONE, None)
+
+
+# ---------------------------------------------------------------------------
+# Runs lost with the process that ran them
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("queue_url, statuses", [
+    (None, {"run": "error", "active": "error", "old": "done"}),
+    ("redis://queue", {"run": "queued", "active": "running", "old": "done"}),
+])
+async def test_restarting_the_api_closes_the_runs_it_was_executing(db, course, monkeypatch, queue_url, statuses):
+    """With a job queue the runs belong to the worker, which may still be busy."""
+    from app import main
+
+    db.add_all([
+        GenerationRun(id="active", course_id="c", doc_ids_json="[]", status=GenerationRunStatus.RUNNING),
+        GenerationRun(id="old", course_id="c", doc_ids_json="[]", status=GenerationRunStatus.DONE),
+    ])
+    db.commit()
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr("app.db.session.SessionLocal", lambda: Session(db.get_bind()))
+    monkeypatch.setattr("arq.connections.create_pool", AsyncMock())
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    if queue_url:
+        monkeypatch.setenv("REDIS_URL", queue_url)
+
+    async with main.lifespan(FastAPI()):
+        pass
+
+    db.expire_all()
+    assert {run.id: run.status for run in db.query(GenerationRun)} == statuses
+
+
+# ---------------------------------------------------------------------------
+# Lesson content
+# ---------------------------------------------------------------------------
+
+_CONTENT = {"content": "Blocks hold transactions [ref_1].", "objectives": ["o"], "glossary": [],
+            "self_check": ["Why?", "How?"]}
+_PASS = {"faithful": True, "issues": []}
+_NO_QUIZ = {"questions": [], "trace": {}}
+
+
+async def _generate_content(db, *answers, quiz=_NO_QUIZ, lesson_ids=None) -> GenerationRun:
+    with patch("app.services.lesson_service.generate_json", AsyncMock(side_effect=answers)), \
+         patch("app.services.quiz_generation.quiz_harness.run", AsyncMock(return_value=quiz)):
+        await lesson_service.generate_course_content(course_id="c", db=db, run_id="run", lesson_ids=lesson_ids)
+    db.expire_all()
+    return db.get(GenerationRun, "run")
+
+
+async def test_one_lesson_the_model_cannot_write_does_not_stop_the_others(db, course):
+    run = await _generate_content(db, StructuredGenerationError("bad JSON"), _CONTENT, _PASS)
+
+    assert run.status == GenerationRunStatus.DONE
+    assert (db.get(Lesson, "l1").status, db.get(Lesson, "l1").content) == ("needs_review", "")
+    assert db.get(Lesson, "l2").status == "published"
+
+
+async def test_an_empty_answer_from_the_model_needs_review(db, course):
+    await _generate_content(db, {**_CONTENT, "content": "  "}, lesson_ids=["l1"])
+    assert (db.get(Lesson, "l1").status, db.get(Lesson, "l1").content) == ("needs_review", "")
+
+
+@pytest.mark.parametrize("error", [LlmDisabledError("off"), httpx.ConnectError("refused")])
+async def test_a_failed_content_run_ends_and_keeps_finished_lessons(db, course, error):
+    run = await _generate_content(db, _CONTENT, _PASS, error)
+
+    assert run.status == GenerationRunStatus.ERROR
+    assert run.error_message and run.finished_at
+    assert "Blocks hold transactions" in db.get(Lesson, "l1").content
+    assert db.get(Lesson, "l2").content == ""
+
+
+async def test_a_content_run_without_lessons_reports_it(db, course):
+    run = await _generate_content(db, lesson_ids=["missing"])
+    assert run.status == GenerationRunStatus.ERROR
+
+
+async def test_a_cancelled_content_run_is_not_left_running(db, course):
+    with pytest.raises(asyncio.CancelledError):
+        await _generate_content(db, asyncio.CancelledError())
+    assert db.get(GenerationRun, "run").status == GenerationRunStatus.ERROR

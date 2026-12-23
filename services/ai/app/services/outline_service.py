@@ -13,7 +13,6 @@ schema server-side (extraction + validation + correction retries).
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
@@ -28,6 +27,8 @@ from app.db.models import (
     GenerationRunStatus,
     Lesson,
 )
+from app.services.generation_run_service import ends_run
+from app.services.generation_run_service import update_run as _update_run
 from app.services.qvac_structured import (
     LlmDisabledError,
     StructuredGenerationError,
@@ -210,29 +211,6 @@ def _get_section_tree(doc: CourseDocument, db: Session) -> Optional[List[Dict[st
     return build_section_tree(build_section_events_from_parents(parent_rows))
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _update_run(
-    run: GenerationRun,
-    db: Session,
-    status: str,
-    stage: Optional[str] = None,
-    error: Optional[str] = None,
-) -> None:
-    run.status = status
-    if stage is not None:
-        run.stage = stage
-    if error is not None:
-        run.error_message = error
-    if status == GenerationRunStatus.RUNNING and run.started_at is None:
-        run.started_at = _now_iso()
-    if status in (GenerationRunStatus.DONE, GenerationRunStatus.ERROR):
-        run.finished_at = _now_iso()
-    db.commit()
-
-
 # ---------------------------------------------------------------------------
 # Map step
 # ---------------------------------------------------------------------------
@@ -404,6 +382,7 @@ def _persist_outline(
 # Main orchestrator
 # ---------------------------------------------------------------------------
 
+@ends_run
 async def generate_outline(
     course_id: str,
     doc_ids: List[str],
@@ -481,6 +460,13 @@ async def generate_outline(
     except Exception as exc:
         logger.exception("outline reduce: unexpected error")
         _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
+        return
+
+    if not outline.get("chapters"):
+        _update_run(
+            run, db, GenerationRunStatus.ERROR,
+            error="The model returned no chapters. The previous outline was kept.",
+        )
         return
 
     # ---- PERSIST ----
