@@ -23,7 +23,7 @@ import pytest
 
 from app.core.config import create_access_token
 from app.db.models import ChunkParent, DocumentProcessingStage, DocumentStatus
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _DOCS = _REPO_ROOT / "docs" / "src"
@@ -312,6 +312,7 @@ def test_pptx_citation_preview_uses_slide_instead_of_sample_index(client, db, tm
     assert all(chunk["section"] == "Transaction overview" for chunk in sample)
 
     user = make_user(db)
+    enrol(db, user, course)
     token = create_access_token(user.id, user.email, "student")
     headers = {"Authorization": f"Bearer {token}"}
     preview = client.get(f"/api/documents/{doc_id}/preview?page=2", headers=headers)

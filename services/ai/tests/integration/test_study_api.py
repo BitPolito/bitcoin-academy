@@ -12,7 +12,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.core.config import create_access_token
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 pytestmark = pytest.mark.usefixtures("documents_exist")
 
@@ -107,6 +107,7 @@ def test_study_rejects_invalid_token(client, db):
 def test_study_rejects_missing_action(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/study",
         json={"query": "What is Bitcoin?"},
@@ -119,6 +120,7 @@ def test_study_rejects_missing_action(client, db):
 def test_study_rejects_invalid_action(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/study",
         json={"action": "not_a_real_action", "query": "What is Bitcoin?"},
@@ -131,6 +133,7 @@ def test_study_rejects_invalid_action(client, db):
 def test_study_rejects_empty_query(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/study",
         json={"action": "explain", "query": ""},
@@ -149,6 +152,7 @@ def test_study_action_echoed_in_response(client, db, action):
     """action field in the response must match the requested action."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -170,6 +174,7 @@ def test_study_dispatches_with_correct_workspace(client, db):
     """QVAC must be called with workspace == course_id."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock_post = AsyncMock(return_value=_qvac_empty())
     with patch("app.services.study_service._qvac_client.post", mock_post):
@@ -187,6 +192,7 @@ def test_study_dispatches_with_correct_workspace(client, db):
 def test_study_dispatches_with_correct_question(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock_post = AsyncMock(return_value=_qvac_empty())
     with patch("app.services.study_service._qvac_client.post", mock_post):
@@ -208,6 +214,7 @@ def test_study_uses_the_hybrid_pipeline_candidate_pool(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock_post = AsyncMock(return_value=_qvac_with_sources())
     with patch("app.services.study_service._qvac_client.post", mock_post):
@@ -228,6 +235,7 @@ def test_study_retrieve_action_skips_generation(client, db):
     """retrieve action is retrieve-only: no LLM call, answer comes from passages."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -252,6 +260,7 @@ def test_study_retrieve_action_skips_generation(client, db):
 def test_study_returns_citations_on_hit(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -275,6 +284,7 @@ def test_study_citation_schema(client, db):
     """Each citation must have the expected fields with correct types."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -300,6 +310,7 @@ def test_study_citation_schema(client, db):
 def test_study_citation_scores_preserved(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -321,6 +332,7 @@ def test_study_citation_scores_preserved(client, db):
 def test_study_no_citations_when_empty_corpus(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -349,6 +361,7 @@ def test_study_qvac_down_returns_503(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -370,6 +383,7 @@ def test_study_qvac_down_is_not_an_empty_result(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -394,6 +408,7 @@ def test_study_qvac_down_message_is_actionable(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -415,6 +430,7 @@ def test_study_qvac_timeout_is_reported_separately(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -439,6 +455,7 @@ def test_study_qvac_timeout_is_reported_separately(client, db):
 def test_study_response_has_required_fields(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -469,6 +486,7 @@ def test_study_rag_only_skips_generation(client, db):
     """rag_only=true must never call _generate regardless of action."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -494,6 +512,7 @@ def test_study_rag_only_returns_200_for_all_actions(client, db, action):
     """Every action must succeed in rag_only mode even without an LLM."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -514,6 +533,7 @@ def test_study_rag_only_answer_contains_retrieved_passages(client, db):
     """Answer in rag_only mode must be the raw context block, not a generated string."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -536,6 +556,7 @@ def test_study_rag_only_defaults_to_false(client, db):
     """Omitting rag_only must behave identically to rag_only=false."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     qvac_resp = _qvac_empty()
     with patch(
@@ -560,6 +581,7 @@ def test_study_rag_only_defaults_to_false(client, db):
 def test_study_refuses_a_query_without_enough_text(client, db, path, query):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     resp = client.post(
         f"/api/courses/{course.id}/{path}", json=_study_payload(query=query), headers=_auth(user.id)

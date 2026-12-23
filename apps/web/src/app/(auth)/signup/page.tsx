@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn } from 'next-auth/react';
-import { FormEvent, useState } from 'react';
+import { FormEvent, Suspense, useState } from 'react';
 
 import { API_BASE_URL } from '@/lib/api';
+import { localPath, withCallback } from '@/lib/auth/callback';
 import { openPage } from '@/lib/openPage';
 
 interface FormErrors {
@@ -21,8 +22,9 @@ const inputBorder = 'form-input-border';
 const inputBorderErr = 'form-input-border-err';
 const labelClass = 'form-label';
 
-export default function SignupPage() {
+function SignupForm() {
   const router = useRouter();
+  const requestedPage = useSearchParams().get('callbackUrl');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -73,6 +75,7 @@ export default function SignupPage() {
     setErrors({});
     if (!validateForm()) return;
     setIsLoading(true);
+    const callbackUrl = localPath(requestedPage);
     try {
       const registerResponse = await fetch(`${API_BASE_URL}/auth/register`, {
         method: 'POST',
@@ -104,13 +107,15 @@ export default function SignupPage() {
         email,
         password,
         redirect: false,
-        callbackUrl: '/courses',
+        callbackUrl,
       });
 
       if (result?.error) {
-        router.push('/login?message=Registration successful. Please log in.');
+        router.push(
+          withCallback('/login?message=Registration successful. Please log in.', requestedPage)
+        );
       } else if (result?.ok) {
-        openPage('/courses');
+        openPage(callbackUrl);
       }
     } catch {
       setErrors({ general: 'An unexpected error occurred. Please try again.' });
@@ -307,11 +312,26 @@ export default function SignupPage() {
         </div>
 
         <div className="mt-4">
-          <Link href="/login" className="btn-ghost w-full justify-center">
+          <Link
+            href={withCallback('/login', requestedPage)}
+            className="btn-ghost w-full justify-center"
+          >
             Sign in instead
           </Link>
         </div>
       </div>
     </div>
+  );
+}
+
+export default function SignupPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="mt-8 bg-white dark:bg-[#0f0f0f] py-8 px-4 b-thin sm:rounded-lg sm:px-10 min-h-[320px]" />
+      }
+    >
+      <SignupForm />
+    </Suspense>
   );
 }

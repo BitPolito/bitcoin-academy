@@ -24,7 +24,7 @@ from app.workers.pipeline import (
     PROCESSING_FAILED_ERROR,
     UNREADABLE_FILE_ERROR,
 )
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 from tests.integration.test_pipeline_e2e import _run_pipeline
 
 
@@ -244,6 +244,7 @@ def test_document_list_exposes_indexing_status(client, db):
 
     course, _ = make_course_with_lessons(db)
     user = make_user(db)
+    enrol(db, user, course)
     db.add(CourseDocument(
         course_id=course.id, filename="notes.md", mime_type="text/markdown", size=10,
         status="ready", processing_stage="done", indexing_status="qvac_failed",

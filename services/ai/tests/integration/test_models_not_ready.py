@@ -12,7 +12,7 @@ import pytest
 
 from app.services import chat_service, qvac_router, qvac_structured, study_service
 from app.workers import pipeline
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 from tests.integration.test_study_api import _auth, _study_payload
 from tests.unit.test_study_service import _make_pack
 
@@ -77,6 +77,7 @@ def test_health_reports_the_worse_of_two_workers(client):
 def test_study_says_the_models_are_not_ready_and_caches_nothing(client, db, path, stage):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     retrieval = (
         patch.object(study_service, "_qvac_client", _worker_not_ready())
         if stage == "retrieval"

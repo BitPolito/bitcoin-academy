@@ -96,6 +96,17 @@ def test_the_quiz_is_valid(lesson):
         assert len(labels) >= 2 and all(labels) and len(set(labels)) == len(labels)
 
 
+def test_a_student_reads_the_course_only_after_joining_with_its_link(
+    teacher, student, course, published
+):
+    assert student.send("GET", f"/courses/{course}/lessons").status_code == 404
+    link = teacher.send("PATCH", f"/courses/{course}/enrolment", json={"access": "link"}).json()
+
+    student.post(f"/join/{link['join_code']}")
+
+    assert published in [lesson["id"] for lesson in student.get(f"/courses/{course}/lessons")]
+
+
 def test_a_student_passes_the_quiz_at_the_second_attempt(student, published):
     quiz = student.get(f"/lessons/{published}/quiz")
     first_options = {q["id"]: q["options"][0]["id"] for q in quiz["questions"]}

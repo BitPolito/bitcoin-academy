@@ -13,7 +13,7 @@ for service in $("${compose[@]}" config --services); do
   "${compose[@]}" logs --no-color --timestamps "$service" > "$out/$service.log" 2>&1
 done
 
-while IFS='=' read -r name value; do
+while IFS='=' read -r name value || [ -n "$name" ]; do
   case $name in
     SECRET_KEY | NEXTAUTH_SECRET | POSTGRES_PASSWORD)
       value=${value#[\"\']} value=${value%[\"\']}
