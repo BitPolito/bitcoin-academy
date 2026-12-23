@@ -139,7 +139,7 @@ class Settings:
         )
     if ENVIRONMENT == "production" and DEBUG_MODE:
         raise ValueError(
-            "❌ CRITICAL: DEBUG_MODE must be off in production: /api/debug/* has no authentication."
+            "❌ CRITICAL: DEBUG_MODE must be off in production: /api/debug/* shows how answers are built."
         )
     if ENVIRONMENT == "production" and "change-me" in SECRET_KEY_LOWER:
         raise ValueError(

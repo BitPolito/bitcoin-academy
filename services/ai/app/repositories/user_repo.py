@@ -8,6 +8,7 @@ from app.db.models import (
     AttemptAnswer,
     Certificate,
     Course,
+    Enrolment,
     QuizAttempt,
     Resource,
     User,
@@ -135,6 +136,7 @@ class UserRepository:
             UserCourseProgress,
             UserBadge,
             Certificate,
+            Enrolment,
         ):
             self.db.execute(delete(model).where(model.user_id == user_id))
         self.db.execute(update(Course).where(Course.owner_id == user_id).values(owner_id=None))

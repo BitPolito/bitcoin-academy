@@ -13,6 +13,7 @@ from app.db.models import (
     AttemptAnswer,
     Certificate,
     Course,
+    Enrolment,
     Question,
     Quiz,
     QuizAttempt,
@@ -25,7 +26,7 @@ from app.db.models import (
 )
 from app.middleware.security import lockout_manager
 from app.services import auth_service, email_service
-from tests.conftest import make_course_with_lessons
+from tests.conftest import enrol, make_course_with_lessons
 
 EMAIL = "learner@example.com"
 OLD, NEW = "SecureP@ss123!", "An0ther-Harbour!"
@@ -258,6 +259,7 @@ class TestDeleteAccount:
         user_id = session["user"]["id"]
         course, lessons = make_course_with_lessons(db)
         course.owner_id = user_id
+        enrol(db, db.get(User, user_id), course)
         quiz = Quiz(scope=QuizScope.LESSON, lesson_id=lessons[0].id)
         db.add(quiz)
         db.flush()
@@ -284,7 +286,14 @@ class TestDeleteAccount:
 
         db.expire_all()
         assert db.query(User).filter_by(id=user_id).count() == 0
-        for model in (QuizAttempt, AttemptAnswer, UserLessonProgress, UserBadge, Certificate):
+        for model in (
+            QuizAttempt,
+            AttemptAnswer,
+            UserLessonProgress,
+            UserBadge,
+            Certificate,
+            Enrolment,
+        ):
             assert db.query(model).count() == 0
         assert db.query(Course).filter_by(id=course_id).one().owner_id is None
         assert db.query(Resource).one().created_by is None

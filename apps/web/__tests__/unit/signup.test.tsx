@@ -6,7 +6,7 @@ import * as React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { signIn } from 'next-auth/react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const SignupPage = require('../../src/app/(auth)/signup/page').default;
@@ -19,6 +19,7 @@ jest.mock('next-auth/react', () => ({
 // Mock next/navigation
 jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
+  useSearchParams: jest.fn(),
 }));
 
 // Mock fetch
@@ -33,6 +34,7 @@ describe('SignupPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useRouter as jest.Mock).mockReturnValue(mockRouter);
+    (useSearchParams as jest.Mock).mockReturnValue(new URLSearchParams());
     (global.fetch as jest.Mock).mockReset();
   });
 
@@ -225,6 +227,36 @@ describe('SignupPage', () => {
           })
         );
       });
+    });
+
+    async function signUpFrom(callbackUrl: string) {
+      (useSearchParams as jest.Mock).mockReturnValue(new URLSearchParams({ callbackUrl }));
+      (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      render(<SignupPage />);
+      await userEvent.type(screen.getByLabelText(/email/i), 'test@example.com');
+      await userEvent.type(screen.getByLabelText(/^password$/i), 'ValidPass123!');
+      await userEvent.type(screen.getByLabelText(/confirm password/i), 'ValidPass123!');
+      fireEvent.click(screen.getByRole('button', { name: /create account/i }));
+    }
+
+    it.each([
+      ['/join/abc', '/join/abc'],
+      ['https://evil.example/join/abc', '/courses'],
+      ['//evil.example', '/courses'],
+    ])('after registration, callbackUrl %j leads to %s', async (callbackUrl, target) => {
+      (signIn as jest.Mock).mockResolvedValue({ ok: true });
+      await signUpFrom(callbackUrl);
+      await waitFor(() => expect(mockRouter.push).toHaveBeenCalledWith(target));
+    });
+
+    it('keeps the requested page when the first sign-in fails', async () => {
+      (signIn as jest.Mock).mockResolvedValue({ error: 'CredentialsSignin' });
+      await signUpFrom('/join/abc');
+      await waitFor(() =>
+        expect(mockRouter.push).toHaveBeenCalledWith(
+          expect.stringMatching(/^\/login\?message=.*&callbackUrl=%2Fjoin%2Fabc$/)
+        )
+      );
     });
 
     it('auto-logs in after successful registration', async () => {

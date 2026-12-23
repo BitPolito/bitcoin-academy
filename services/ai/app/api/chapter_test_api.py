@@ -19,8 +19,8 @@ from app.core.config import TokenPayload
 from app.core.errors import NotFoundError, ValidationError_
 from app.db.models import Chapter, OptionChoice, Question
 from app.db.session import get_db
-from app.middleware.auth import CurrentUser, get_current_user
-from app.middleware.course_access import require_course_manager
+from app.middleware.auth import CurrentUser
+from app.middleware.course_access import require_course_manager, require_course_reader
 from app.services import chapter_test_service
 
 router = APIRouter(prefix="/api", tags=["Chapter Tests"])
@@ -105,7 +105,7 @@ def generate_chapter_test(
 def get_chapter_test(
     chapter_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
 ):
     chapter = db.query(Chapter).filter(Chapter.id == chapter_id).first()
     if chapter is None:

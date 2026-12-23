@@ -1,4 +1,5 @@
 import { getSession, signOut } from 'next-auth/react';
+import { loginFromHere } from '@/lib/auth/callback';
 
 // In Docker, API_BASE_URL points to the container-internal URL for SSR;
 // browsers fall back to the NEXT_PUBLIC_ value baked in at build time.
@@ -75,7 +76,7 @@ async function renewAccessToken(refused?: string): Promise<string | undefined> {
   const wasRevoked =
     session?.user.accessToken === refused && Date.now() < (session?.accessTokenExpires ?? 0);
   if (wasRevoked || session?.error === 'RefreshAccessTokenError') {
-    void signOut({ callbackUrl: '/login' });
+    void signOut({ callbackUrl: loginFromHere() });
   }
   return session?.user.accessToken;
 }

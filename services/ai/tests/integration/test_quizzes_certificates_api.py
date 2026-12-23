@@ -21,7 +21,7 @@ from app.db.models import (
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk, EvidencePack
 from app.services.quiz_generation import persist_quiz
 from app.services.study_service import DispatchResult, SourceChunk
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 
 def _auth(user_id: str, role: str = "student") -> dict:
@@ -85,6 +85,7 @@ class TestGenerateQuiz:
     def test_generate_quiz_persists_to_db(self, client, db):
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
 
         with patch(
             "app.services.study_service.dispatch", new_callable=AsyncMock
@@ -118,6 +119,7 @@ class TestGenerateQuiz:
     def test_generate_quiz_uses_evidence_pack_chunk_id(self, client, db):
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
 
         with patch(
             "app.services.study_service.dispatch", new_callable=AsyncMock
@@ -142,6 +144,7 @@ class TestGenerateQuiz:
     def test_generate_quiz_422_when_no_source_material(self, client, db):
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
 
         with patch(
             "app.services.study_service.dispatch", new_callable=AsyncMock
@@ -168,6 +171,7 @@ class TestListQuizzes:
     def test_list_quizzes_returns_empty_list(self, client, db):
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
         resp = client.get(
             f"/api/courses/{course.id}/quizzes",
             headers=_auth(user.id),
@@ -179,6 +183,7 @@ class TestListQuizzes:
     def test_list_quizzes_returns_only_this_course(self, client, db):
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
         other_course, _ = make_course_with_lessons(db)
 
         persist_quiz(db, _QUESTIONS, scope=QuizScope.COURSE, title="Q1", course_id=course.id)
@@ -222,6 +227,7 @@ class TestGetQuiz:
     def test_get_quiz_never_exposes_is_correct(self, client, db):
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
         quiz = persist_quiz(db, _QUESTIONS, scope=QuizScope.COURSE, title="Q", course_id=course.id)
 
         resp = client.get(f"/api/quizzes/{quiz.id}", headers=_auth(user.id))
@@ -253,7 +259,8 @@ class TestLessonQuizForStudents:
     @pytest.mark.integration
     def test_student_takes_the_quiz_without_seeing_the_answers(self, client, db):
         user = make_user(db)
-        _, lessons = make_course_with_lessons(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         quiz = _lesson_quiz(db, lessons[0])
 
         body = client.get(f"/api/lessons/{lessons[0].id}/quiz", headers=_auth(user.id)).json()
@@ -275,7 +282,8 @@ class TestLessonQuizForStudents:
     @pytest.mark.integration
     def test_newest_quiz_is_served_after_regeneration(self, client, db):
         user = make_user(db)
-        _, lessons = make_course_with_lessons(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         old = _lesson_quiz(db, lessons[0])
         db.add(QuizAttempt(quiz_id=old.id, user_id=user.id))  # keeps the old version
         db.commit()
@@ -288,7 +296,8 @@ class TestLessonQuizForStudents:
     @pytest.mark.integration
     def test_404_when_the_lesson_has_no_quiz(self, client, db):
         user = make_user(db)
-        _, lessons = make_course_with_lessons(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         resp = client.get(f"/api/lessons/{lessons[0].id}/quiz", headers=_auth(user.id))
         assert resp.status_code == 404
 
@@ -298,7 +307,8 @@ class TestUnpublishedQuizzes:
     @pytest.mark.parametrize("level", ["lesson", "chapter"])
     def test_lesson_quiz_is_hidden_from_students_only(self, client, db, level):
         user = make_user(db)
-        _, lessons = make_course_with_lessons(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         quiz = _lesson_quiz(db, lessons[0])
         _hide(db, lessons[0], level)
 
@@ -309,7 +319,8 @@ class TestUnpublishedQuizzes:
     @pytest.mark.integration
     def test_hidden_quiz_cannot_be_attempted_to_read_its_answers(self, client, db):
         user = make_user(db)
-        _, lessons = make_course_with_lessons(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         quiz = _lesson_quiz(db, lessons[0])
         _hide(db, lessons[0], "lesson")
 
@@ -326,7 +337,8 @@ class TestUnpublishedQuizzes:
     @pytest.mark.integration
     def test_test_of_a_draft_chapter_is_hidden_from_students_only(self, client, db):
         user = make_user(db)
-        _, lessons = make_course_with_lessons(db)
+        course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         _lesson_quiz(db, lessons[0])
         chapter_id = lessons[0].chapter_id
         built = client.post(
@@ -345,6 +357,7 @@ class TestUnpublishedQuizzes:
         course, lessons = make_course_with_lessons(db)
         other_course, _ = make_course_with_lessons(db)
         course.owner_id, other_course.owner_id = owner.id, other.id
+        enrol(db, other, course)
         _lesson_quiz(db, lessons[0])
         chapter_id = lessons[0].chapter_id
         built = client.post(
@@ -381,8 +394,11 @@ class TestSubmitQuiz:
     @pytest.mark.integration
     def test_submit_quiz_rejects_missing_answers(self, client, db):
         user = make_user(db)
+        course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
+        quiz = persist_quiz(db, _QUESTIONS, scope=QuizScope.COURSE, title="Q", course_id=course.id)
         resp = client.post(
-            "/api/quizzes/some-quiz-id/attempts",
+            f"/api/quizzes/{quiz.id}/attempts",
             json={},
             headers=_auth(user.id),
         )
@@ -394,6 +410,7 @@ class TestSubmitQuiz:
 
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
         quiz = persist_quiz(db, _QUESTIONS, scope=QuizScope.COURSE, title="Q", course_id=course.id)
 
         question = db.query(Question).filter(Question.quiz_id == quiz.id).first()
@@ -424,6 +441,7 @@ class TestSubmitQuiz:
 
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
         quiz = persist_quiz(db, _QUESTIONS, scope=QuizScope.COURSE, title="Q", course_id=course.id)
 
         question = db.query(Question).filter(Question.quiz_id == quiz.id).first()
@@ -456,6 +474,8 @@ class TestMyQuizAttempts:
         other_user = make_user(db)
         course, lessons = make_course_with_lessons(db)
         other_course, _ = make_course_with_lessons(db)
+        for learner, attended in ((user, course), (other_user, course), (user, other_course)):
+            enrol(db, learner, attended)
         kwargs = {"course_id": course.id} if scope == QuizScope.COURSE else {}
         if scope == QuizScope.LESSON:
             kwargs["lesson_id"] = lessons[0].id
@@ -491,6 +511,7 @@ class TestMyQuizAttempts:
 
         user = make_user(db)
         course, _ = make_course_with_lessons(db)
+        enrol(db, user, course)
         quiz = persist_quiz(db, _QUESTIONS, scope=QuizScope.COURSE, title="Q", course_id=course.id)
         question = db.query(Question).filter(Question.quiz_id == quiz.id).first()
         opt = db.query(OptionChoice).filter(OptionChoice.question_id == question.id).first()
@@ -574,6 +595,7 @@ class TestVerifyCertificate:
     def test_confirms_the_certificate_without_personal_data(self, client, db):
         user = make_user(db)
         course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         _complete(client, user, course, lessons)
         cert = _issue(client, user, course).json()
 
@@ -591,6 +613,7 @@ class TestVerifyCertificate:
     def test_code_is_accepted_in_lower_case(self, client, db):
         user = make_user(db)
         course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         _complete(client, user, course, lessons)
         code = _issue(client, user, course).json()["code"]
 
@@ -630,6 +653,7 @@ class TestIssueCertificate:
     def test_refused_until_every_lesson_is_completed(self, client, db):
         user = make_user(db)
         course, lessons = make_course_with_lessons(db, n_lessons=2)
+        enrol(db, user, course)
         _complete(client, user, course, lessons[:1])
 
         resp = _issue(client, user, course)
@@ -642,12 +666,14 @@ class TestIssueCertificate:
     def test_refused_for_a_course_without_lessons(self, client, db):
         user = make_user(db)
         course, _ = make_course_with_lessons(db, n_lessons=0)
+        enrol(db, user, course)
         assert _issue(client, user, course).status_code == 403
 
     @pytest.mark.integration
     def test_issued_certificate_is_listed_for_its_owner_only(self, client, db):
         user, other = make_user(db), make_user(db)
         course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         _complete(client, user, course, lessons)
 
         resp = _issue(client, user, course)
@@ -663,6 +689,7 @@ class TestIssueCertificate:
     def test_refused_when_a_lesson_was_added_after_completion(self, client, db):
         user = make_user(db)
         course, lessons = make_course_with_lessons(db, n_lessons=3)
+        enrol(db, user, course)
         _complete(client, user, course, lessons)
         _add_lesson(db, lessons[0].chapter_id)
 
@@ -672,6 +699,7 @@ class TestIssueCertificate:
     def test_certificate_stays_valid_when_a_lesson_is_added(self, client, db):
         user = make_user(db)
         course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         _complete(client, user, course, lessons)
         code = _issue(client, user, course).json()["code"]
         _add_lesson(db, lessons[0].chapter_id)
@@ -688,6 +716,7 @@ class TestRevokedCertificate:
     def test_student_cannot_undo_a_revocation(self, client, db):
         user, admin = make_user(db), make_user(db, role=UserRole.ADMIN)
         course, lessons = make_course_with_lessons(db)
+        enrol(db, user, course)
         _complete(client, user, course, lessons)
         cert = _issue(client, user, course).json()
         url = f"/api/admin/certificates/{cert['id']}/revoke"

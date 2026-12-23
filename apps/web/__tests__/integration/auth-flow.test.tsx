@@ -44,6 +44,7 @@ describe('Authentication Flow Integration', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useRouter as jest.Mock).mockReturnValue(mockRouter);
+    mockSearchParams.get.mockReset().mockReturnValue(null);
     (useSearchParams as jest.Mock).mockReturnValue(mockSearchParams);
     (useSession as jest.Mock).mockReturnValue({ data: null, status: 'unauthenticated' });
     (global.fetch as jest.Mock).mockReset();
@@ -265,6 +266,24 @@ describe('Authentication Flow Integration', () => {
 
       const loginLink = screen.getByRole('link', { name: /sign in instead/i });
       expect(loginLink).toHaveAttribute('href', '/login');
+    });
+
+    it('keeps the page the visitor asked for, on both links', () => {
+      mockSearchParams.get.mockImplementation((key: string) =>
+        key === 'callbackUrl' ? '/join/abc?x=1' : null
+      );
+      render(<LoginPage />);
+      render(<SignupPage />);
+
+      const target = 'callbackUrl=%2Fjoin%2Fabc%3Fx%3D1';
+      expect(screen.getByRole('link', { name: /create an account/i })).toHaveAttribute(
+        'href',
+        `/signup?${target}`
+      );
+      expect(screen.getByRole('link', { name: /sign in instead/i })).toHaveAttribute(
+        'href',
+        `/login?${target}`
+      );
     });
   });
 

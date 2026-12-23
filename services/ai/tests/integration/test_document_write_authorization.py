@@ -1,7 +1,7 @@
 """Role checks on the endpoints that change course material.
 
 In a course they do not own, students cannot upload, re-ingest or delete documents
-(or re-index the course), but keep read access to the material: listing, status,
+(or re-index the course). Those enrolled keep read access to the material: listing, status,
 detail, preview, structure and file. The course owner is covered in
 test_course_manager_authorization.py.
 """
@@ -13,16 +13,18 @@ from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutErr
 
 from app.api import documents_api
 from app.core.config import create_access_token, decode_token
-from app.db.models import CourseDocument, UserRole
+from app.db.models import Course, CourseDocument, UserRole
 from app.services import document_service
 from app.workers import pipeline
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 _WRITERS = [UserRole.INSTRUCTOR, UserRole.ADMIN]
 
 
-def _headers(db, role: UserRole) -> dict:
+def _headers(db, role: UserRole, enrolled_in: str | None = None) -> dict:
     user = make_user(db, role)
+    if enrolled_in:
+        enrol(db, user, db.get(Course, enrolled_in))
     token = create_access_token(user.id, user.email, role.value)
     return {"Authorization": f"Bearer {token}"}
 
@@ -116,7 +118,7 @@ def test_student_keeps_read_access(client, db, stored_document, path):
     course_id, doc_id = stored_document
     resp = client.get(
         path.format(course_id=course_id, doc_id=doc_id),
-        headers=_headers(db, UserRole.STUDENT),
+        headers=_headers(db, UserRole.STUDENT, enrolled_in=course_id),
     )
     assert resp.status_code == 200
 
