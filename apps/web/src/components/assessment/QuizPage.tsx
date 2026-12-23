@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
@@ -29,7 +29,14 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
   const router = useRouter();
   const { data: session } = useSession();
   const accessToken = session?.user?.accessToken;
+  const isSignedIn = Boolean(accessToken);
   const { showToast } = useToast();
+
+  // Through a ref: a renewed token must not reload the quiz and drop the answers.
+  const tokenRef = useRef(accessToken);
+  useEffect(() => {
+    tokenRef.current = accessToken;
+  }, [accessToken]);
 
   const [test, setTest] = useState<QuizData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -56,11 +63,11 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
         if (active) setLoading(false);
       }
     }
-    if (accessToken) load(accessToken);
+    if (isSignedIn && tokenRef.current) load(tokenRef.current);
     return () => {
       active = false;
     };
-  }, [loadQuiz, kind, accessToken]);
+  }, [loadQuiz, kind, isSignedIn]);
 
   async function handleSubmit() {
     if (!test) return;
