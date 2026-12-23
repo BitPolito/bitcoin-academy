@@ -244,6 +244,20 @@ class TestTokenLifecycle:
         assert family_member.status_code == 401
         assert protected_request.status_code == 401
 
+    def test_refresh_tokens_without_an_id_never_mix_sessions(self):
+        """Every JWT starts with the same characters, so a token without a jti
+        cannot be told apart from another user's by its prefix."""
+        legacy = []
+        for email in ("first@example.com", "second@example.com"):
+            token = _register(email)["tokens"]["refresh_token"]
+            payload = decode_token(token)
+            del payload["jti"], payload["family_id"]
+            legacy.append(jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM))
+
+        responses = [client.post("/api/auth/refresh", json={"refresh_token": t}) for t in legacy]
+
+        assert [r.status_code for r in responses] == [401, 401]
+
     def test_an_access_token_cannot_be_used_to_refresh(self):
         """Token types must not be interchangeable: an access token leaked from
         a log would otherwise mint unlimited new sessions."""
