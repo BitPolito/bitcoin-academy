@@ -382,6 +382,15 @@ export default function CourseReviewPage() {
           {outlinePoll.run.error_message}
         </div>
       )}
+      {contentPoll.run?.status === 'done' && contentPoll.run.error_message && (
+        <div
+          role="status"
+          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
+          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+        >
+          {contentPoll.run.error_message}
+        </div>
+      )}
       {outline?.is_stale && (
         <div
           className="mb-4 b-thin rounded-lg px-4 py-3 text-sm flex-shrink-0"
@@ -888,6 +897,11 @@ function LessonPanel({
         <button className="btn-ghost" onClick={onRegenerate} disabled={regenerating}>
           {regenerating ? 'Regenerating…' : '↺ Regenerate'}
         </button>
+        {!lesson.quiz && lesson.content && (
+          <span className="ml-auto font-mono text-[10px]" style={{ color: '#a55a00' }}>
+            No quiz: regenerate to try again
+          </span>
+        )}
         {lesson.quiz && (
           <span className="ml-auto font-mono text-[10px] opacity-60">
             Quiz: {lesson.quiz.questions.length} question

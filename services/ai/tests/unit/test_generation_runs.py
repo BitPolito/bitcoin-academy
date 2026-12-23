@@ -362,6 +362,20 @@ async def test_one_lesson_the_model_cannot_write_does_not_stop_the_others(db, co
     assert db.get(Lesson, "l2").status == "published"
 
 
+async def test_a_run_names_the_lessons_left_without_a_quiz(db, course):
+    question = {"prompt": "Q?", "correct_key": "A", "concept_tag": "t", "difficulty": "beginner",
+                "options": [{"key": key, "text": key} for key in "ABCD"]}
+    run = await _generate_content(db, _CONTENT, _PASS, lesson_ids=["l1"])
+    assert run.status == GenerationRunStatus.DONE
+    assert db.get(Lesson, "l1").title in run.error_message
+
+    run = await _generate_content(
+        db, _CONTENT, _PASS, lesson_ids=["l1"], quiz={"questions": [question], "trace": {}}
+    )
+    assert run.status == GenerationRunStatus.DONE
+    assert run.error_message is None
+
+
 async def test_an_empty_answer_from_the_model_needs_review(db, course):
     await _generate_content(db, {**_CONTENT, "content": "  "}, lesson_ids=["l1"])
     assert (db.get(Lesson, "l1").status, db.get(Lesson, "l1").content) == ("needs_review", "")

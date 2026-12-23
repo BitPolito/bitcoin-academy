@@ -504,7 +504,9 @@ chunk id, now persisted on the `Question` row as well as in the API payload.
 If the harness cannot reach the target count, it returns fewer questions
 (or none) rather than malformed output, and reports why in a `trace` object
 (targets planned, generated, rejected with reasons, repaired, final count,
-calls used/budget). `POST /courses/{course_id}/quizzes/generate` returns this
+calls used/budget), and the worker logs why the model gave no question. When a content run
+leaves lessons without a quiz, the review page names them, so they can be regenerated before the
+course is published. `POST /courses/{course_id}/quizzes/generate` returns this
 `trace` as an additive field alongside the generated quiz; the course-builder
 path logs it instead of surfacing it in the UI. A manual review of 20
 generated questions against real course material is a follow-up to this
