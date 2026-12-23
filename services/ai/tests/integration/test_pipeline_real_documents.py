@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pymupdf
@@ -464,22 +465,17 @@ def test_every_action_returns_passages_when_the_llm_is_disabled(api, qvac):
 
 
 def test_study_works_when_the_redis_cache_is_unreachable(api, monkeypatch):
-    lookups = []
-
-    def embed(text):
-        lookups.append(text)
-        return [1.0, 0.0]
-
+    client = Mock(side_effect=cache_service._redis_client)
     monkeypatch.setattr(cache_service, "_ENABLED", True)
     monkeypatch.setattr(cache_service, "_REDIS_URL", "redis://127.0.0.1:9/0")
-    monkeypatch.setattr(cache_service, "_embed", embed)  # the real one downloads a model
     api.upload(NOTES.filename, NOTES.read())
+    monkeypatch.setattr(cache_service, "_redis_client", client)
 
     response = api.study(PROBE.question)
 
     assert response.status_code == 200
     assert PROBE.quote in response.json()["citations"][0]["snippet"]
-    assert len(lookups) == 2, "Both the cache read and the cache write must be attempted"
+    assert client.call_count == 2, "Both the cache read and the cache write must be attempted"
 
 
 def test_document_waits_in_the_queue_until_a_worker_starts(api, qvac, monkeypatch):

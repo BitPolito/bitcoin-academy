@@ -17,7 +17,7 @@ Everything runs locally — no external API keys needed. The retrieval pipeline 
 | uv | latest |
 | Redis | ≥ 7 |
 
-Redis is optional in development but required in production for background ingestion, semantic cache, token blacklist, and account lockout. SQLite is used in development — no PostgreSQL setup needed.
+Redis is optional in development but required in production for background ingestion, answer cache, token blacklist, and account lockout. SQLite is used in development — no PostgreSQL setup needed.
 
 **Windows:** use `start.ps1` instead of `start.sh` (see [Windows Quick Start](#windows-quick-start) below), or use [Docker](#docker-full-stack) which works the same on all platforms.
 
@@ -181,8 +181,7 @@ Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
 | `RAG_QUERY_REWRITE` | `false` | Rewrite the raw question into a dense retrieval query |
 | `RAG_COMPRESS_CONTEXT` | `false` | Trim each passage to relevant sentences before the LLM |
 | `RAG_CONTEXTUAL_CHUNKS` | `false` | Prepend an AI-generated context prefix at ingest time |
-| `RAG_SEMANTIC_CACHE` | `true` | Enable semantic cache (requires Redis) |
-| `RAG_CACHE_THRESHOLD` | `0.92` | Cosine similarity threshold for a cache hit |
+| `RAG_SEMANTIC_CACHE` | `true` | Reuse the stored answer when the same question is asked again (requires Redis) |
 | `RAG_CACHE_TTL_SECONDS` | `86400` | Cache entry lifetime (24 h) |
 | `USE_DOCLING` | `false` | Use Docling for PDF parsing instead of pymupdf4llm |
 

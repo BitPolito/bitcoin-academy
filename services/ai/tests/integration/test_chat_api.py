@@ -391,11 +391,9 @@ def test_chat_citation_has_snippet_and_score_fields(client, db):
 @pytest.mark.parametrize("path", ["chat", "chat/stream"])
 @pytest.mark.parametrize("course_id", ["*", "no-such-course"])
 def test_chat_refuses_an_unknown_course(client, db, monkeypatch, path, course_id):
-    """The id becomes part of a Redis pattern: "*" would match the cached
-    answers of every course."""
+    """The id is part of the Redis keys that hold the cached answers."""
     redis = FakeRedis()
     monkeypatch.setattr("app.services.cache_service._redis_client", lambda: redis)
-    monkeypatch.setattr("app.services.cache_service._embed", lambda text: [1.0, 0.0])
     cache_service.set_cached("What is Bitcoin?", "private-course", {"answer": "private answer"})
 
     with patch("app.services.chat_service._client", _mock_chat_client()):

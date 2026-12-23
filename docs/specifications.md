@@ -545,8 +545,8 @@ requirement 8.
 
 The system must avoid recomputing identical work, degrade gracefully, and collect quality signals.
 
-**Implementation.** A semantic cache keyed by query, action and course short-circuits near-identical
-requests. The cache of a course is cleared when a document is ingested, re-indexed or deleted.
+**Implementation.** A cache keyed by query, action and course short-circuits identical requests.
+The cache of a course is cleared when a document is ingested, re-indexed or deleted.
 Background ingestion runs on a queue. Generation failures are reported with a retry
 option and are not cached; retrieval-only mode keeps working without generation.
 Students can submit feedback on answer quality, persisted for later analysis.

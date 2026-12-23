@@ -1,10 +1,11 @@
-"""Semantic query cache — deduplicate repeated student questions via Redis.
+"""Answer cache — reuse the stored answer when the same question is asked again, via Redis.
 
-Embeddings are computed with fastembed (already a dependency, CPU-only).
+Only the identical question matches. Similar embeddings are not enough: "Why can a
+transaction be reversed?" and "Why can't a transaction be reversed?" score 0.96, more than
+most pairs of questions that do have the same answer.
 Cache hits skip the full retrieval + rerank + LLM cycle.
 
 Opt-out: RAG_SEMANTIC_CACHE=false  (default: enabled when REDIS_URL is set)
-Similarity threshold: RAG_CACHE_THRESHOLD  (default 0.92)
 TTL: RAG_CACHE_TTL_SECONDS  (default 86400 = 24 h)
 """
 import hashlib
@@ -16,49 +17,8 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 _ENABLED = os.getenv("RAG_SEMANTIC_CACHE", "true").lower() in ("true", "1", "yes")
-_THRESHOLD = float(os.getenv("RAG_CACHE_THRESHOLD", "0.92"))
 _TTL = int(os.getenv("RAG_CACHE_TTL_SECONDS", "86400"))
 _REDIS_URL = os.getenv("REDIS_URL", "")
-_MAX_SCAN = int(os.getenv("RAG_CACHE_MAX_SCAN", "200"))
-
-_emb_model = None
-_emb_attempted = False
-
-
-def _get_emb():
-    global _emb_model, _emb_attempted
-    if _emb_attempted:
-        return _emb_model
-    _emb_attempted = True
-    try:
-        from fastembed import TextEmbedding  # noqa: PLC0415
-        _emb_model = TextEmbedding("sentence-transformers/all-MiniLM-L6-v2")
-        logger.debug("Semantic cache: fastembed model loaded")
-    except Exception as exc:
-        logger.warning("Semantic cache: fastembed unavailable — cache disabled: %s", exc)
-    return _emb_model
-
-
-def _embed(text: str) -> Optional[list[float]]:
-    model = _get_emb()
-    if model is None:
-        return None
-    try:
-        vecs = list(model.embed([text]))
-        vec: list[float] = vecs[0].tolist()
-        return vec
-    except Exception as exc:
-        logger.debug("Cache embed failed: %s", exc)
-        return None
-
-
-def _cosine(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
-    na = sum(x * x for x in a) ** 0.5
-    nb = sum(x * x for x in b) ** 0.5
-    if na == 0 or nb == 0:
-        return 0.0
-    return float(dot / (na * nb))
 
 
 def _redis_client():
@@ -68,60 +28,41 @@ def _redis_client():
         import redis  # noqa: PLC0415
         return redis.from_url(_REDIS_URL, decode_responses=True)
     except Exception as exc:
-        logger.debug("Redis unavailable for semantic cache: %s", exc)
+        logger.debug("Redis unavailable for the answer cache: %s", exc)
         return None
 
 
-def _cache_key(course_id: str, vec: list[float]) -> str:
-    digest = hashlib.sha1(json.dumps(vec[:8], separators=(',', ':')).encode()).hexdigest()[:12]
-    return f"rag:cache:{course_id}:{digest}"
+def _cache_key(course_id: str, query: str) -> str:
+    return f"rag:cache:{course_id}:{hashlib.sha256(query.encode()).hexdigest()}"
 
 
 def get_cached(query: str, course_id: str) -> Optional[Any]:
-    """Return cached answer dict if a semantically similar query is cached, else None."""
+    """Return the cached answer dict of this exact query, else None."""
     if not _ENABLED:
-        return None
-    vec = _embed(query)
-    if vec is None:
         return None
     client = _redis_client()
     if client is None:
         return None
     try:
-        pattern = f"rag:cache:{course_id}:*"
-        keys = client.keys(pattern)
-        for key in keys[:_MAX_SCAN]:
-            raw = client.get(key)
-            if not raw:
-                continue
-            entry = json.loads(raw)
-            stored_vec = entry.get("vec")
-            if stored_vec is None:
-                continue
-            sim = _cosine(vec, stored_vec)
-            if sim >= _THRESHOLD:
-                logger.info("Semantic cache HIT (sim=%.3f) for course '%s'", sim, course_id)
-                return entry["answer"]
+        raw = client.get(_cache_key(course_id, query))
+        if raw:
+            logger.info("Answer cache HIT for course '%s'", course_id)
+            return json.loads(raw)
     except Exception as exc:
         logger.debug("Cache lookup error: %s", exc)
     return None
 
 
 def set_cached(query: str, course_id: str, answer: Any) -> None:
-    """Store answer in Redis keyed by query embedding."""
+    """Store the answer of this query in Redis."""
     if not _ENABLED:
-        return
-    vec = _embed(query)
-    if vec is None:
         return
     client = _redis_client()
     if client is None:
         return
     try:
-        key = _cache_key(course_id, vec)
-        payload = json.dumps({"vec": vec, "answer": answer}, separators=(',', ':'))
-        client.set(key, payload, ex=_TTL)
-        logger.debug("Semantic cache SET for course '%s' (TTL=%ds)", course_id, _TTL)
+        client.set(_cache_key(course_id, query), json.dumps(answer, separators=(',', ':')), ex=_TTL)
+        logger.debug("Answer cache SET for course '%s' (TTL=%ds)", course_id, _TTL)
     except Exception as exc:
         logger.debug("Cache store error: %s", exc)
 
