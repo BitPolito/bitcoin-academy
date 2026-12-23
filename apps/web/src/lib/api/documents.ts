@@ -84,22 +84,6 @@ export async function fetchDocumentPdf(
   return pdf;
 }
 
-export async function uploadDocument(
-  courseId: string,
-  file: File,
-  accessToken?: string,
-  documentType = 'lecture'
-): Promise<ApiDocumentListItem> {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('document_type', documentType);
-  return apiFetch<ApiDocumentListItem>(`/courses/${courseId}/documents`, {
-    method: 'POST',
-    body: formData,
-    accessToken,
-  });
-}
-
 export async function retryDocument(
   documentId: string,
   accessToken?: string
@@ -160,8 +144,7 @@ export function uploadDocumentWithProgress(
       } else {
         let message = `Upload failed (${xhr.status})`;
         try {
-          const body = JSON.parse(xhr.responseText) as { detail?: string };
-          if (body.detail) message = body.detail;
+          message = errorMessageFromBody(JSON.parse(xhr.responseText)) ?? message;
         } catch {
           /* use default message */
         }
@@ -217,30 +200,4 @@ export async function getDocumentPreviewView(
 ): Promise<DocumentPreviewView> {
   const item = await fetchDocumentPreview(documentId, accessToken, page);
   return toDocumentPreviewView(item);
-}
-
-// ── Polling helper ──────────────────────────────────────────────────────
-
-export async function pollDocumentUntilTerminal(
-  documentId: string,
-  accessToken?: string,
-  intervalMs = 3000,
-  maxAttempts = 60
-): Promise<ApiDocumentStatusResponse> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const status = await fetchDocumentStatus(documentId, accessToken);
-      if (status.status === 'ready' || status.status === 'error') {
-        return status;
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.status >= 500) {
-        // transient — keep polling
-      } else {
-        throw err;
-      }
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error('Document processing timed out');
 }

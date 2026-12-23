@@ -13,18 +13,6 @@ export type DocumentStatus = 'uploading' | 'processing' | 'ready' | 'error';
 
 // ── Wire types (raw JSON from API) ─────────────────────────────────────
 
-export interface ApiCourse {
-  id: number | string;
-  title: string;
-  description?: string;
-}
-
-export interface ApiLesson {
-  id: number | string;
-  title: string;
-  content?: string;
-}
-
 export type MaterialType = 'lecture' | 'past_exam' | 'supplement';
 
 export interface ApiDocumentListItem {
@@ -82,11 +70,6 @@ export interface ApiDocumentPreview {
   chunk_count: number | null;
   sections: string[] | null;
   sample_chunks: ApiPreviewChunk[] | null;
-}
-
-export interface CreateCourseRequest {
-  title: string;
-  description?: string;
 }
 
 // ── UI types (consumed by components) ───────────────────────────────────

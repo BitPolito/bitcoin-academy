@@ -16,10 +16,23 @@ const inputBorder = 'form-input-border';
 const inputBorderErr = 'form-input-border-err';
 const labelClass = 'form-label';
 
+// Anyone can craft the callbackUrl parameter, so follow it only within this site.
+function localPath(callbackUrl: string | null): string {
+  try {
+    const url = new URL(callbackUrl || '/courses', window.location.origin);
+    // A path that starts with two slashes would be read as another host.
+    if (url.origin === window.location.origin && !url.pathname.startsWith('//')) {
+      return url.pathname + url.search + url.hash;
+    }
+  } catch {
+    /* not a URL: use the default page */
+  }
+  return '/courses';
+}
+
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get('callbackUrl') || '/courses';
   const errorParam = searchParams.get('error');
   const messageParam = searchParams.get('message');
 
@@ -50,6 +63,7 @@ function LoginForm() {
     setErrors({});
     if (!validateForm()) return;
     setIsLoading(true);
+    const callbackUrl = localPath(searchParams.get('callbackUrl'));
     try {
       const result = await signIn('credentials', {
         email,
