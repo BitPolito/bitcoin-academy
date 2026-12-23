@@ -139,7 +139,7 @@ candidate chunks, which are deduplicated, boosted, reranked, token-budgeted, exp
 context, and compressed into an evidence pack. Generation consumes the evidence pack's numbered
 context block and emits `[ref_N]` markers that are parsed back into citations.
 
-A semantic cache short-circuits repeated or near-identical queries. Every dispatch emits a
+An answer cache short-circuits repeated queries; similar questions are answered separately. Every dispatch emits a
 structured trace (retrieval ran, chunks found, generation ran, fallback used, duration) for
 observability and debugging.
 
