@@ -245,6 +245,38 @@ jobs:
           done
           echo "QVAC not healthy after 15 minutes"; docker logs qvac-smoke; exit 1
 
+  # The RAG benchmark takes about 35 minutes, so it runs only on pull requests
+  # that touch something it measures. A path filter on a separate workflow could
+  # not be a required check: a workflow that does not start never reports.
+  changes:
+    name: Detect retrieval changes
+    runs-on: ubuntu-latest
+    outputs:
+      rag: ${{ steps.filter.outputs.rag }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # On a pull request HEAD is the merge commit, so HEAD^1 is the base branch.
+      - name: Look for files the benchmark measures
+        id: filter
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --name-only HEAD^1 HEAD > changed.txt
+          if grep -E -f .github/rag-paths.txt changed.txt; then
+            echo "rag=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No retrieval change: the RAG benchmark is not needed."
+          fi
+
+  rag:
+    name: RAG
+    needs: changes
+    if: needs.changes.outputs.rag == 'true'
+    uses: ./.github/workflows/rag-eval.yml
+
   # Aggregates every job above into one check. Set THIS as the required status
   # check on master: adding a job below does not then require reconfiguring
   # branch protection, and a skipped or cancelled job cannot pass silently.
@@ -252,7 +284,7 @@ jobs:
     name: Quality gate
     runs-on: ubuntu-latest
     if: always()
-    needs: [backend, backend-windows, frontend, qvac-service, build]
+    needs: [backend, backend-windows, frontend, qvac-service, build, changes, rag]
 
     steps:
       - name: Verify every job succeeded
@@ -262,13 +294,22 @@ jobs:
           echo "frontend:     ${{ needs.frontend.result }}"
           echo "qvac-service: ${{ needs.qvac-service.result }}"
           echo "build:        ${{ needs.build.result }}"
+          echo "changes:      ${{ needs.changes.result }}"
+          echo "rag:          ${{ needs.rag.result }} (needed: ${{ needs.changes.outputs.rag || 'false' }})"
 
           if [ "${{ needs.backend.result }}" != "success" ] || \
              [ "${{ needs.backend-windows.result }}" != "success" ] || \
              [ "${{ needs.frontend.result }}" != "success" ] || \
              [ "${{ needs.qvac-service.result }}" != "success" ] || \
-             [ "${{ needs.build.result }}" != "success" ]; then
+             [ "${{ needs.build.result }}" != "success" ] || \
+             [ "${{ needs.changes.result }}" != "success" ]; then
             echo "::error::Quality gate failed — one or more jobs did not succeed."
+            exit 1
+          fi
+          # The benchmark may be skipped only when no retrieval file changed.
+          if [ "${{ needs.changes.outputs.rag }}" = "true" ] && \
+             [ "${{ needs.rag.result }}" != "success" ]; then
+            echo "::error::Quality gate failed — the RAG benchmark did not pass."
             exit 1
           fi
           echo "All checks passed."

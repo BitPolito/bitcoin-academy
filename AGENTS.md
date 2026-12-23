@@ -192,8 +192,11 @@ reach across layers — no database queries in controllers.
 Any change to retrieval quality should be measured against the RAG evaluation suite before and
 after, and the numbers included in the PR description. The suite is
 `cd services/ai && uv run python tests/test_rag.py --metrics-only --output <file>.json` (technical set on the open corpus, see the README), the only supported
-retrieval benchmark. Paste the SUMMARY block (pass/warn/fail counts, average top score, per-category
-table) from a run on the base branch and one on your branch.
+retrieval benchmark. On pull requests that touch the files in `.github/rag-paths.txt`, CI runs it three
+times and fails when mean relevance drops beyond the threshold; the job summary has the numbers before
+and after. For other changes that may affect retrieval, start `rag-eval.yml` by hand. A baseline update
+is a separate commit, and the PR description must justify it. See
+[`docs/rag-quality-gate.md`](docs/rag-quality-gate.md).
 
 **The evidence pack is a contract.** Changes to its shape affect generation, citation rendering,
 and the debug surface. Treat it as a public interface.
@@ -231,6 +234,7 @@ others and is the single required status check.
 | Frontend | tsc, lint (zero warnings), Jest, coverage above the ratchet |
 | QVAC service | Node tests |
 | Production build | All three Docker images build |
+| RAG | Retrieval quality against the baseline, only when retrieval files change |
 
 Run it locally before pushing:
 
