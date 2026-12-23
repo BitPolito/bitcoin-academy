@@ -57,12 +57,18 @@ NODES = [
 
 
 def write_pdf(path: Path, copies: int = 1) -> Path:
-    """Write the mining lecture; more copies give a document that takes longer to process."""
+    """Write the mining lecture; more copies give a document that takes longer to process.
+
+    Each copy names its part in every line: the pipeline removes a line that is on 30% of the
+    pages, as a header or footer, and would leave no text.
+    """
     pdf = pymupdf.open()
     for copy in range(copies):
-        html = "<h1>Bitcoin mining</h1>" if copies == 1 else f"<h1>Mining, part {copy + 1}</h1>"
+        part = "" if copies == 1 else f"Part {copy + 1}. "
+        html = f"<h1>{part}Bitcoin mining</h1>"
         for title, paragraphs in MINING.items():
-            html += f"<h2>{title}</h2>" + "".join(f"<p>{text}</p>" for text in paragraphs)
+            html += f"<h2>{part}{title}</h2>"
+            html += "".join(f"<p>{part}{text}</p>" for text in paragraphs)
         page = pdf.new_page()
         spare, _ = page.insert_htmlbox(page.rect + (50, 50, -50, -50), html)
         assert spare >= 0, "the text does not fit in the page"
