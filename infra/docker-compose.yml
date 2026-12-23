@@ -6,10 +6,11 @@
 #
 #   docker compose -f docker-compose.yml up --build
 #
-# Every setting has a working default, so `docker compose up` succeeds on a
-# fresh clone with no .env file present. Override anything via the root .env —
-# see .env.example. For a real deployment you MUST set SECRET_KEY and
-# POSTGRES_PASSWORD to values of your own.
+# With the development overrides every setting has a working default, so
+# `docker compose up` succeeds on a fresh clone with no .env file present.
+# Override anything via the root .env — see .env.example. For a real deployment
+# you MUST set SECRET_KEY and POSTGRES_PASSWORD to values of your own: the API
+# does not start in production with the default SECRET_KEY.
 #
 # Requires Docker Compose v2.24 or newer (optional env_file support).
 
