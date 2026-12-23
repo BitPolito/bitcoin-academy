@@ -86,8 +86,9 @@ export const authOptions: AuthOptions = {
                 error.error?.code === 'ACCOUNT_LOCKED' ? 'AccountLocked' : 'TooManyRequests'
               );
             }
-            const error = await res.json().catch(() => ({}));
-            throw new Error(error.detail || 'Invalid email or password');
+            // NextAuth reports null as CredentialsSignin, the code the login page explains.
+            if (res.status === 401) return null;
+            throw new Error('Authentication failed');
           }
 
           const data = await res.json();

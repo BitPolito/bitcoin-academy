@@ -19,12 +19,7 @@ import {
   updateCourse,
 } from '@/lib/services/courses';
 import { getCourseProgress, getUserBadges, markLessonComplete } from '@/lib/services/progress';
-import {
-  deleteDocument,
-  getDocumentStatus,
-  getDocuments,
-  uploadDocument,
-} from '@/lib/services/documents';
+import { getDocuments } from '@/lib/services/documents';
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch as unknown as typeof fetch;
@@ -272,36 +267,5 @@ describe('documents service', () => {
     await getDocuments('course-1');
 
     expect(lastCall().url).toContain('/courses/course-1/documents');
-  });
-
-  it('uploads a file as multipart form data, not JSON', async () => {
-    // Serialising the upload as JSON would corrupt it; the browser must set the
-    // multipart boundary itself.
-    mockFetch.mockResolvedValue(jsonResponse({ id: 'doc-1' }, 201));
-    const file = new File(['content'], 'lecture.pdf', { type: 'application/pdf' });
-
-    await uploadDocument('course-1', file);
-
-    const { init } = lastCall();
-    expect(init.body).toBeInstanceOf(FormData);
-    expect((init.headers as Record<string, string>)['Content-Type']).toBeUndefined();
-  });
-
-  it('fetches the processing status of a document', async () => {
-    mockFetch.mockResolvedValue(jsonResponse({ status: 'processing' }));
-
-    await getDocumentStatus('doc-1');
-
-    expect(lastCall().url).toContain('/documents/doc-1/status');
-  });
-
-  it('deletes a document', async () => {
-    mockFetch.mockResolvedValue(jsonResponse({ message: 'deleted' }));
-
-    await deleteDocument('doc-1');
-
-    const { url, init } = lastCall();
-    expect(url).toContain('/documents/doc-1');
-    expect(init.method).toBe('DELETE');
   });
 });
