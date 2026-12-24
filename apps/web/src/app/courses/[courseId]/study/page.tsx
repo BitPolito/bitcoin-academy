@@ -219,7 +219,7 @@ function StudyContent() {
 
   if (loading) {
     return (
-      <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center">
+      <div className="h-[calc(100dvh-3.5rem-1px)] flex items-center justify-center">
         <Spinner size="md" label="Loading…" />
       </div>
     );
@@ -227,7 +227,7 @@ function StudyContent() {
 
   if (notFound) {
     return (
-      <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center p-6">
+      <div className="h-[calc(100dvh-3.5rem-1px)] flex items-center justify-center p-6">
         <p className="text-sm">{COURSE_NOT_FOUND}</p>
       </div>
     );
@@ -236,7 +236,7 @@ function StudyContent() {
   // A reload that fails after the first one leaves the course on the screen.
   if (loadError && !course) {
     return (
-      <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center p-6">
+      <div className="h-[calc(100dvh-3.5rem-1px)] flex items-center justify-center p-6">
         <div role="alert" className="text-center text-sm">
           <p className="font-medium mb-1">This course could not be loaded.</p>
           <p className="mb-4">{loadError}</p>
@@ -256,7 +256,7 @@ function StudyContent() {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+    <div className="flex flex-col h-[calc(100dvh-3.5rem-1px)]">
       {/* QVAC loading / unavailable banner */}
       {qvacNotice && (
         <div
@@ -298,7 +298,9 @@ function StudyContent() {
       {courseProgress && courseProgress.chapterTests.length > 0 && (
         <nav
           aria-label="Chapter tests"
-          className="flex-shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-6 py-2 b-thin-b bg-white dark:bg-blue-dark text-[12px]"
+          // On a phone they stay on one line, and the browser leaves a link cut by its edge there.
+          onFocus={(e) => e.target.scrollIntoView({ block: 'nearest', inline: 'center' })}
+          className="flex-shrink-0 flex max-md:overflow-x-auto max-md:whitespace-nowrap md:flex-wrap items-center gap-x-4 gap-y-1 px-6 py-2 b-thin-b bg-white dark:bg-blue-dark text-[12px]"
         >
           <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-70">
             Chapter tests

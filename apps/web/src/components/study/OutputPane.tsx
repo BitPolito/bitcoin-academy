@@ -353,6 +353,7 @@ export function OutputPane({
   const [ragOnly, setRagOnly] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState<Set<number>>(new Set());
   const bottomRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const didAutoFireRef = useRef(false);
   const sessionIdRef = useRef<string>(typeof crypto !== 'undefined' ? crypto.randomUUID() : Math.random().toString(36));
   // Captures the index of the in-flight assistant message inside the functional
@@ -369,9 +370,23 @@ export function OutputPane({
     return () => left.abort();
   }, []);
 
+  // The text that arrives moves the thread only: moving the pane would take the question field
+  // away from a reader who is typing.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const thread = bottomRef.current?.parentElement;
+    if (thread && messages.length > 0) thread.scrollTop = thread.scrollHeight;
   }, [messages, loading]);
+
+  useEffect(() => {
+    // 'end' leaves the page around the pane where it is.
+    if (messages.length > 0) bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length]);
+
+  // On a short screen the open drawer starts below the part of the pane on the screen.
+  useEffect(() => {
+    if (showEvidence || showInspect)
+      drawerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [showEvidence, showInspect]);
 
   useEffect(() => {
     if (userId && messages.length > 0) saveMessages(userId, courseId, messages);
@@ -402,6 +417,8 @@ export function OutputPane({
     setLoading(true);
     setActiveAction(null);
     setSessionRestored(false);
+    setShowEvidence(false);
+    setShowInspect(false);
 
     // Add user + empty assistant messages atomically; capture assistant index inside
     // the updater to avoid stale closure values in concurrent-mode React (A6).
@@ -480,6 +497,8 @@ export function OutputPane({
     setLoading(true);
     setActiveAction(action);
     setSessionRestored(false);
+    setShowEvidence(false);
+    setShowInspect(false);
     setMessages((prev) => [
       ...prev,
       { role: 'user', content: `[${action}] ${query}`, request: { action, query } },
@@ -621,9 +640,11 @@ export function OutputPane({
   const evidenceCitations = lastActionResult?.result?.citations ?? [];
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-blue-dark/30">
+    // On a short screen the thread keeps its minimum height and the pane scrolls under its header
+    // and its question field. On a very short one, as with a large zoom, these scroll too.
+    <div className="h-full flex flex-col overflow-y-auto tall:scroll-pt-16 tall:scroll-pb-40 ws-scroll bg-white dark:bg-blue-dark">
       {/* Header */}
-      <div className="flex-shrink-0 px-5 py-3 b-thin-b flex items-center gap-3">
+      <div className="tall:sticky top-0 z-10 bg-white dark:bg-blue-dark flex-shrink-0 px-5 py-3 b-thin-b flex items-center gap-3">
         <span className="mono text-[10px] tracking-[0.22em] uppercase opacity-70">AI Tutor</span>
         {selectedLesson && (
           <span className="font-medium text-sm truncate">{selectedLesson.title}</span>
@@ -669,7 +690,7 @@ export function OutputPane({
       />
 
       {/* Message thread */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 ws-scroll">
+      <div className="flex-1 min-h-64 overflow-y-auto p-4 space-y-4 ws-scroll">
         {/* Session restored banner */}
         {sessionRestored && messages.length > 0 && (
           <div className="flex items-center gap-3 b-thin rounded-md px-3 py-2 font-mono text-[11px] opacity-70">
@@ -949,18 +970,24 @@ export function OutputPane({
 
       {/* Evidence / Inspect drawers */}
       {showEvidence && evidenceCitations.length > 0 && (
-        <div className="flex-shrink-0 b-thin-t p-4 max-h-80 overflow-y-auto ws-scroll">
+        <div
+          ref={drawerRef}
+          className="flex-shrink-0 b-thin-t p-4 max-h-[min(20rem,40dvh)] overflow-y-auto ws-scroll"
+        >
           <EvidenceDrawer citations={evidenceCitations} />
         </div>
       )}
       {showInspect && lastActionResult && (
-        <div className="flex-shrink-0 b-thin-t p-4 max-h-64 overflow-y-auto ws-scroll">
+        <div
+          ref={drawerRef}
+          className="flex-shrink-0 b-thin-t p-4 max-h-[min(16rem,40dvh)] overflow-y-auto ws-scroll"
+        >
           <InspectDrawer msg={lastActionResult} />
         </div>
       )}
 
       {/* Input area */}
-      <div className="flex-shrink-0 b-thin-t p-4">
+      <div className="tall:sticky bottom-0 z-10 bg-white dark:bg-blue-dark flex-shrink-0 b-thin-t p-4">
         {/* Scope chips */}
         <div className="flex items-center gap-2 mb-2">
           <span className="chip text-[10px]" style={{ border: '1px solid currentColor' }}>
@@ -979,7 +1006,7 @@ export function OutputPane({
             ⌖ RAG only
           </button>
           {lastActionResult && (
-            <span className="ml-auto font-mono text-[10px] opacity-50">
+            <span className="hidden sm:inline ml-auto font-mono text-[10px] opacity-50">
               {lastActionResult.result.citations.length} sources ·{' '}
               {lastActionResult.durationMs != null ? `${lastActionResult.durationMs}ms` : 'done'}
             </span>

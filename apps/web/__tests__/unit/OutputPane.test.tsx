@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
 import { StrictMode } from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { OutputPane } from '../../src/components/study/OutputPane';
 import { ToastProvider } from '../../src/components/ui/Toast';
@@ -811,6 +811,64 @@ describe('OutputPane', () => {
 
       await waitFor(() => expect(mockStudyStream).toHaveBeenCalledTimes(2));
       expect(mockStudyStream.mock.calls[1].slice(0, 3)).toEqual(['course-123', 'oral', 'Halving']);
+    });
+  });
+
+  describe('scrolling', () => {
+    const scrolled = () => (window.HTMLElement.prototype.scrollIntoView as jest.Mock).mock.contexts;
+
+    it('leaves an empty page at the top, with the study actions on the screen', () => {
+      render(<OutputPane {...defaultProps} />);
+      expect(scrolled()).toEqual([]);
+    });
+
+    it('brings the evidence and the inspector into view when they are opened', async () => {
+      mockStudyStream.mockImplementation(async (_c, _a, _q, onToken, onCitations) => {
+        onToken('Study answer');
+        onCitations(retrieved.citations);
+      });
+      render(<OutputPane {...defaultProps} initialAction="derive" initialQuery="Halving" />);
+
+      fireEvent.click(await screen.findByRole('button', { name: /evidence · 3/i }));
+      expect(scrolled().at(-1)).toContainElement(screen.getByText('By source'));
+
+      fireEvent.click(screen.getByRole('button', { name: /inspect/i }));
+      expect(scrolled().at(-1)).toContainElement(screen.getByText('retrieval.trace'));
+    });
+
+    it('moves the page for a new message, not for each part of the answer', async () => {
+      let send = (_token: string) => {};
+      mockStudyStream.mockImplementation((_c, _a, _q, onToken) => {
+        send = onToken;
+        return new Promise(() => {});
+      });
+      render(<OutputPane {...defaultProps} initialAction="derive" initialQuery="Halving" />);
+      await waitFor(() => expect(mockStudyStream).toHaveBeenCalled());
+      act(() => send('First '));
+      await screen.findByText(/First/);
+      const before = scrolled().length;
+
+      act(() => send('and second.'));
+
+      expect(await screen.findByText(/and second/)).toBeInTheDocument();
+      expect(scrolled()).toHaveLength(before);
+    });
+
+    it('closes the evidence for a new question', async () => {
+      mockStudyStream.mockImplementation(async (_c, _a, _q, onToken, onCitations) => {
+        onToken('Study answer');
+        onCitations(retrieved.citations);
+      });
+      mockSend.mockImplementation(async (_c, _m, onToken) => onToken('Chat answer'));
+      render(<OutputPane {...defaultProps} initialAction="derive" initialQuery="Halving" />);
+      fireEvent.click(await screen.findByRole('button', { name: /evidence · 3/i }));
+      expect(screen.getByText('By source')).toBeInTheDocument();
+
+      const user = userEvent.setup();
+      await user.type(screen.getByRole('textbox', { name: /message input/i }), 'And then?{Enter}');
+
+      await screen.findByText('Chat answer');
+      expect(screen.queryByText('By source')).not.toBeInTheDocument();
     });
   });
 });
