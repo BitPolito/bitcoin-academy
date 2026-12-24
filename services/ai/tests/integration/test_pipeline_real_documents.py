@@ -23,14 +23,16 @@ import pytest
 from arq import func
 from docx import Document
 from pptx import Presentation
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import event
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.api import documents_api
 from app.core.config import create_access_token, settings
 from app.db import session as app_session
-from app.db.models import ChunkParent, UserRole
+from app.db.models import ChunkParent, Lesson, UserRole
 from app.schemas.study_schemas import StudyAction
-from app.services import cache_service, hybrid_search, reranker
+from app.services import cache_service, hybrid_search, lesson_service, reranker
+from app.services.outline_staleness_service import source_snapshot
 from app.workers import arq_worker, pipeline
 from tests.conftest import make_course_with_lessons, make_user
 from tests.integration.test_pipeline_e2e import PDF_PATH, PPTX_PATH
@@ -70,8 +72,12 @@ class FakeQvac:
         path = request.url.path
         if path == "/ingest":
             lines = Path(body["jsonlPath"]).read_text(encoding="utf-8").splitlines()
-            kept = [] if body["rebuild"] else self.rows.get(body["workspace"], [])
-            self.rows[body["workspace"]] = kept + [json.loads(line) for line in lines]
+            rows = [json.loads(line) for line in lines]
+            doc_ids = {row["doc_id"] for row in rows}
+            kept = [] if body["rebuild"] else [
+                row for row in self.rows.get(body["workspace"], []) if row["doc_id"] not in doc_ids
+            ]
+            self.rows[body["workspace"]] = kept + rows
             return httpx.Response(200, json={"ok": True})
         if path == "/retrieve":
             return httpx.Response(200, json={"chunks": [
@@ -366,6 +372,18 @@ def _password_protected_pdf() -> bytes:
         )
 
 
+def _scan_with_page_numbers() -> bytes:
+    with pymupdf.open() as pdf:
+        for number in range(1, 7):
+            page = pdf.new_page()
+            picture = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 50))
+            picture.set_rect(picture.irect, (200, 220, 240))
+            page.insert_image(pymupdf.Rect(50, 50, 500, 700), pixmap=picture)
+            page.insert_text((290, 800), f"Page {number} of 6")
+        content: bytes = pdf.tobytes()
+    return content
+
+
 def _blank_deck() -> bytes:
     deck = Presentation()
     deck.slides.add_slide(deck.slide_layouts[6])
@@ -413,8 +431,9 @@ def test_file_refused_at_upload_leaves_nothing_behind(api, qvac, tmp_path, filen
     pytest.param("damaged.docx", lambda: _broken_xml("word"), "", id="corrupt-docx"),
     pytest.param("blank.pptx", _blank_deck, "No selectable text", id="pptx-without-text"),
     pytest.param("blank.docx", lambda: _docx_bytes(), "No selectable text", id="docx-without-text"),
-    pytest.param("short.docx", lambda: _docx_bytes(("Normal", "Too short to index.")),
-                 "no section contained enough text", id="docx-with-zero-chunks"),
+    pytest.param("symbols.docx", lambda: _docx_bytes(("Heading 1", "Notes"), ("Normal", "* * *")),
+                 "only numbers, symbols or figure captions", id="docx-without-words"),
+    pytest.param("scan.pdf", _scan_with_page_numbers, "Image-only or scanned PDFs", id="scanned-pdf"),
 ])
 def test_unusable_file_ends_in_error_and_leaves_nothing_indexed(
     api, db, qvac, filename, content, message
@@ -435,13 +454,166 @@ def test_unusable_file_ends_in_error_and_leaves_nothing_indexed(
     assert api.study("What does this document say?").json()["citations"] == []
 
 
-# ---------------------------------------------------------------------------
-# Degraded services
-# ---------------------------------------------------------------------------
-
 NOTES = CASES[2]
 PROBE = NOTES.probes[0]
 
+
+# ---------------------------------------------------------------------------
+# Short texts and repeated processing (#454)
+# ---------------------------------------------------------------------------
+
+def test_file_with_one_short_sentence_is_searchable_and_shown_in_the_preview(api, qvac):
+    definition = "A nonce is a number used once."
+    doc_id = api.upload("nonce.docx", _docx_bytes(("Heading 1", "Nonce"), ("Normal", definition)))
+
+    doc = api.detail(doc_id)
+    assert (doc["status"], doc["chunk_count"]) == ("ready", 1), doc["error_message"]
+    assert definition in api.study("What is a nonce?").json()["citations"][0]["snippet"]
+    [passage] = api.client.get(f"/api/documents/{doc_id}/preview?position=0").json()["sample_chunks"]
+    assert passage["text"] == f"# Nonce\n\n{definition}"
+
+
+def _stored_text(db, qvac, api, tmp_path, doc_id: str) -> dict[str, str]:
+    """All the text that each store holds for a document."""
+    index = tmp_path / "index"
+    corpus = json.loads((index / f"{api.course_id}_corpus.json").read_text(encoding="utf-8"))
+    loaded = hybrid_search.load_bm25_index(api.course_id)
+    assert loaded is not None
+    assert loaded[1] == list(corpus)
+    db.expire_all()
+    parents = db.query(ChunkParent).filter_by(doc_id=doc_id)
+    return {
+        "parents": " ".join(p.text for p in parents),
+        "vectors": " ".join(r["text"] for r in qvac.rows[api.course_id] if r["doc_id"] == doc_id),
+        "keywords": " ".join(c["text"] for c in corpus.values() if c["doc_id"] == doc_id),
+        "file": (index / f"{doc_id}_contingency.jsonl").read_text(encoding="utf-8"),
+    }
+
+
+def _replace_upload(tmp_path, api, doc_id: str, content: bytes) -> None:
+    [upload] = (tmp_path / "uploads" / api.course_id).glob(f"{doc_id}_*")
+    upload.write_bytes(content)
+
+
+def test_document_processed_again_keeps_only_the_parts_of_the_last_run(api, db, qvac, tmp_path):
+    other_id = api.upload("other.docx", _docx_bytes(("Normal", "Another file about block headers.")))
+    doc_id = api.upload(NOTES.filename, NOTES.read())
+    before = _stored_text(db, qvac, api, tmp_path, doc_id)
+    assert all("watchtower" in text for text in before.values())
+    gone = db.query(ChunkParent).filter(
+        ChunkParent.doc_id == doc_id, ChunkParent.citation_section == "Watchtowers").one().id
+    [lesson, *_] = db.query(Lesson).all()
+    lesson_id = lesson.id
+    lesson.source_refs_json = json.dumps([gone])
+    lesson.source_snapshot_json = json.dumps(source_snapshot(db, [gone]))
+    db.commit()
+
+    _replace_upload(tmp_path, api, doc_id, _docx_bytes(("Heading 1", "Fees"), ("Normal", "Miners earn fees.")))
+    assert api.client.post(f"/api/documents/{doc_id}/retry").status_code == 200
+
+    after = _stored_text(db, qvac, api, tmp_path, doc_id)
+    assert after["parents"] == after["vectors"] == after["keywords"] == "# Fees\n\nMiners earn fees."
+    assert "watchtower" not in after["file"]
+    assert "block headers" in _stored_text(db, qvac, api, tmp_path, other_id)["parents"]
+
+    # A lesson made from a part that is gone asks for a review, and still opens.
+    lesson = db.get(Lesson, lesson_id)
+    assert (lesson.is_stale, lesson.content) == (True, "Content.")
+    assert api.client.get(f"/api/lessons/{lesson_id}/content").json()["source_refs"] == []
+    outline = api.client.get(f"/api/courses/{api.course_id}/outline")
+    assert outline.status_code == 200, outline.text
+    # It says what a lesson without sources says today.
+    lesson.content_hash = None
+    assert asyncio.run(lesson_service.process_lesson(lesson_id, db)) == "needs_review"
+    assert lesson.content == "Content."
+    preview = api.client.get(f"/api/documents/{doc_id}/preview", params={"chunk_id": gone})
+    assert preview.json()["first_passage"] == 0
+
+
+def _notes_with_a_definition_first() -> bytes:
+    document = Document(io.BytesIO(_lecture_notes()))
+    first = document.paragraphs[0]
+    first.insert_paragraph_before("Nonce", style="Heading 1")
+    first.insert_paragraph_before("A number used once.")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("saved", [True, False], ids=["saved", "save-fails"])
+def test_lesson_keeps_its_source_when_an_earlier_text_shifts_the_passages(
+    api, db, qvac, tmp_path, monkeypatch, saved
+):
+    doc_id = api.upload(NOTES.filename, NOTES.read())
+    source = db.query(ChunkParent).filter_by(doc_id=doc_id, citation_section="Watchtowers").one()
+    old_id, text = source.id, source.text
+    lesson = db.query(Lesson).first()
+    lesson.source_refs_json = json.dumps([old_id])
+    lesson.source_snapshot_json = json.dumps(source_snapshot(db, [old_id]))
+    lesson_id, status = lesson.id, lesson.status
+    db.commit()
+    if not saved:
+        monkeypatch.setattr(pipeline, "_save_parents_to_db", Mock(side_effect=OSError("No space")))
+
+    _replace_upload(tmp_path, api, doc_id, _notes_with_a_definition_first())
+    api.client.post(f"/api/documents/{doc_id}/retry")
+
+    assert api.detail(doc_id)["status"] == ("ready" if saved else "error")
+    db.expire_all()
+    lesson = db.get(Lesson, lesson_id)
+    [new_id] = json.loads(lesson.source_refs_json)
+    assert (new_id != old_id) is saved
+    assert db.get(ChunkParent, new_id).text == text
+    assert json.loads(lesson.source_snapshot_json) == source_snapshot(db, [new_id])
+    assert (lesson.is_stale, lesson.status, lesson.content) == (True, status, "Content.")
+
+
+def test_run_locks_its_document_before_it_reads_or_changes_the_passages(api, tmp_path):
+    """SQLite has no row locks, so this checks the order of the statements of each transaction."""
+    doc_id = api.upload(NOTES.filename, NOTES.read())
+    [upload] = (tmp_path / "uploads").rglob(f"*{Path(NOTES.filename).suffix}")
+    transactions: list[list[str]] = [[]]
+
+    def on_execute(state):
+        if getattr(state.statement, "_for_update_arg", None) is not None:
+            transactions[-1].append("lock")
+        elif "chunk_parent" in str(state.statement):
+            transactions[-1].append("passages")
+
+    def on_commit(_session):
+        transactions.append([])
+
+    event.listen(Session, "do_orm_execute", on_execute)
+    event.listen(Session, "after_commit", on_commit)
+    try:
+        pipeline.run(doc_id, api.course_id, NOTES.filename, str(upload))
+    finally:
+        event.remove(Session, "do_orm_execute", on_execute)
+        event.remove(Session, "after_commit", on_commit)
+
+    writes = [statements for statements in transactions if "passages" in statements]
+    assert [statements[0] for statements in writes] == ["lock", "lock"]
+
+
+@pytest.mark.parametrize("failure", ["_write_jsonl", "build_section_tree"])
+def test_failed_run_keeps_the_parts_that_only_the_earlier_run_had(
+    api, db, qvac, tmp_path, monkeypatch, failure
+):
+    doc_id = api.upload(NOTES.filename, NOTES.read())
+    last = max(p.id for p in db.query(ChunkParent).filter_by(doc_id=doc_id))
+    _replace_upload(tmp_path, api, doc_id, _docx_bytes(("Normal", "Miners earn fees.")))
+    monkeypatch.setattr(pipeline, failure, Mock(side_effect=OSError("No space")))
+
+    api.client.post(f"/api/documents/{doc_id}/retry")
+
+    assert api.detail(doc_id)["status"] == "error"
+    db.expire_all()
+    assert db.get(ChunkParent, last) is not None
+
+
+# ---------------------------------------------------------------------------
+# Degraded services
+# ---------------------------------------------------------------------------
 
 def test_document_uploaded_while_qvac_is_down_is_recoverable(api, qvac):
     qvac.down = True

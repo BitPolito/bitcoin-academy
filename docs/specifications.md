@@ -86,7 +86,14 @@ section, page/slide, chunk identifier, chunk type.
 **Implementation.** Parent-child hierarchical chunking with configurable overlap. Child chunks are
 used for retrieval precision; parents provide context at generation time via parent expansion. All
 required metadata fields are carried, plus dedicated chunk types (including formula/code blocks and
-`past_exam`). Paragraph chunks under 25 words are dropped as layout fragments. A slide is kept from 3 words
+`past_exam`). A paragraph, code block or formula under 25 words is joined to the text before it, or after it
+when it opens the section, in the same section and on the same page, so that its citation names the right
+page. The result is a paragraph, or a table when it holds one; both are indexed by meaning. A text
+without such a neighbour, for example a definition of one line, is a passage of its own with its heading.
+When the search passage before a short text is full, the short text is indexed with the last words of that
+passage. Separators, lone symbols and lone page numbers are dropped, and so is a heading without text. A
+figure caption under 25 words that stands alone is dropped too; a longer one is stored, but is not a search
+result. A file with nothing else is refused. A slide is kept from 3 words
 besides its title, so short slides stay searchable under their own number; slides with only a title,
 and repeated date, footer and slide number fields, are not indexed.
 
@@ -101,6 +108,10 @@ the RAG pipeline and local execution constraints.
 per-course QVAC workspace with a sidecar metadata map.
 QVAC runs one ingestion batch at a time. If the upload worker retries an indexing request
 while that same batch is running, both requests receive the result of the original batch.
+When a document is processed again, its passages, keyword index and vectors are replaced by those of the
+last run. The sources of the lessons follow their text to its new passages, and a source whose text is gone
+is removed from the lesson. A failed run does not remove passages. While QVAC is unreachable, the earlier vectors stay
+until the semantic index is retried.
 Documents with a pending or failed semantic index are shown as keyword-only in the workspace.
 
 ---
@@ -231,12 +242,13 @@ shows the passages of the cited page, or says that the page has no extracted tex
 
 The preview shows the whole stored text of a document, in groups of 50 passages, with an outline of
 all its sections. A passage longer than 10,000 characters is shown in several parts. It reads the
-passages saved at ingestion, so documents uploaded earlier need no new ingestion. Ingestion does not
-store paragraphs under 25 words, so these are not shown. A citation also carries the id of its
-passage: "View in source" opens the group that holds it, marks the cited words and scrolls to them.
-When the id is unknown, for example after a new ingestion, or belongs to another document, the
-preview opens at the start. The short samples under "Course material" end at a word, with "…" when
-the text is cut.
+passages saved at ingestion, so documents uploaded earlier need no new ingestion. Separators,
+lone symbols, lone page numbers and short lone figure captions are not stored and not shown.
+Documents ingested before version 1.0 also miss their paragraphs under 25 words until they are processed again. A citation also carries
+the id of its passage: "View in source" opens the group that holds it, marks the cited words and
+scrolls to them. When the id is unknown, for example after a new ingestion, or belongs to another
+document, the preview opens at the start. The short samples under "Course material" end at a word,
+with "…" when the text is cut.
 
 Original uploads are retained after ingestion until their document or course is
 deleted. PDF previews fetch the source with the signed-in user's bearer token and

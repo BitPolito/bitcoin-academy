@@ -55,17 +55,18 @@ _INSUFFICIENT_TEXT_ERROR_BY_EXT = {
         "to index (minimum {min_words} words besides the title). Add more text or speaker notes."
     ),
     ".pdf": (
-        "Text was extracted from this PDF, but no section contained enough text to index "
-        "(minimum {min_words} words per block)."
+        "Text was extracted from this PDF, but it is only page numbers, symbols or figure "
+        "captions. Image-only or scanned PDFs are not supported (no OCR). Upload a PDF with "
+        "selectable text."
     ),
     ".docx": (
-        "Text was extracted from this Word document, but no section contained enough text "
-        "to index (minimum {min_words} words per block)."
+        "Text was extracted from this Word document, but it is only numbers, symbols or figure "
+        "captions. Upload a DOCX containing sentences."
     ),
 }
 _DEFAULT_INSUFFICIENT_TEXT_ERROR = (
-    "Text was extracted from this document, but no section contained enough text to index "
-    "(minimum {min_words} words per block)."
+    "Text was extracted from this document, but it is only numbers, symbols or figure "
+    "captions. Upload a file containing sentences."
 )
 
 
@@ -88,7 +89,7 @@ def _no_text_error_for_ext(ext: str, *, filtered_out: bool = False) -> str:
     key = ext.lower()
     if filtered_out:
         template = _INSUFFICIENT_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_INSUFFICIENT_TEXT_ERROR)
-        return template.format(min_words=_MIN_WORDS_SLIDE if key == ".pptx" else _MIN_WORDS)
+        return template.format(min_words=_MIN_WORDS_SLIDE)
     return _NO_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_NO_TEXT_ERROR)
 
 _SYNTHETIC_SLIDE_HEADING_RE = re.compile(r"^##\s+Slide\s+\d+$")
@@ -157,7 +158,7 @@ _CHILD_MAX_TOKENS = 400
 _CHILD_OVERLAP = 30     # overlap between consecutive child chunks (words)
 _MAX_WORDS = 400        # legacy: only used by chunk_pages() (no longer called by run())
 _OVERLAP_WORDS = 50     # legacy: overlap used by chunk_pages()
-_MIN_WORDS = 25         # paragraph threshold: shorter chunks are discarded
+_MIN_WORDS = 25         # shorter texts are joined to a neighbour of their section
 _MIN_WORDS_TABLE = 4    # table threshold: one data row is enough (cells are short)
 _MIN_WORDS_SLIDE = 3    # slide threshold, title excluded: slides are short but written on purpose
 
@@ -643,45 +644,60 @@ def _split_into_blocks(text: str) -> list[dict]:
     return blocks
 
 
-def _split_paragraph(text: str, max_words: int, overlap_words: int = 0) -> list[str]:
+def _bare_length(text: str) -> int:
+    """Characters without the white space, which splitting changes."""
+    return sum(map(len, text.split()))
+
+
+def _split_sentences(text: str, max_words: int, overlap_words: int = 0) -> list[tuple[int, str]]:
     """Divide un paragrafo lungo in sub-chunk ancorati a fine frase.
 
     overlap_words > 0 aggiunge una sliding window: ogni sub-chunk (tranne il primo)
     inizia con le ultime ~overlap_words parole del chunk precedente.
+
+    Each piece comes with its position in text, counted without white space.
     """
     if _word_count(text) <= max_words:
-        return [text]
+        return [(0, text)]
 
     sentences = _SENTENCE_SPLIT_RE.split(text)
-    result: list[str] = []
+    result: list[tuple[int, list[str]]] = []
     current: list[str] = []
     current_words = 0
+    end = 0
 
     for sent in sentences:
         sent_words = _word_count(sent)
         if current_words + sent_words > max_words and current:
-            result.append(" ".join(current))
-            if overlap_words > 0:
-                overlap: list[str] = []
-                overlap_count = 0
-                for s in reversed(current):
-                    w = _word_count(s)
-                    if overlap_count + w > overlap_words:
-                        break
-                    overlap.insert(0, s)
-                    overlap_count += w
-                current = overlap
-                current_words = overlap_count
-            else:
-                current = []
-                current_words = 0
+            result.append((end - sum(map(_bare_length, current)), current))
+            overlap: list[str] = []
+            overlap_count = 0
+            for s in reversed(current):
+                w = _word_count(s)
+                if overlap_count + w > overlap_words:
+                    break
+                overlap.insert(0, s)
+                overlap_count += w
+            current = overlap
+            current_words = overlap_count
         current.append(sent)
         current_words += sent_words
+        end += _bare_length(sent)
 
-    if current:
-        result.append(" ".join(current))
+    if overlap_words == 0 and result:
+        # A short end takes the last sentences of the piece before it.
+        while current_words < _MIN_WORDS and len(result[-1][1]) > 1:
+            current_words += _word_count(result[-1][1][-1])
+            if current_words > max_words:
+                break
+            current.insert(0, result[-1][1].pop())
+    result.append((end - sum(map(_bare_length, current)), current))
 
-    return result
+    return [(start, " ".join(piece)) for start, piece in result]
+
+
+def _split_paragraph(text: str, max_words: int, overlap_words: int = 0) -> list[str]:
+    return [piece for _, piece in _split_sentences(text, max_words, overlap_words)]
 
 
 def _make_chunk(
@@ -794,6 +810,150 @@ def _clean_section_title(title: str) -> str:
     return re.sub(r'\*{1,3}|_{1,3}|`', '', title or '').strip()
 
 
+_ATOMIC_TYPES = ("table", "formula", "code")
+# A line with only a page number, such as "- 12 -", "Pagina 3 di 10" or "xiv", or with one letter.
+_PAGE_NUMBER_RE = re.compile(
+    r"[\s\-–—_*|.·•()\[\]~]*"
+    r"(?:(?i:page|pagina|pag|pg|p|slide)\b[\s.:]*)?"
+    r"(?:\d{1,4}|(?=[ivxl])(?:xl|l?x{0,3})(?:ix|iv|v?i{0,3})|[A-Za-z])"
+    r"(?:\s*(?:/|(?i:of|di))\s*\d{1,4})?"
+    r"[\s\-–—_*|.·•()\[\]~]*"
+)
+_FENCE_RE = re.compile(r"```\w*\n|```")
+_BREAK_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"])|\n\s*\n|\n(?=\|)")  # sentence, block, table row
+
+
+def _has_content(block_type: str, text: str) -> bool:
+    """Whether a text is more than separators, symbols and page numbers."""
+    if block_type in _ATOMIC_TYPES:
+        return any(map(str.isalnum, _FENCE_RE.sub("", text)))
+    return _word_count(text) >= _MIN_WORDS or any(
+        any(map(str.isalnum, line)) and not _PAGE_NUMBER_RE.fullmatch(line)
+        for line in text.splitlines()
+    )
+
+
+def _is_caption(block_type: str, text: str) -> bool:
+    """Whether a paragraph has nothing besides figure captions and headings."""
+    if block_type in _ATOMIC_TYPES:
+        return False
+    rest, captions = _FIGURE_CAPTION_RE.subn("", text)
+    return captions > 0 and not _has_content("paragraph", re.sub(r"(?m)^#{1,6}\s.*\n", "", rest))
+
+
+def _is_short(block_type: str, text: str, min_words: int) -> bool:
+    return _word_count(text) < (_MIN_WORDS_TABLE if block_type == "table" else min_words)
+
+
+def _join_blocks(blocks: list[tuple[str, str]]) -> tuple[str, str]:
+    """One block with the text of all. QVAC indexes "paragraph" and "table" by meaning."""
+    types = {block_type for block_type, _ in blocks}
+    joined_type = types.pop() if len(types) == 1 else "table" if "table" in types else "paragraph"
+    return joined_type, "\n\n".join(text for _, text in blocks)
+
+
+def _group_short_blocks(
+    blocks: list[tuple[str, str]], min_words: int
+) -> list[list[tuple[str, str]]]:
+    """Put each short block with the block before it, or with the next one when it is the first."""
+    groups: list[list[tuple[str, str]]] = []
+    for block in blocks:
+        if groups and (
+            _is_short(*block, min_words) or _is_short(*_join_blocks(groups[-1]), min_words)
+        ) and _word_count(_join_blocks([*groups[-1], block])[1]) <= _PARENT_WORDS:
+            groups[-1].append(block)
+        else:
+            groups.append([block])
+    return groups
+
+
+def _split_block(block_type: str, text: str) -> Iterator[tuple[int, str]]:
+    """Split a block into retrieval units that fit the embedding context (#228).
+
+    Each comes with its position in text, counted without white space.
+    """
+    parts = [(0, text)]
+    if block_type not in _ATOMIC_TYPES and _word_count(text) > _CHILD_WORDS:
+        parts = []
+        for start, sub in _split_sentences(text, _CHILD_WORDS, overlap_words=_CHILD_OVERLAP):
+            words = sub.split()
+            if len(words) <= _CHILD_MAX_WORDS:
+                parts.append((start, sub.strip()))
+                continue
+            # A single long sentence. The last words need no window when the one before has them.
+            step = _CHILD_MAX_WORDS - _CHILD_OVERLAP
+            for j in range(0, len(words) - _CHILD_OVERLAP, step):
+                parts.append((start, " ".join(words[j : j + _CHILD_MAX_WORDS])))
+                start += sum(map(len, words[j : j + step]))
+    for start, part in parts:
+        for segment in _split_by_tokens(part):
+            yield start, segment
+            start += _bare_length(segment)
+
+
+def _fits_child(text: str) -> bool:
+    return _word_count(text) <= _CHILD_WORDS and _estimate_tokens(text) <= _CHILD_MAX_TOKENS
+
+
+def _start_with_context(text: str, start: int, end: int, min_words: int) -> int:
+    """Move the start of a short segment back, to a sentence if possible, until it is not short."""
+    window = max(0, start - 6 * _CHILD_MAX_TOKENS)  # more characters than a child can have
+    starts = [m.end() for m in _BREAK_RE.finditer(text, window, start)]
+    sentence = next((s for s in reversed(starts) if _word_count(text[s:end]) >= min_words), None)
+    if sentence is not None and _fits_child(text[sentence:end]):
+        return sentence
+    words = [window + m.start() for m in re.finditer(r"\S+", text[window:start])]
+    missing = min_words - _word_count(text[start:end])
+    if len(words) > missing and _fits_child(text[words[-missing]:end]):
+        return words[-missing]
+    return start
+
+
+def _split_children(blocks: list[tuple[str, str]], min_words: int) -> list[tuple[str, str]]:
+    """Split the blocks of a parent into (type, text) retrieval units, each a part of its text.
+
+    A short unit joins the one before it. When that one is full, it repeats its last words.
+    """
+    block_type, text = _join_blocks(blocks)
+    if _fits_child(text):
+        blocks = [(block_type, text)]
+    segments: list[tuple[str, int, str]] = []  # type, position without white space, text
+    block_start = 0
+    lead: list[tuple[str, str]] = []  # short blocks that open the next unit
+    for block in blocks:
+        lead.append(block)
+        first_type, body = _join_blocks(lead)
+        if block is not blocks[-1] and _is_short(first_type, body, min_words):
+            continue
+        for position, segment in _split_block(block[0], body):
+            joined = position == 0 and len(lead) > 1
+            if joined or not _is_caption(block[0], segment):  # a short text must not go with a caption
+                kind = first_type if joined else block[0]
+                segments.append((kind, block_start + position, segment))
+        block_start += _bare_length(body)
+        lead = []
+
+    children: list[tuple[str, str]] = []
+    last_start = last_end = 0
+    places = [i for i, char in enumerate(text) if not char.isspace()]
+    for kind, position, segment in segments:
+        start, end = places[position], places[position + _bare_length(segment) - 1] + 1
+        if children and _is_short(kind, segment, min_words):
+            if end <= last_end or not any(map(str.isalnum, segment)):
+                continue
+            joined_kind, _ = _join_blocks([children[-1], (kind, segment)])
+            if _fits_child(text[last_start:end]):
+                start = last_start
+                kind, segment = joined_kind, text[start:end]
+                children.pop()
+            elif (context := _start_with_context(text, start, end, min_words)) < start:
+                start = context
+                kind, segment = joined_kind, text[start:end]
+        children.append((kind, segment))
+        last_start, last_end = start, end
+    return children
+
+
 def build_parent_child_chunks(
     pages: list[dict],
     doc_id: str,
@@ -810,8 +970,11 @@ def build_parent_child_chunks(
     heading finiscono in una sezione preambolo con title="". La lista
     piatta viene annidata da build_section_tree().
 
+    Un testo breve si unisce a un vicino della stessa sezione e della stessa pagina,
+    così la citazione nomina la pagina giusta. Senza vicini resta un chunk a sé.
+
     is_slides=True applies the per-slide minimum: a slide is a unit on its
-    own, so dropping a short one loses content instead of layout fragments.
+    own, and one with almost no text besides its title is dropped.
 
     Ritorna (parent_chunks, child_chunks, section_events).
     """
@@ -819,7 +982,9 @@ def build_parent_child_chunks(
     children: list[dict] = []
     section_events: list[dict] = []
     current_section = ""
-    parent_idx = 0
+    pending_heading = ""
+    section_blocks: list[tuple[str, str]] = []  # of the current section, on the current page
+    min_words = _MIN_WORDS_SLIDE if is_slides else _MIN_WORDS
 
     def _record_parent_in_section(parent: dict) -> None:
         if not section_events:
@@ -835,24 +1000,29 @@ def build_parent_child_chunks(
         event["parent_chunk_ids"].append(parent["id"])
         event["page_end"] = max(event["page_end"], parent["citation_page"])
 
+    def _flush_section(page: int) -> None:
+        for group in _group_short_blocks(section_blocks, min_words):
+            _, parent_text = _join_blocks(group)
+            parent = _make_parent(doc_id, len(parents), page, parent_text, current_section)
+            parents.append(parent)
+            _record_parent_in_section(parent)
+            children.extend(
+                _make_child(parent["id"], doc_id, page, k, text, current_section, chunk_type=kind)
+                for k, (kind, text) in enumerate(_split_children(group, min_words))
+            )
+        section_blocks.clear()
+
     for page_data in pages:
         page_num = page_data["page"]
-        text = page_data["text"]
+        if is_slides:  # a slide has its own title
+            pending_heading = ""
 
-        if not text.strip():
-            continue
-
-        blocks = _split_into_blocks(text)
-        pending_heading = ""
-
-        for block in blocks:
+        for block in _split_into_blocks(page_data["text"]):
             btype = block["type"]
             btext = block["text"].strip()
 
-            if not btext:
-                continue
-
             if btype == "heading":
+                _flush_section(page_num)
                 _hashes = re.match(r'^#{1,4}', btext)
                 level = len(_hashes.group(0)) if _hashes else 1
                 heading_text = re.sub(r'^#{1,4}\s+', '', btext).strip()
@@ -867,75 +1037,31 @@ def build_parent_child_chunks(
                 })
                 continue
 
-            if btype == "table":
-                min_thresh = _MIN_WORDS_TABLE
-            elif is_slides:
-                min_thresh = _word_count(pending_heading) + _MIN_WORDS_SLIDE
-            else:
-                min_thresh = _MIN_WORDS
-
             full_text = f"{pending_heading}\n\n{btext}" if pending_heading else btext
+            if is_slides:
+                title_words = 0 if btype == "table" else _word_count(pending_heading)
+                if _is_short(btype, full_text, title_words + _MIN_WORDS_SLIDE):
+                    continue
+            elif not _has_content(btype, btext):
+                continue
+            elif _is_caption(btype, btext):
+                # Never joined: a long one is stored for the preview, but it is no search result.
+                if _is_short(btype, btext, min_words):
+                    continue
+                _flush_section(page_num)
+                section_blocks.append((btype, full_text))
+                _flush_section(page_num)
+                pending_heading = ""
+                continue
             pending_heading = ""
 
             # Suddividi in parent block (nessun overlap tra parent)
-            for parent_text in _split_paragraph(full_text, _PARENT_WORDS, overlap_words=0):
-                parent_text = parent_text.strip()
-                if not parent_text:
-                    continue
+            section_blocks.extend(
+                (btype, part.strip())
+                for part in _split_paragraph(full_text, _PARENT_WORDS, overlap_words=0)
+            )
 
-                wc = _word_count(parent_text)
-                if wc < min_thresh:
-                    continue
-
-                parent = _make_parent(doc_id, parent_idx, page_num, parent_text, current_section)
-                parents.append(parent)
-                _record_parent_in_section(parent)
-
-                # Genera child chunk dal parent
-                if btype in ("table", "formula", "code") or wc <= _CHILD_WORDS:
-                    # Tabelle, formule, code block e blocchi piccoli: un solo child = il parent
-                    # intero, diviso solo se supera il contesto dell'embedding (#228).
-                    segments = _split_by_tokens(parent_text)
-                    for k, seg in enumerate(segments):
-                        if len(segments) == 1 and _word_count(seg) < min_thresh:
-                            continue
-                        children.append(_make_child(
-                            parent["id"], doc_id, page_num, k,
-                            seg, current_section, chunk_type=btype,
-                        ))
-                else:
-                    child_subs = _split_paragraph(
-                        parent_text, _CHILD_WORDS, overlap_words=_CHILD_OVERLAP
-                    )
-                    ci = 0
-                    for child_text in child_subs:
-                        child_text = child_text.strip()
-                        if _word_count(child_text) < min_thresh:
-                            continue
-                        # Hard cap: single long sentences can exceed the target;
-                        # split further by words, then by estimated tokens so no
-                        # chunk exceeds the embedding context (#228).
-                        if _word_count(child_text) > _CHILD_MAX_WORDS:
-                            words = child_text.split()
-                            step = _CHILD_MAX_WORDS - _CHILD_OVERLAP
-                            word_segs = [
-                                " ".join(words[j : j + _CHILD_MAX_WORDS])
-                                for j in range(0, len(words), step)
-                            ]
-                        else:
-                            word_segs = [child_text]
-                        for word_seg in word_segs:
-                            for seg in _split_by_tokens(word_seg):
-                                if _word_count(seg) >= min_thresh:
-                                    children.append(
-                                        _make_child(
-                                            parent["id"], doc_id, page_num, ci,
-                                            seg, current_section,
-                                        )
-                                    )
-                                    ci += 1
-
-                parent_idx += 1
+        _flush_section(page_num)
 
     return parents, children, section_events
 
@@ -1013,22 +1139,15 @@ def filter_chunks(chunks: list[dict], is_slides: bool = False) -> list[dict]:
     """Scarta chunk di qualità insufficiente.
 
     Criteri di scarto:
-    - Paragrafi con meno di _MIN_WORDS parole (_MIN_WORDS_SLIDE per le slide)
-    - Tabelle con meno di _MIN_WORDS_TABLE parole
-    - Chunk dominati da caption figura (> 60% dei caratteri)
+    - Testi senza contenuto (separatori, numeri di pagina)
+    - Slide con meno di _MIN_WORDS_SLIDE parole (_MIN_WORDS_TABLE per le tabelle)
     """
     result = []
-    min_words = _MIN_WORDS_SLIDE if is_slides else _MIN_WORDS
     for c in chunks:
         text = c["text"]
-        is_table = c.get("chunk_type") == "table"
-        threshold = _MIN_WORDS_TABLE if is_table else min_words
+        kind = c.get("chunk_type", "paragraph")
 
-        if _word_count(text) < threshold:
-            continue
-
-        caption_chars = sum(len(m.group()) for m in _FIGURE_CAPTION_RE.finditer(text))
-        if len(text) > 0 and caption_chars / len(text) > 0.6:
+        if _is_short(kind, text, _MIN_WORDS_SLIDE) if is_slides else not _has_content(kind, text):
             continue
 
         result.append(c)
@@ -1178,6 +1297,23 @@ def _save_parents_to_db(parents: list[dict], course_id: str, db) -> None:
             ))
     db.commit()
     logger.debug("Saved %d parent chunks to DB for course '%s'", len(parents), course_id)
+
+
+def _lock_document(document_id: str, db) -> None:
+    """Make another run of the same document wait until this transaction ends.
+
+    Always the first lock of a transaction that writes parents, so that two cannot deadlock.
+    """
+    db.query(CourseDocument.id).filter_by(id=document_id).with_for_update().first()
+
+
+def _delete_old_parents(document_id: str, parents: list[dict], db) -> None:
+    """Remove the parents that only an earlier run of the document had. The caller commits."""
+    current = {p["id"] for p in parents}
+    for row in db.query(ChunkParent).filter_by(doc_id=document_id):
+        if row.id not in current:
+            db.delete(row)
+    db.flush()  # the session does not autoflush
 
 
 # ---------------------------------------------------------------------------
@@ -1375,10 +1511,11 @@ def run(
             # ------------------------------------------------------------------
             # Stage 3d — SAVE PARENTS TO DB
             # ------------------------------------------------------------------
-            try:
-                _save_parents_to_db(parent_chunks, course_id, db)
-            except Exception as exc:
-                logger.warning("Could not save parent chunks to DB for %s: %s", document_id, exc)
+            # One commit: the sources of the lessons always name the stored rows.
+            from app.services.outline_staleness_service import move_sources
+            _lock_document(document_id, db)
+            move_sources(db, course_id, document_id, [(p["id"], p["text"]) for p in parent_chunks])
+            _save_parents_to_db(parent_chunks, course_id, db)
 
             # ------------------------------------------------------------------
             # Stage 5 — INDEXING
@@ -1426,6 +1563,9 @@ def run(
             doc.sections_json = json.dumps(sections)
             doc.section_tree_json = json.dumps(build_section_tree(section_events))
             doc.sample_chunks_json = json.dumps(sample)
+            # Only here: a run that fails before this point keeps the earlier parents.
+            _lock_document(document_id, db)
+            _delete_old_parents(document_id, parent_chunks, db)
             from app.services.outline_staleness_service import mark_overlapping_new_source
             mark_overlapping_new_source(db, document_id)
             db.commit()

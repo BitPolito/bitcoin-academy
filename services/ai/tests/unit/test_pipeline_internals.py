@@ -283,10 +283,9 @@ def _chunk(text: str, chunk_type: str = "paragraph") -> dict:
     }
 
 
-def test_paragraphs_below_the_word_threshold_are_discarded():
-    """Fragments too short to carry meaning pollute retrieval."""
-    kept = pipeline.filter_chunks([_chunk("too short")])
-    assert kept == []
+def test_short_text_is_kept_and_text_without_content_is_discarded():
+    kept = pipeline.filter_chunks([_chunk("A short definition."), _chunk("---"), _chunk("12")])
+    assert [c["text"] for c in kept] == ["A short definition."]
 
 
 def test_substantial_paragraphs_are_kept():
@@ -373,6 +372,262 @@ def test_page_numbers_are_preserved_through_chunking():
     pages_seen = {c["citation_page"] for c in children}
     assert pages_seen <= {5, 6}
     assert pages_seen, "No page metadata survived chunking"
+
+
+# ---------------------------------------------------------------------------
+# Short texts (#454)
+# ---------------------------------------------------------------------------
+
+_LONG = " ".join(f"Sentence {i} explains how nodes check blocks." for i in range(8))  # 56 words
+_CODE = "```\nbitcoin-cli getblockcount\n```"
+
+
+def _build(*pages: str) -> tuple[list[dict], list[dict]]:
+    parents, children, _ = pipeline.build_parent_child_chunks(_pages(*pages), "doc1")
+    return parents, pipeline.filter_chunks(children)
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _assert_children_hold_every_word(parents: list[dict], children: list[dict]) -> None:
+    for parent in parents:
+        texts = [_flat(c["text"]) for c in children if c["parent_id"] == parent["id"]]
+        assert all(text in _flat(parent["text"]) for text in texts)
+        assert set(" ".join(texts).split()) == set(parent["text"].split())
+
+
+def test_section_with_only_a_short_text_is_a_passage_of_its_own_with_its_heading():
+    page = f"## Nonce\n\nA number used once.\n\n## Blocks\n\n{_LONG}"
+    parents, children = _build(page)
+
+    for chunks in (parents, children):
+        assert [(c["text"], c["citation_section"]) for c in chunks] == [
+            ("## Nonce\n\nA number used once.", "Nonce"),
+            (f"## Blocks\n\n{_LONG}", "Blocks"),
+        ]
+
+
+@pytest.mark.parametrize("short", [
+    pytest.param(_CODE, id="code"),
+    pytest.param("$$H(x) < T$$", id="formula"),
+])
+@pytest.mark.parametrize("order", [
+    pytest.param(lambda short: [_LONG, short], id="after"),
+    pytest.param(lambda short: [short, _LONG], id="before"),
+])
+def test_short_block_joins_its_neighbour_and_is_indexed_as_a_paragraph(order, short):
+    """QVAC indexes paragraphs and tables by meaning, but no code and no formulas."""
+    text = "\n\n".join(["## Height", *order(short)])
+
+    parents, children = _build(text)
+
+    assert [p["text"] for p in parents] == [text]
+    assert [(c["text"], c["chunk_type"]) for c in children] == [(text, "paragraph")]
+
+
+def test_run_of_short_blocks_is_one_passage_in_order():
+    text = f"## Commands\n\nCount the blocks:\n\n{_CODE}\n\nThe target is:\n\n$$H(x) < T$$\n\nDone."
+
+    parents, children = _build(text)
+
+    assert [p["text"] for p in parents] == [text]
+    assert [(c["text"], c["chunk_type"]) for c in children] == [(text, "paragraph")]
+
+
+def test_short_sentence_next_to_a_table_makes_a_table():
+    text = "## Fees\n\nFees by size.\n\n| Size | Fee |\n|---|---|\n| 250 | 10 |"
+
+    _, children = _build(text)
+
+    assert [(c["text"], c["chunk_type"]) for c in children] == [(text, "table")]
+
+
+def test_short_text_never_joins_a_text_of_another_page_or_section():
+    """A citation names one page, so the text has to be on it."""
+    parents, children = _build(f"## Mining\n\n{_LONG}", "The miner wins.\n\n## Fees\n\nPaid to miners.")
+
+    for chunks in (parents, children):
+        assert [(c["text"], c["citation_page"], c["citation_section"]) for c in chunks] == [
+            (f"## Mining\n\n{_LONG}", 1, "Mining"),
+            ("The miner wins.", 2, "Mining"),
+            ("## Fees\n\nPaid to miners.", 2, "Fees"),
+        ]
+
+
+def test_heading_at_the_end_of_a_page_stays_with_its_text():
+    parents, _ = _build("## Nonce\n\n---", "A number used once.")
+
+    assert [(p["text"], p["citation_page"]) for p in parents] == [
+        ("## Nonce\n\nA number used once.", 2)
+    ]
+
+
+def test_short_end_of_a_long_paragraph_is_searchable_with_the_words_before_it():
+    text = f"Miners {' '.join(f'word{i}' for i in range(147))}. The end is short."
+
+    parents, children = _build(text)
+
+    assert [p["text"] for p in parents] == [text]
+    assert "word146. The end is short." in _flat(children[-1]["text"])
+    assert all(25 <= pipeline._word_count(c["text"]) <= pipeline._CHILD_WORDS for c in children)
+    _assert_children_hold_every_word(parents, children)
+
+
+def test_short_code_after_a_long_paragraph_is_searchable_with_the_words_before_it():
+    text = "\n\n".join([" ".join(f"Step {i} checks one more block of the chain." for i in range(60)), _CODE])
+
+    parents, children = _build(text)
+
+    assert [p["text"] for p in parents] == [text]
+    assert (children[-1]["chunk_type"], children[-1]["text"].endswith(_CODE)) == ("paragraph", True)
+    assert children[-1]["text"].startswith("Step ")
+    assert all(25 <= pipeline._word_count(c["text"]) <= pipeline._CHILD_WORDS for c in children)
+    _assert_children_hold_every_word(parents, children)
+
+
+def test_short_end_of_a_long_parent_takes_the_sentences_before_it():
+    sentences = [f"Fact {i} is about the blocks of the chain." for i in range(134)]  # 9 words each
+    text = " ".join(sentences)
+
+    parents, children = _build(text)
+
+    assert " ".join(p["text"] for p in parents) == text
+    assert len(parents) == 2
+    assert all(25 <= pipeline._word_count(p["text"]) <= pipeline._PARENT_WORDS for p in parents)
+    _assert_children_hold_every_word(parents, children)
+
+
+def test_dense_short_texts_stay_within_the_embedding_context():
+    code = "\n".join(f"{_HEX} {_HEX[::-1]}" for _ in range(20))
+    parents, children = _build(f"Hashes:\n\n```\n{code}\n```\n\nThey are double hashes.")
+
+    assert len(parents) == 1
+    assert "Hashes:" in children[0]["text"] and "They are double hashes." in children[-1]["text"]
+    assert all(
+        pipeline._estimate_tokens(c["text"]) <= pipeline._CHILD_MAX_TOKENS for c in children
+    )
+    _assert_children_hold_every_word(parents, children)
+
+
+@pytest.mark.parametrize("line", [
+    "---", "***", "===", "12", "- 12 -", "Page 3 of 10", "Pagina 3 di 10", "pag. 3", "Slide 4", "3 / 10", "xiv",
+    "xxviii", "2009", "•", "x", "---\n\n12", "```\n```", "|  |  |", "|---|---|",
+])
+def test_lines_without_content_are_left_out(line):
+    assert _build(f"## Heading\n\n{line}", line) == ([], [])
+
+
+@pytest.mark.parametrize("text", [
+    "s = r / h", "f(x) = 3", "P(A) = 0.5", "y = -3", "x + y", "O(n)", "2^256", "21,000,000", "2009-01-03",
+    "5%", "0.5", "\u94fe", "\u0648", "mix", "civil", "MIT", "Page layout",
+])
+def test_short_text_with_content_is_kept(text):
+    parents, children = _build(f"## Heading\n\n{text}")
+    assert [c["text"] for c in (*parents, *children)] == [f"## Heading\n\n{text}"] * 2
+
+
+_CAPTION = "_Figure 1-2. A chain of blocks, each with the hash of the block before it_"
+
+
+@pytest.mark.parametrize("short", ["| Size | Fee |\n| 250 | 10 |", _CODE, "$$H(x) < T$$"])
+@pytest.mark.parametrize("order", [
+    pytest.param(lambda short: [short, _CAPTION], id="caption-after"),
+    pytest.param(lambda short: [_CAPTION, short], id="caption-before"),
+    pytest.param(lambda short: [f"{_CAPTION} {_CAPTION} {_CAPTION}", short], id="long-caption-before"),
+])
+def test_figure_caption_does_not_take_a_short_neighbour_with_it(order, short):
+    _, children = _build("\n\n".join(order(short)))
+    assert [c["text"] for c in children] == [short]
+
+
+def test_short_formula_before_a_long_text_that_starts_with_a_caption_is_searchable():
+    words = " ".join(f"word{i}" for i in range(140))
+    _, children = _build(f"$$H(x) < T$$\n\n{_CAPTION} {_CAPTION}.\n\nMiners {words}.")
+    assert "$$H(x) < T$$" in children[0]["text"]
+
+
+@pytest.mark.parametrize("heading", ["", "## Heading\n\n"])
+def test_long_figure_caption_is_stored_but_not_searched(heading):
+    text = f"{heading}{_CAPTION} {_CAPTION}"
+    parents, children = _build(text)
+    assert ([p["text"] for p in parents], children) == ([text], [])
+
+
+def test_short_formula_after_a_caption_at_the_end_of_a_long_paragraph_is_searchable():
+    words = " ".join(f"word{i}" for i in range(148))
+    _, children = _build(f"Miners {words}. {_CAPTION} {_CAPTION}\n\n$$H(x) < T$$")
+    assert "$$H(x) < T$$" in children[-1]["text"]
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param("_ " * 380, id="dotted-line"),
+    pytest.param("0 " * 700, id="bits"),
+    pytest.param("The block is valid. " * 70, id="sentence"),
+    pytest.param("hash hash hash " * 200, id="word"),
+])
+def test_short_formula_after_a_repetitive_text_is_searchable(body):
+    parents, children = _build(f"## Ex\n\n{body}\n\n$$ H(x) < T $$")
+
+    assert "$$ H(x) < T $$" in children[-1]["text"]
+    _assert_children_hold_every_word(parents, children)
+
+
+def test_joining_a_short_text_does_not_exceed_the_size_of_a_parent():
+    text = " ".join(f"Fact {i} is about the blocks of the chain." for i in range(133))  # 1197 words
+    parents, children = _build(f"{text}\n\n{_CODE}")
+
+    assert [p["text"] for p in parents] == [text, _CODE]
+    _assert_children_hold_every_word(parents, children)
+
+
+def test_words_repeated_before_a_short_text_start_at_a_sentence():
+    text = " ".join(f"Step {i} checks one more block of the long chain." for i in range(27))
+    _, children = _build(f"{text}\n\n{_CODE}")
+
+    assert children[-1]["text"] == (
+        "Step 24 checks one more block of the long chain. "
+        "Step 25 checks one more block of the long chain. "
+        f"Step 26 checks one more block of the long chain.\n\n{_CODE}"
+    )
+
+
+def test_end_of_a_split_code_block_without_content_is_not_a_search_result():
+    code = "\n".join(["    fee = fee + 1;"] * 56 + ["}" * 60])
+    _, children = _build(f"```\n{code}\n```")
+    assert len(children) == 1
+    assert "}" not in children[0]["text"]
+
+
+def test_long_text_after_a_heading_and_a_figure_caption_is_searchable():
+    text = f"{'fee block ' * 50}merkle root {'fee block ' * 150}"  # one sentence, split by words
+    parents, children = _build(f"## Key block.\n\n{_CAPTION}\n\n{text}")
+    _assert_children_hold_every_word(parents, children)
+
+
+def test_table_of_figures_with_small_numbers_is_searchable():
+    text = "| _Figure 1. Hash rate_ | 12 |\n| _Figure 2. Fees_ | 40 |"
+    _, children = _build(text)
+    assert [c["text"] for c in children] == [text]
+
+
+def test_short_text_under_a_figure_caption_is_searchable():
+    text = f"{_CAPTION}\n\nFees rise."
+    parents, children = _build(text)
+    assert [c["text"] for c in (*parents, *children)] == [text, text]
+
+
+def test_number_at_the_end_of_a_long_text_is_searchable():
+    words = " ".join(f"word{i}" for i in range(149))
+    _, children = _build(f"Miners {words}. The cap is reached. \"21\"")
+    assert '"21"' in children[-1]["text"]
+
+
+def test_slide_does_not_get_the_title_of_the_slide_before():
+    pages = _pages("## Empty slide", "Miners earn the fees of a block.")
+    [parent], [child], _ = pipeline.build_parent_child_chunks(pages, "deck", is_slides=True)
+    assert parent["text"] == child["text"] == "Miners earn the fees of a block."
 
 
 # ---------------------------------------------------------------------------
