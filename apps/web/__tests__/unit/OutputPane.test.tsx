@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { OutputPane } from '../../src/components/study/OutputPane';
 import { ToastProvider } from '../../src/components/ui/Toast';
+import { ApiError } from '../../src/lib/api';
 
 // scrollIntoView is not implemented in jsdom
 beforeAll(() => {
@@ -240,11 +241,147 @@ describe('OutputPane', () => {
       localStorage.setItem('study:user-2:course-123', history('Theirs'));
 
       render(<OutputPane {...defaultProps} />);
-      await userEvent.click(screen.getByRole('button', { name: /ricomincia da zero/i }));
+      await userEvent.click(screen.getByRole('button', { name: /start over/i }));
 
       expect(localStorage.getItem('study:user-1:course-123')).toBeNull();
       expect(localStorage.getItem('study:user-2:course-123')).not.toBeNull();
     });
+  });
+
+  describe('after a reload in the middle of an answer', () => {
+    const forever = () => new Promise<void>(() => {});
+    const complete = [
+      { role: 'user', content: 'What is a block?' },
+      { role: 'assistant', content: 'A list of transactions.' },
+    ];
+
+    beforeEach(() => localStorage.setItem('study:user-1:course-123', JSON.stringify(complete)));
+
+    function reload(unmount: () => void) {
+      unmount();
+      mockSend.mockReset();
+      mockStudyStream.mockReset();
+      render(<OutputPane {...defaultProps} />);
+      expect(screen.getByText('A list of transactions.')).toBeInTheDocument();
+    }
+
+    it.each([['cut', 'Every 37 sec'], ['not started', '']])(
+      'says that a typed question was interrupted (%s) and asks it again',
+      async (_name, part) => {
+        mockSend.mockImplementation((_c, _m, onToken) => {
+          if (part) onToken(part);
+          return forever();
+        });
+        const { unmount } = render(<OutputPane {...defaultProps} />);
+        await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'How often?{Enter}');
+        expect(screen.queryByText(/answer interrupted/i)).not.toBeInTheDocument();
+        reload(unmount);
+
+        expect(screen.getByText(/answer interrupted/i).textContent).toContain(part);
+        mockSend.mockImplementation(async (_c, _m, onToken) => onToken('Every ten minutes.'));
+        fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+        expect(await screen.findByText('Every ten minutes.')).toBeInTheDocument();
+        expect(screen.getAllByText('How often?')).toHaveLength(1);
+        expect(screen.queryByText(/answer interrupted/i)).not.toBeInTheDocument();
+        expect(mockSend.mock.calls[0][5]).toEqual(complete);
+      },
+    );
+
+    it('says that a study action was interrupted and runs the same one again', async () => {
+      mockStudyStream.mockImplementation((_c, _a, _q, onToken) => {
+        onToken('Half of the');
+        return forever();
+      });
+      const { unmount } = render(<OutputPane {...defaultProps} />);
+      fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Mining' } });
+      fireEvent.click(screen.getByRole('button', { name: /explain/i }));
+      await screen.findByText('Half of the');
+      reload(unmount);
+
+      expect(screen.getByText(/answer interrupted/i)).toBeInTheDocument();
+      mockStudyStream.mockImplementation(async (_c, _a, _q, onToken) => onToken('The whole answer'));
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+      expect(await screen.findByText('Suggested next actions')).toBeInTheDocument();
+      expect(screen.getByText('The whole answer')).toBeInTheDocument();
+      expect(mockStudyStream.mock.calls[0].slice(0, 3)).toEqual(['course-123', 'explain', 'Mining']);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('leaves a complete answer as it is', async () => {
+      mockSend.mockImplementation(async (_c, _m, onToken) => onToken('Every ten minutes.'));
+      const { unmount } = render(<OutputPane {...defaultProps} />);
+      await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'How often?{Enter}');
+      await screen.findByText('Every ten minutes.');
+      reload(unmount);
+
+      expect(screen.getByText('Every ten minutes.')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('a question asked while a study action streams', () => {
+    async function askDuringSummary() {
+      let fail!: (err: Error) => void;
+      mockStudyStream.mockImplementationOnce((_c, _a, _q, onToken) => {
+        onToken('Half of the summary');
+        return new Promise((_resolve, reject) => { fail = reject; });
+      });
+      mockSend.mockImplementation(async (_c, _m, onToken) => onToken('A good answer.'));
+      const page = render(<OutputPane {...defaultProps} />);
+      const input = screen.getByRole('textbox', { name: /message input/i });
+      fireEvent.change(input, { target: { value: 'Mining' } });
+      fireEvent.click(screen.getAllByRole('button', { name: /summarize/i })[0]);
+      await screen.findByText('Half of the summary');
+      fireEvent.change(input, { target: { value: 'What is a block?' } });
+      fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+      await screen.findByText('A good answer.');
+      return { ...page, fail };
+    }
+
+    it('retries the action that failed and keeps the good answer', async () => {
+      const { fail } = await askDuringSummary();
+      fail(new Error('Answer interrupted.'));
+      mockStudyStream.mockImplementation(async (_c, _a, _q, onToken) => onToken('The whole summary'));
+      fireEvent.click(await screen.findByRole('button', { name: /retry/i }));
+
+      await screen.findByText('Suggested next actions');
+      expect(screen.getByText('The whole summary')).toBeInTheDocument();
+      expect(screen.getByText('A good answer.')).toBeInTheDocument();
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(mockStudyStream.mock.calls[1].slice(1, 3)).toEqual(['summarize', 'Mining']);
+    });
+
+    it('says after a reload that the action was interrupted, where it was asked', async () => {
+      const { unmount } = await askDuringSummary();
+      unmount();
+      const { container } = render(<OutputPane {...defaultProps} />);
+
+      expect(container.textContent).toMatch(
+        /\[summarize\] Mining.*Answer interrupted.*What is a block\?.*A good answer\./s,
+      );
+      expect(screen.getAllByText(/answer interrupted/i)).toHaveLength(1);
+    });
+  });
+
+  it('offers Retry when a typed question gets no text', async () => {
+    mockSend.mockImplementationOnce(async () => {});
+    render(<OutputPane {...defaultProps} />);
+    await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'How often?{Enter}');
+
+    expect(await screen.findByText(/no response received/i)).toBeInTheDocument();
+    mockSend.mockImplementation(async (_c, _m, onToken) => onToken('Every ten minutes.'));
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('Every ten minutes.')).toBeInTheDocument();
+    expect(screen.queryByText(/no response received/i)).not.toBeInTheDocument();
+  });
+
+  it('runs the action of the address once, also after a reload', async () => {
+    window.history.replaceState(null, '', '/courses/course-123/study?q=Blocks&action=explain');
+    mockStudyStream.mockImplementation(async (_c, _a, _q, onToken) => onToken('An answer'));
+    render(<OutputPane {...defaultProps} initialQuery="Blocks" initialAction="explain" />);
+
+    expect(await screen.findByText('An answer')).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search).toBe('/courses/course-123/study');
   });
 
   describe('citations', () => {
@@ -345,6 +482,15 @@ describe('OutputPane', () => {
         expect(onActionResult).not.toHaveBeenCalled();
       },
     );
+
+    it('tells a user who asks too often to wait, not that the connection was lost', async () => {
+      mockSend.mockRejectedValue(new ApiError(429, 'Too many requests. Please try again in a few seconds.'));
+      render(<ToastProvider><OutputPane {...defaultProps} /></ToastProvider>);
+      await userEvent.type(screen.getByRole('textbox', { name: /message input/i }), 'Question?{Enter}');
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests.');
+      expect(screen.queryByText(/connection lost/i)).not.toBeInTheDocument();
+    });
 
     it('shows an error message in the thread when the API call fails', async () => {
       mockSend.mockRejectedValue(new Error('Network error'));
@@ -572,6 +718,8 @@ describe('OutputPane', () => {
         await screen.findByText('Error: The course search service is unavailable.'),
       ).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /retrieve/i })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+      await waitFor(() => expect(mockStudyAction).toHaveBeenCalledTimes(2));
     });
   });
 
@@ -632,7 +780,7 @@ describe('OutputPane', () => {
       await screen.findByText('Chat answer');
       await user.click(screen.getByRole('button', { name: /explain/i }));
       await screen.findByText('Suggested next actions');
-      const [chat, study] = screen.getAllByTitle('Copia risposta');
+      const [chat, study] = screen.getAllByTitle('Copy answer');
 
       await user.click(chat);
       expect(await navigator.clipboard.readText()).toBe('Chat answer');

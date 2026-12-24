@@ -223,6 +223,20 @@ async def test_stream_dispatch_buffers_retrieve_action_instead_of_streaming():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("action", "rag_only"), [(StudyAction.RETRIEVE, False), (StudyAction.EXPLAIN, True)])
+async def test_streamed_sources_without_generation_name_their_passage(action, rag_only):
+    with patch("app.services.cache_service.get_cached", return_value=None), \
+         patch("app.services.cache_service.set_cached"), \
+         patch.object(study_service, "_retrieve_multi", return_value=("", _pack_with_three_chunks())):
+        chunks = await _drain(
+            study_service.stream_dispatch("What is a UTXO?", COURSE_ID, action, rag_only=rag_only)
+        )
+
+    sources = json.loads(chunks[-1][len(_CITATIONS_SENTINEL):])
+    assert [s["chunk_id"] for s in sources] == ["c1", "c2", "c3"]
+
+
+@pytest.mark.asyncio
 async def test_stream_dispatch_yields_tokens_progressively_for_a_streaming_action():
     from app.schemas.evidence_pack import EvidencePack
 
@@ -390,9 +404,8 @@ async def test_chat_stream_serves_a_cache_hit_without_calling_retrieval():
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_reports_retrieval_failure_in_italian_and_stops():
-    """Matches the README's documented failure message — this exact string is
-    what a student sees when QVAC is not running."""
+async def test_chat_stream_reports_retrieval_failure_and_stops():
+    """This is what a student sees when QVAC is not running."""
     with patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
          patch.object(chat_service, "_retrieve_and_rank",
@@ -400,7 +413,7 @@ async def test_chat_stream_reports_retrieval_failure_in_italian_and_stops():
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
     assert len(chunks) == 1
-    assert "non è disponibile" in chunks[0]
+    assert "search service is not available" in chunks[0]
 
 
 @pytest.mark.asyncio
@@ -456,4 +469,4 @@ async def test_chat_stream_falls_back_to_a_raw_source_snippet_when_everything_fa
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
     assert "raw retrieved passage" in chunks[0]
-    assert "non disponibile" in chunks[0]
+    assert "could not be generated" in chunks[0]

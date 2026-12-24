@@ -1,4 +1,4 @@
-import { apiFetch, API_BASE_URL, authorizedFetch, errorMessageFromBody } from '@/lib/api';
+import { apiFetch, API_BASE_URL, authorizedFetch, handleResponse } from '@/lib/api';
 import type { ApiCitationOut, ApiStudyRequest, ApiStudyResponse, StudyAction } from '@/lib/api/types';
 
 export type { StudyAction, ApiStudyResponse as StudyResponse };
@@ -46,16 +46,7 @@ export async function sendStudyActionStream(
     signal,
   });
 
-  if (!response.ok) {
-    if (response.status === 429) throw new Error('Troppe richieste — riprova tra qualche secondo.');
-    let body: unknown = null;
-    try {
-      body = await response.json();
-    } catch {
-      /* non-JSON error body: fall back to the status code */
-    }
-    throw new Error(errorMessageFromBody(body) ?? `Stream request failed (${response.status})`);
-  }
+  if (!response.ok) await handleResponse(response);
   if (!response.body) throw new Error('Stream response body is null');
 
   const reader = response.body.getReader();
@@ -63,7 +54,7 @@ export async function sendStudyActionStream(
   let buffer = '';
 
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
     if (done) throw new Error('Answer interrupted. Please retry.');
     buffer += decoder.decode(value, { stream: true });
 
@@ -92,7 +83,7 @@ export async function sendStudyActionStream(
       // Server signals a mid-stream failure with a "[ERROR] ..." frame — surface
       // it as a thrown error instead of appending it to the answer text.
       if (token.startsWith('[ERROR]')) {
-        throw new Error(token.slice(7).trim() || 'Errore durante lo streaming della risposta.');
+        throw new Error(token.slice(7).trim() || 'Answer interrupted. Please retry.');
       }
 
       onToken(token);

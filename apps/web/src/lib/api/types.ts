@@ -62,6 +62,8 @@ export interface ApiPreviewChunk {
   section: string | null;
   /** The part of the text that a citation refers to. */
   cited_text?: string;
+  /** Where that part starts in the text. */
+  cited_at?: number;
 }
 
 /** Where a section starts, counted in passages of the document. */

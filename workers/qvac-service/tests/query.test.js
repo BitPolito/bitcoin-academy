@@ -24,7 +24,7 @@ const FAKE_RESULTS = [
   { content: "Transactions are validated via proof-of-work.",    score: 0.85 },
 ];
 
-const NO_LLM_PREFIX = "Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n";
+const NO_LLM_PREFIX = "The AI model is switched off. Most relevant passage found:\n\n";
 
 const mockRagSearch = mock.fn(async () => FAKE_RESULTS);
 
@@ -138,7 +138,6 @@ describe("queryRag — no LLM configured (top-1 answer)", () => {
   it("returns no-content message when ragSearch returns nothing", async () => {
     mockRagSearch.mock.mockImplementationOnce(async () => []);
     const { answer, sources } = await queryRag("Unknown topic.", "EMPTY_WS");
-    // The message is in Italian ("Nessun contenuto rilevante trovato...")
     assert.ok(answer.length > 0, "answer should be non-empty");
     assert.deepEqual(sources, []);
   });

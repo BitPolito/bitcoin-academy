@@ -206,6 +206,15 @@ Oral generation, the UI shows a progress message and displays the practice cards
 on completion. Interrupted Quiz and Oral streams display the interruption and
 retry option without exposing unfinished questions or answers.
 
+After a reload in the middle of an answer the Study page keeps the thread, marks every unfinished
+answer as interrupted and offers Retry for the last one. An action started from the document preview is taken out of the
+address when it starts, so a reload or "Back" does not run it again. If the course cannot be
+loaded, the page shows the error with Retry.
+
+Lessons and answers are rendered as Markdown. Raw HTML in them stays text, images are replaced by
+their description and links by their text and address: the content comes from the model and from
+uploaded documents.
+
 Generated course lessons are judged as a whole, including their learning objectives,
 glossary definitions and self-check questions, against the complete selected source
 passages. Glossary terms absent from those passages require manual review even if
@@ -230,14 +239,14 @@ resolve by slide number. The "Chunks" view of a PDF works the same way: it
 shows the passages of the cited page, or says that the page has no extracted text.
 
 The preview shows the whole stored text of a document, in groups of 50 passages, with an outline of
-all its sections. It reads the passages saved at ingestion, so documents uploaded earlier need no new
-ingestion. Text without words, such as separators and page numbers, is not stored and not shown.
-Documents ingested before version 1.0 also miss their paragraphs under 25 words until they are
-processed again. A citation
-also carries the id of its passage: "View in source" opens the group that holds it, marks the cited
-words and scrolls to them. When the id is unknown, for example after a new ingestion, or belongs to
-another document, the preview opens at the start. The short samples under "Course material" end at a
-word, with "…" when the text is cut.
+all its sections. A passage longer than 10,000 characters is shown in several parts. It reads the
+passages saved at ingestion, so documents uploaded earlier need no new ingestion. Text without words,
+such as separators and page numbers, is not stored and not shown. Documents ingested before version
+1.0 also miss their paragraphs under 25 words until they are processed again. A citation also carries
+the id of its passage: "View in source" opens the group that holds it, marks the cited words and
+scrolls to them. When the id is unknown, for example after a new ingestion, or belongs to another
+document, the preview opens at the start. The short samples under "Course material" end at a word,
+with "…" when the text is cut.
 
 Original uploads are retained after ingestion until their document or course is
 deleted. PDF previews fetch the source with the signed-in user's bearer token and
@@ -401,6 +410,9 @@ session is kept and the next session read tries again.
 In the browser, `withRenewal` in `lib/api.ts` handles an access token that expires while a page
 stays open: a request refused with HTTP 401 renews the session once and is sent again. This is
 safe because every protected endpoint checks the token before it acts.
+When the user signs out in another tab, the Study page opens the sign-in page, which then comes
+back to the same address. It first asks the server whether the session ended, because NextAuth
+reports a lost connection in the same way.
 
 Requests without a valid token are rate-limited by client address. Sign-up, login and token
 refresh each allow 120 requests a minute per address, so that a class behind one public address

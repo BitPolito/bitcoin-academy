@@ -177,7 +177,8 @@ def test_a_teacher_builds_and_publishes_a_course_in_the_browser(page: Page, erro
     _sign_up(page, invitation)
     page.get_by_role("button", name="Enrol", exact=True).click()
     page.get_by_role("button", name="Study →").click()
-    expect(page.get_by_role("heading", name=lesson_title, level=3)).to_be_visible()
+    # The first one: the text of the lesson can have headings too.
+    expect(page.get_by_role("heading", name=lesson_title, level=3).first).to_be_visible()
     expect(page.get_by_text(addition)).to_be_visible()
 
     # A generation can outlive the access token: the page renews it after one refusal.

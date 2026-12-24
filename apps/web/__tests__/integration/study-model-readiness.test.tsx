@@ -26,9 +26,9 @@ jest.mock('@/components/study/SourcePane', () => ({ SourcePane: () => null }));
 jest.mock('@/components/study/OutputPane', () => ({ OutputPane: () => null }));
 
 const mockHealth = fetchHealthStatus as jest.Mock;
-const LOADING = /Modelli AI in caricamento/;
-const FAILED = /Caricamento dei modelli AI non riuscito/;
-const DOWN = /Servizio AI temporaneamente non disponibile/;
+const LOADING = /AI models are loading/;
+const FAILED = /AI models could not be loaded/;
+const DOWN = /AI service is temporarily unavailable/;
 
 const advance = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
 

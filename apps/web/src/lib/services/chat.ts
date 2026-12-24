@@ -50,7 +50,7 @@ export async function sendChatMessageStream(
   let buffer = '';
 
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
     if (done) throw new Error('Answer interrupted. Please retry.');
     buffer += decoder.decode(value, { stream: true });
 
