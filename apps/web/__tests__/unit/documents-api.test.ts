@@ -68,10 +68,12 @@ describe('document detail and preview', () => {
 
   it('asks for one page only when a page is given', async () => {
     mockFetch.mockResolvedValue(json({ id: 'doc-1', filename: 'a.pptx', sample_chunks: [] }));
-    await getDocumentPreviewView('doc-1', 'tok', 3);
+    await getDocumentPreviewView('doc-1', 'tok', { page: 3 });
     await getDocumentPreviewView('doc-1', 'tok');
     expect(mockFetch.mock.calls[0][0]).toMatch(/\/documents\/doc-1\/preview\?page=3$/);
     expect(mockFetch.mock.calls[1][0]).toMatch(/\/documents\/doc-1\/preview$/);
+    await getDocumentPreviewView('doc-1', 'tok', { chunk: 'a_p0001', position: 0 });
+    expect(mockFetch.mock.calls[2][0]).toMatch(/\/preview\?chunk=a_p0001&position=0$/);
   });
 });
 

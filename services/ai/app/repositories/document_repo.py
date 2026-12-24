@@ -2,17 +2,43 @@
 import json
 from typing import List, Optional
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.db.models import ChunkParent, CourseDocument
+
+
+# The number in an id has at least four digits: p10000 comes after p9999.
+_DOCUMENT_ORDER = (func.length(ChunkParent.id), ChunkParent.id)
+
+
+def list_parent_sections(db: Session, document_id: str) -> List[tuple[str, str, int]]:
+    """The id, section and text length of every passage, in document order."""
+    rows = (
+        db.query(ChunkParent.id, ChunkParent.citation_section, func.length(ChunkParent.text))
+        .filter(ChunkParent.doc_id == document_id)
+        .order_by(*_DOCUMENT_ORDER)
+        .all()
+    )
+    return [(row[0], row[1], row[2]) for row in rows]
+
+
+def list_parents(db: Session, document_id: str, *, offset: int, limit: int) -> List[ChunkParent]:
+    return (
+        db.query(ChunkParent)
+        .filter(ChunkParent.doc_id == document_id)
+        .order_by(*_DOCUMENT_ORDER)
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
 
 
 def list_parents_on_page(db: Session, document_id: str, page: int) -> List[ChunkParent]:
     return (
         db.query(ChunkParent)
         .filter(ChunkParent.doc_id == document_id, ChunkParent.citation_page == page)
-        .order_by(ChunkParent.id)
+        .order_by(*_DOCUMENT_ORDER)
         .all()
     )
 

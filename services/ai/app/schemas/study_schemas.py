@@ -148,6 +148,7 @@ class CitationOut(BaseModel):
     slide: int = 0
     section: str = ""
     doc_id: str = ""
+    chunk_id: str = ""
 
 
 class StudyDispatchResponse(BaseModel):

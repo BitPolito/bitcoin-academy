@@ -46,7 +46,8 @@ def _chunk(chunk_id: str, text: str, page: int = 1) -> EvidenceChunk:
         # QVAC-assigned ids do not follow the pipeline convention.
         ("qvac_docabc_3", None),
         ("no-suffix", None),
-        # Suffix must be exactly four digits.
+        # The number has four digits, or more after chunk 9999.
+        ("doc_p0001_c10000", "doc_p0001"),
         ("doc_p0001_c12", None),
     ],
 )

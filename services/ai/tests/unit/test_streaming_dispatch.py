@@ -223,6 +223,20 @@ async def test_stream_dispatch_buffers_retrieve_action_instead_of_streaming():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("action", "rag_only"), [(StudyAction.RETRIEVE, False), (StudyAction.EXPLAIN, True)])
+async def test_streamed_sources_without_generation_name_their_passage(action, rag_only):
+    with patch("app.services.cache_service.get_cached", return_value=None), \
+         patch("app.services.cache_service.set_cached"), \
+         patch.object(study_service, "_retrieve_multi", return_value=("", _pack_with_three_chunks())):
+        chunks = await _drain(
+            study_service.stream_dispatch("What is a UTXO?", COURSE_ID, action, rag_only=rag_only)
+        )
+
+    sources = json.loads(chunks[-1][len(_CITATIONS_SENTINEL):])
+    assert [s["chunk_id"] for s in sources] == ["c1", "c2", "c3"]
+
+
+@pytest.mark.asyncio
 async def test_stream_dispatch_yields_tokens_progressively_for_a_streaming_action():
     from app.schemas.evidence_pack import EvidencePack
 
@@ -281,6 +295,7 @@ async def test_stream_dispatch_renumbers_streamed_citations_to_match_the_sources
     assert streamed == "Halving [ref_1] and fees [ref_2]. Again [ref_1], bad [ref_9]."
     sources = json.loads(chunks[-1][len(_CITATIONS_SENTINEL):])
     assert [s["snippet"] for s in sources] == ["passage 3", "passage 1"]
+    assert [s["chunk_id"] for s in sources] == ["c3", "c1"]
     assert cache.call_args.args[2]["answer"] == streamed
 
 

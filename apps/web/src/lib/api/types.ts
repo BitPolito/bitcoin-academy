@@ -60,6 +60,16 @@ export interface ApiPreviewChunk {
   text: string;
   label: string | null;
   section: string | null;
+  /** The part of the text that a citation refers to. */
+  cited_text?: string;
+  /** Where that part starts in the text. */
+  cited_at?: number;
+}
+
+/** Where a section starts, counted in passages of the document. */
+export interface PreviewSection {
+  title: string;
+  position: number;
 }
 
 export interface ApiDocumentPreview {
@@ -70,6 +80,10 @@ export interface ApiDocumentPreview {
   chunk_count: number | null;
   sections: string[] | null;
   sample_chunks: ApiPreviewChunk[] | null;
+  first_passage: number;
+  /** Set when the chunks are a group of consecutive passages of the whole text. */
+  passage_count: number | null;
+  outline: PreviewSection[];
 }
 
 // ── UI types (consumed by components) ───────────────────────────────────
@@ -124,6 +138,8 @@ export interface ApiCitationOut {
   slide: number;
   section: string;
   doc_id: string;
+  /** Missing in answers saved before citations named their passage. */
+  chunk_id?: string;
 }
 
 export interface ApiStudyResponse {
@@ -176,6 +192,9 @@ export interface DocumentPreviewView {
   chunkCount: number | null;
   sections: string[] | null;
   sampleChunks: ApiPreviewChunk[] | null;
+  firstPassage: number;
+  passageCount: number | null;
+  outline: PreviewSection[];
 }
 export interface CursorPage<T> {
   items: T[];
