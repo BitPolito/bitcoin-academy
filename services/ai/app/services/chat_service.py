@@ -324,7 +324,7 @@ async def stream_answer(
         return
 
     # Fall back to buffered /generate when streaming errored or returned nothing.
-    if stream_failed or not accumulated:
+    if stream_failed or not "".join(accumulated).strip():
         try:
             fallback_route = await qvac_router.resolve_async("chat_fast")
             fallback_client = _client_for(fallback_route.base_url)

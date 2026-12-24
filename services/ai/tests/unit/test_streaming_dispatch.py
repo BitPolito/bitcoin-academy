@@ -418,19 +418,20 @@ async def test_chat_stream_reports_retrieval_failure_and_stops():
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_with_an_empty_answer_ends_with_an_error():
+@pytest.mark.parametrize("lines", [["data: [DONE]"], ['data: "\\n"', "data: [DONE]"]])
+async def test_chat_stream_with_an_empty_answer_ends_with_an_error(lines):
     with patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.services.cache_service.set_cached") as cache, \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
          patch.object(chat_service, "_retrieve_and_rank",
                        new=AsyncMock(return_value=([{"label": "d", "text": "t"}], []))), \
          patch.object(chat_service, "_client") as mock_client:
-        mock_client.stream = _FakeStreamContext(lines=["data: [DONE]"])
+        mock_client.stream = _FakeStreamContext(lines=lines)
         mock_client.post = AsyncMock(return_value=_qvac_json_response({"answer": ""}))
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
         buffered = await chat_service.answer("What is Bitcoin?", COURSE_ID)
 
-    assert chunks == ["[ERROR] The answer could not be generated."]
+    assert "".join(chunks).strip() == "[ERROR] The answer could not be generated."
     assert buffered.answer == "No answer is available."
     cache.assert_not_called()
 
