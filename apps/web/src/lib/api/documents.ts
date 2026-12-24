@@ -50,13 +50,23 @@ export async function fetchDocumentDetail(
   });
 }
 
+/** What to read: a page or slide, a cited passage, or the text from a position. None: a short sample. */
+interface PreviewPlace {
+  page?: number;
+  chunk?: string;
+  position?: number;
+}
+
 export async function fetchDocumentPreview(
   documentId: string,
   accessToken?: string,
-  page?: number
+  place: PreviewPlace = {}
 ): Promise<ApiDocumentPreview> {
-  const query = page === undefined ? '' : `?page=${page}`;
-  return apiFetch<ApiDocumentPreview>(`/documents/${documentId}/preview${query}`, {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(place))
+    if (value !== undefined) params.set(name, String(value));
+  const query = params.toString();
+  return apiFetch<ApiDocumentPreview>(`/documents/${documentId}/preview${query && `?${query}`}`, {
     accessToken,
   });
 }
@@ -195,8 +205,8 @@ export async function getDocumentDetailView(
 export async function getDocumentPreviewView(
   documentId: string,
   accessToken?: string,
-  page?: number
+  place?: PreviewPlace
 ): Promise<DocumentPreviewView> {
-  const item = await fetchDocumentPreview(documentId, accessToken, page);
+  const item = await fetchDocumentPreview(documentId, accessToken, place);
   return toDocumentPreviewView(item);
 }

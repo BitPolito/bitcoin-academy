@@ -325,10 +325,12 @@ def get_document_detail(
 def get_document_preview(
     document_id: str = PathParam(..., description="Document ID"),
     page: int | None = Query(default=None, ge=1, le=2147483647),
+    chunk: str | None = Query(default=None, description="Cited passage to open"),
+    position: int | None = Query(default=None, ge=0, le=2147483647, description="Passage to read from"),
     db: Session = Depends(get_db),
     _current_user: CurrentUser = Depends(require_course_reader),
 ):
-    preview = document_service.get_preview(db, document_id, page)
+    preview = document_service.get_preview(db, document_id, page, chunk, position)
     if preview is None:
         raise NotFoundError(resource="Document", identifier=document_id)
     return preview
