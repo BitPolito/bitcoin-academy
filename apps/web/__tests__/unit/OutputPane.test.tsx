@@ -507,7 +507,8 @@ describe('OutputPane', () => {
       render(<OutputPane {...defaultProps} selectedLesson={lesson} onActionResult={onActionResult} />);
       fireEvent.click(screen.getByRole('button', { name: /retrieve/i }));
 
-      const bySource = (await screen.findByText('By source')).parentElement;
+      fireEvent.click(await screen.findByRole('button', { name: /evidence · 3/i }));
+      const bySource = screen.getByText('By source').parentElement;
       expect(bySource).toHaveTextContent('mining.pdf67%');
       expect(bySource).toHaveTextContent('wallets.pdf33%');
       expect(mockStudyAction).toHaveBeenCalledWith(
@@ -517,11 +518,26 @@ describe('OutputPane', () => {
       expect(screen.queryByLabelText(/loading response/i)).not.toBeInTheDocument();
     });
 
+    it.each(['retrieve', 'explain'])('leaves the room to the answer of %s', async (action) => {
+      mockStudyAction.mockResolvedValue(retrieved);
+      mockStudyStream.mockImplementation(async (_course, _action, _query, onToken, onCitations) => {
+        onCitations(retrieved.citations);
+        onToken('Study answer');
+      });
+      render(<OutputPane {...defaultProps} selectedLesson={lesson} />);
+      fireEvent.click(screen.getAllByRole('button', { name: new RegExp(action, 'i') })[0]);
+
+      const evidence = await screen.findByRole('button', { name: /evidence · 3/i });
+      expect(evidence).toHaveTextContent('▸');
+      expect(screen.queryByText('By source')).not.toBeInTheDocument();
+    });
+
     it('opens one drawer at a time and closes it again', async () => {
       mockStudyAction.mockResolvedValue(retrieved);
       render(<OutputPane {...defaultProps} />);
       fireEvent.click(screen.getByRole('button', { name: /retrieve/i }));
-      expect(await screen.findByText('By source')).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('button', { name: /evidence · 3/i }));
+      expect(screen.getByText('By source')).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: /inspect/i }));
       expect(screen.queryByText('By source')).not.toBeInTheDocument();
