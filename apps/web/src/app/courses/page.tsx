@@ -239,15 +239,15 @@ export default function CoursesPage() {
       ) : courses.length === 0 ? (
         <div className="b-hard rounded-lg p-10 text-center bg-white dark:bg-blue-dark">
           <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
-          <div className="font-medium text-lg mb-1">Crea il tuo primo corso</div>
+          <div className="font-medium text-lg mb-1">Create your first course</div>
           <div className="opacity-70 text-sm mt-1 mb-6 max-w-xs mx-auto leading-relaxed">
-            Ogni corso è un workspace isolato. Carica slide, appunti e dispense — Academy indicizza
-            tutto e mantiene ogni risposta ancorata alla fonte. Per seguire il corso di un&apos;altra
-            persona, apri il link che ti ha dato.
+            Each course is an isolated workspace. Upload slides, notes and handouts: Academy indexes
+            them and ties every answer to its source. To follow a course of someone else, open the
+            link they gave you.
           </div>
           <div className="flex items-center justify-center gap-3">
             <button className="btn-primary" onClick={() => setShowCreate(true)}>
-              Crea il tuo primo corso →
+              Create your first course →
             </button>
             <span className="font-mono text-[11px] opacity-50">⌘N</span>
           </div>

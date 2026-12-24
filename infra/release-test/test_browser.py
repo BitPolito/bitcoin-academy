@@ -56,7 +56,7 @@ def _sign_out(page: Page) -> None:
 
 def _create_course(page: Page) -> str:
     # The first button is there while the list of courses is empty.
-    page.get_by_role("button", name=re.compile("Crea il tuo primo corso|Create new course")).click()
+    page.get_by_role("button", name=re.compile("Create your first course|Create new course")).click()
     title = f"Course {secrets.token_hex(3)}"
     page.get_by_label("Course title").fill(title)
     page.get_by_role("button", name="Create workspace").click()

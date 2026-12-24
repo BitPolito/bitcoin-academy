@@ -92,7 +92,7 @@ function SignupForm() {
           : (error.detail as string | undefined);
 
         if (registerResponse.status === 429) {
-          setErrors({ general: 'Troppe richieste — riprova tra qualche secondo.' });
+          setErrors({ general: 'Too many requests. Try again in a few seconds.' });
         } else if (registerResponse.status === 409) {
           setErrors({ email: 'A user with this email already exists' });
         } else if (registerResponse.status === 400 || registerResponse.status === 422) {

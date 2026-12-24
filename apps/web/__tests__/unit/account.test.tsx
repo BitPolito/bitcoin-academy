@@ -109,3 +109,14 @@ it('sets the new password with the token of the link', async () => {
     { token: 'emailed.token', password: NEW },
   ]);
 });
+
+it('asks for a new link instead of a password when the link has no token', () => {
+  window.location.hash = '';
+  render(<ResetPasswordPage />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/link is not complete/);
+  expect(screen.queryByLabelText('New password')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Ask for a new link' })).toHaveAttribute(
+    'href',
+    '/forgot-password'
+  );
+});

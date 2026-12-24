@@ -48,7 +48,7 @@ export function CourseCard({ course, stats = null, onEnrol, enrolling }: CourseC
       {/* Top row */}
       <div className="flex items-center justify-between mb-3">
         <span className="font-mono text-[10px] tracking-[0.2em] uppercase opacity-70">
-          {course.description ? course.description.slice(0, 20) : `#${course.id}`}
+          {course.description ? course.description.slice(0, 20) : 'Course'}
         </span>
       </div>
 
