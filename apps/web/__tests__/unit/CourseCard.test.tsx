@@ -27,6 +27,11 @@ describe('CourseCard', () => {
     expect(screen.getByText('Foundations of Bitcoin')).toBeInTheDocument();
   });
 
+  it('does not show the id of a course without a description', () => {
+    render(<CourseCard course={{ id: 'btc-101', title: 'Bitcoin 101' }} />);
+    expect(screen.queryByText(/btc-101/)).not.toBeInTheDocument();
+  });
+
   it('links to the correct course URL', () => {
     render(<CourseCard course={baseCourse} />);
     expect(screen.getByRole('link')).toHaveAttribute('href', '/courses/btc-101');

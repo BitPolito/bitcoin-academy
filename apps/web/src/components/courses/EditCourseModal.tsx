@@ -113,7 +113,7 @@ export function EditCourseModal({ course, onClose, onSave }: EditCourseModalProp
         {err && (
           <div
             className="mb-4 font-mono text-[11px] px-3 py-2 rounded-md"
-            style={{ background: '#b3261e18', color: '#b3261e' }}
+            style={{ background: '#b3261e18', color: 'var(--color-err)' }}
           >
             {err}
           </div>

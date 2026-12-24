@@ -46,7 +46,7 @@ export default function JoinCoursePage() {
   }
 
   return (
-    <div className="min-h-screen bg-surface">
+    <div className="min-h-screen bg-surface dark:bg-blue-dark">
       <TopBar />
       <main className="page-fade max-w-xl mx-auto px-6 py-16">
         <div className="b-hard rounded-lg p-7 bg-white dark:bg-blue-dark/30">

@@ -92,7 +92,7 @@ function SignupForm() {
           : (error.detail as string | undefined);
 
         if (registerResponse.status === 429) {
-          setErrors({ general: 'Troppe richieste — riprova tra qualche secondo.' });
+          setErrors({ general: 'Too many requests. Try again in a few seconds.' });
         } else if (registerResponse.status === 409) {
           setErrors({ email: 'A user with this email already exists' });
         } else if (registerResponse.status === 400 || registerResponse.status === 422) {
@@ -136,11 +136,11 @@ function SignupForm() {
         </div>
       )}
 
-      <form className="space-y-5" onSubmit={handleSubmit} noValidate>
+      <form className="space-y-5" method="post" onSubmit={handleSubmit} noValidate>
         <div>
           <label htmlFor="displayName" className={labelClass}>
             Display name{' '}
-            <span className="normal-case text-[#001CE0]/35 dark:text-white/30 tracking-normal">
+            <span className="normal-case text-[#001CE0]/35 dark:text-white/60 tracking-normal">
               (optional)
             </span>
           </label>
@@ -228,7 +228,7 @@ function SignupForm() {
             </p>
           ) : (
             <p
-              className="mt-1 font-mono text-[11px] text-[#001CE0]/40 dark:text-white/30"
+              className="mt-1 font-mono text-[11px] text-[#001CE0]/40 dark:text-white/60"
               id="password-hint"
             >
               Min 12 chars · uppercase · lowercase · digit · special char

@@ -87,7 +87,7 @@ it('shows why the list could not be loaded', async () => {
   render(<CoursesPage />);
   expect(await screen.findByText('Service unavailable')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
-  expect(screen.queryByText(/primo corso/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/first course/)).not.toBeInTheDocument();
 });
 
 describe('more courses than one page', () => {
@@ -137,7 +137,7 @@ describe('creating a course', () => {
     (createCourse as jest.Mock).mockResolvedValue({ id: 9, title: 'Mining' });
     render(<CoursesPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: /crea il tuo primo corso/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /create your first course/i }));
     fireEvent.change(title(), { target: { value: 'Mining' } });
     fireEvent.click(screen.getByText('Create workspace →'));
 

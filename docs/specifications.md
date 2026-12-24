@@ -545,7 +545,8 @@ The Study source pane links to a saved lesson quiz, which the page reads from
 `GET /lessons/{id}/quiz`. Lesson quizzes and chapter
 tests share one authenticated answer-submission form, which displays the server's
 passing threshold, score and corrections. A missing saved quiz shows an explicit
-unavailable state instead of submitting an ad-hoc Study action.
+unavailable state instead of submitting an ad-hoc Study action. After a failed attempt the student
+can clear the answers and try again: only answers that are sent count as an attempt.
 
 Students can open and attempt a lesson quiz only when the lesson and its chapter
 are published, and a chapter test only when the chapter is published. Otherwise
@@ -658,7 +659,10 @@ operations require explicit UI confirmation, and deleting a non-empty chapter re
 caller to either confirm cascading deletion or identify a destination chapter. Chapters and
 lessons record whether and when a human modified them, and the review UI displays that provenance.
 
-Document changes invalidate the outline without deleting it. Lessons retain source snapshots with
+On a phone the review page shows the outline and the lesson in two tabs, and choosing a lesson opens
+its tab. Opening another lesson asks first when the text of the current one is not saved. When a generation fails, the page says why in plain words; the exception is in the log only.
+
+Document changes invalidate the outline, if the course has one, without deleting it. Lessons retain source snapshots with
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.
 Affected lessons and chapters are marked stale, reviewers can accept them or regenerate them, and
 human-edited content requires explicit overwrite confirmation. Edits made while a generation run is

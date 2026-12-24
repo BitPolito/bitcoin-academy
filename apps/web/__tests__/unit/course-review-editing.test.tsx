@@ -138,6 +138,19 @@ describe('manual outline editing UI', () => {
     });
   });
 
+  it('says that no chapter has the name typed for the move', async () => {
+    const prompt = jest.spyOn(window, 'prompt').mockReturnValue('Advancd');
+    await renderReview();
+    fireEvent.click(screen.getAllByTitle('Move lesson to another chapter')[0]);
+    expect(showToast).toHaveBeenCalledWith('No other chapter is called “Advancd”.', 'err');
+
+    showToast.mockClear();
+    prompt.mockReturnValue(null);
+    fireEvent.click(screen.getAllByTitle('Move lesson to another chapter')[0]);
+    expect(showToast).not.toHaveBeenCalled();
+    expect(editOutline).not.toHaveBeenCalled();
+  });
+
   it('moves chapters and lessons down', async () => {
     await renderReview();
 

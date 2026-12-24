@@ -32,7 +32,7 @@ from app.db.models import (
     QuizScope,
 )
 from app.services import quiz_generation
-from app.services.generation_run_service import ends_run
+from app.services.generation_run_service import ends_run, failure_message
 from app.services.generation_run_service import update_run as _update_run
 from app.services.outline_staleness_service import accept_item, clear_resolved, source_snapshot
 from app.services.qvac_structured import (
@@ -497,11 +497,12 @@ async def generate_course_content(
             else:
                 skipped += 1
         except LlmDisabledError as exc:
-            _update_run(run, db, GenerationRunStatus.ERROR, error=f"LLM disabled: {exc}")
+            logger.warning("lesson %s: language model turned off (%s)", lesson_id, exc)
+            _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
             return
         except Exception as exc:
             logger.exception("lesson %s: unexpected error", lesson_id)
-            _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
+            _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
             return
 
     without_quiz = [

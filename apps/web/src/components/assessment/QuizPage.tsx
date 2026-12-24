@@ -43,6 +43,7 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [result, setResult] = useState<QuizAttemptResult | null>(null);
 
   useEffect(() => {
@@ -96,7 +97,7 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
       <main className="max-w-3xl mx-auto px-6 py-6">
         <div
           className="b-hard rounded-lg p-6 text-center"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           <p className="text-sm">{error || 'Test not found'}</p>
           <button
@@ -119,7 +120,13 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
           <div className="flex items-center gap-2 font-mono text-[11px] tracking-[0.12em] uppercase opacity-70 mb-2">
             <span>{kind}</span>
           </div>
-          <h1 className="text-2xl font-medium leading-tight">{test.title || kind}</h1>
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-2xl font-medium leading-tight scroll-mt-24 outline-hidden"
+          >
+            {test.title || kind}
+          </h1>
           <p className="font-mono text-[11px] opacity-60 mt-1">
             {test.questions.length} questions · passing score {test.passing_score}%
           </p>
@@ -129,11 +136,11 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
           <div
             className="b-hard rounded-lg px-6 py-5 mb-5"
             role="status"
-            style={{ borderColor: result.passed ? '#1a7f3a' : '#a55a00' }}
+            style={{ borderColor: result.passed ? 'var(--color-ok)' : 'var(--color-warn)' }}
           >
             <p
               className="text-lg font-medium"
-              style={{ color: result.passed ? '#1a7f3a' : '#a55a00' }}
+              style={{ color: result.passed ? 'var(--color-ok)' : 'var(--color-warn)' }}
             >
               {result.passed ? '✓ Passed' : 'Not passed'} — {result.score_pct}%
             </p>
@@ -168,14 +175,14 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
                             : isWrongSelected
                               ? 'bg-[rgba(179,38,30,0.08)] dark:bg-[rgba(179,38,30,0.15)]'
                               : isSelected
-                                ? 'bg-blue-dark text-white'
+                                ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                                 : 'hover:bg-blue-dark/5 dark:hover:bg-white/5'
                         }`}
                         style={
                           result && isCorrectAnswer
-                            ? { borderColor: '#1a7f3a' }
+                            ? { borderColor: 'var(--color-ok)' }
                             : isWrongSelected
-                              ? { borderColor: '#b3261e' }
+                              ? { borderColor: 'var(--color-err)' }
                               : {}
                         }
                       >
@@ -199,9 +206,26 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
               {submitting ? 'Submitting…' : 'Submit answers'}
             </button>
           ) : (
-            <button className="btn-ghost" onClick={() => router.push(`/courses/${courseId}/study`)}>
-              ← Back to study
-            </button>
+            <>
+              {!result.passed && (
+                <button
+                  className="btn-primary"
+                  onClick={() => {
+                    setResult(null);
+                    setAnswers({});
+                    headingRef.current?.focus();
+                  }}
+                >
+                  Try again
+                </button>
+              )}
+              <button
+                className="btn-ghost"
+                onClick={() => router.push(`/courses/${courseId}/study`)}
+              >
+                ← Back to study
+              </button>
+            </>
           )}
         </div>
       </ErrorBoundary>

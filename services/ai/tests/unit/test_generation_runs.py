@@ -419,6 +419,31 @@ async def test_a_failed_content_run_ends_and_keeps_finished_lessons(db, course, 
     assert db.get(Lesson, "l2").content == ""
 
 
+@pytest.mark.parametrize("error, message", [
+    (httpx.ConnectError("All connection attempts failed"), "not reachable"),
+    (httpx.ConnectTimeout("connect timed out"), "not reachable"),
+    (httpx.ReadTimeout("read timed out"), "took too long"),
+    (httpx.HTTPStatusError(
+        "http://qvac:3001 answered 503", request=httpx.Request("POST", "http://qvac:3001"),
+        response=httpx.Response(503, json={"code": "MODELS_NOT_READY"}),
+    ), "not ready yet"),
+    (LlmDisabledError("QVAC_LLM_ENABLED=false"), "turned off"),
+    (RuntimeError("list index out of range"), "Something went wrong"),
+])
+async def test_a_failed_run_says_why_in_plain_words(db, course, caplog, error, message):
+    for generate, answers in (
+        (_generate_content, [error]),
+        (_generate_outline, [error]),
+        (_generate_outline, [_topic("A"), _topic("B"), error]),
+    ):
+        caplog.clear()
+        run = await generate(db, *answers)
+        assert run.status == GenerationRunStatus.ERROR
+        assert message in run.error_message
+        assert str(error) not in run.error_message
+        assert str(error) in caplog.text
+
+
 async def test_a_content_run_without_lessons_reports_it(db, course):
     run = await _generate_content(db, lesson_ids=["missing"])
     assert run.status == GenerationRunStatus.ERROR
