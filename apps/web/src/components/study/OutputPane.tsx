@@ -370,10 +370,17 @@ export function OutputPane({
     return () => left.abort();
   }, []);
 
+  // The text that arrives moves the thread only: moving the pane would take the question field
+  // away from a reader who is typing.
+  useEffect(() => {
+    const thread = bottomRef.current?.parentElement;
+    if (thread && messages.length > 0) thread.scrollTop = thread.scrollHeight;
+  }, [messages, loading]);
+
   useEffect(() => {
     // 'end' leaves the page around the pane where it is.
     if (messages.length > 0) bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, loading]);
+  }, [messages.length]);
 
   // On a short screen the open drawer starts below the part of the pane on the screen.
   useEffect(() => {

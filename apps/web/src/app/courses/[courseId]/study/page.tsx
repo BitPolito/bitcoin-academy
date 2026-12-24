@@ -298,6 +298,8 @@ function StudyContent() {
       {courseProgress && courseProgress.chapterTests.length > 0 && (
         <nav
           aria-label="Chapter tests"
+          // On a phone they stay on one line, and the browser leaves a link cut by its edge there.
+          onFocus={(e) => e.target.scrollIntoView({ block: 'nearest', inline: 'center' })}
           className="flex-shrink-0 flex max-md:overflow-x-auto max-md:whitespace-nowrap md:flex-wrap items-center gap-x-4 gap-y-1 px-6 py-2 b-thin-b bg-white dark:bg-blue-dark text-[12px]"
         >
           <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-70">
