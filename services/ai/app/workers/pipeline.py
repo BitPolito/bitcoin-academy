@@ -833,8 +833,10 @@ def _has_content(block_type: str, text: str) -> bool:
     )
 
 
-def _is_caption(text: str) -> bool:
-    """Whether a text has nothing besides figure captions and headings."""
+def _is_caption(block_type: str, text: str) -> bool:
+    """Whether a paragraph has nothing besides figure captions and headings."""
+    if block_type in _ATOMIC_TYPES:
+        return False
     rest, captions = _FIGURE_CAPTION_RE.subn("", text)
     return captions > 0 and not _has_content("paragraph", re.sub(r"(?m)^#{1,6}\s.*\n", "", rest))
 
@@ -925,7 +927,7 @@ def _split_children(blocks: list[tuple[str, str]], min_words: int) -> list[tuple
             continue
         for position, segment in _split_block(block[0], body):
             joined = position == 0 and len(lead) > 1
-            if joined or not _is_caption(segment):  # a short text must not go with a caption
+            if joined or not _is_caption(block[0], segment):  # a short text must not go with a caption
                 kind = first_type if joined else block[0]
                 segments.append((kind, block_start + position, segment))
         block_start += _bare_length(body)
@@ -1042,7 +1044,7 @@ def build_parent_child_chunks(
                     continue
             elif not _has_content(btype, btext):
                 continue
-            elif _is_caption(btext):
+            elif _is_caption(btype, btext):
                 # Never joined: a long one is stored for the preview, but it is no search result.
                 if _is_short(btype, btext, min_words):
                     continue

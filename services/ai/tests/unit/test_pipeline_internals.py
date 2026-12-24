@@ -606,6 +606,12 @@ def test_long_text_after_a_heading_and_a_figure_caption_is_searchable():
     _assert_children_hold_every_word(parents, children)
 
 
+def test_table_of_figures_with_small_numbers_is_searchable():
+    text = "| _Figure 1. Hash rate_ | 12 |\n| _Figure 2. Fees_ | 40 |"
+    _, children = _build(text)
+    assert [c["text"] for c in children] == [text]
+
+
 def test_short_text_under_a_figure_caption_is_searchable():
     text = f"{_CAPTION}\n\nFees rise."
     parents, children = _build(text)
