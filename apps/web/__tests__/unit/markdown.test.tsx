@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { Markdown } from '@/components/study/Markdown';
 import { OutputPane } from '@/components/study/OutputPane';
 import { SourcePane } from '@/components/study/SourcePane';
 import { StudyOutput } from '@/components/study/StudyOutput';
@@ -99,3 +100,17 @@ it.each([['a lesson', showLesson], ['a typed answer', showTypedAnswer]])(
     );
   },
 );
+
+it.each([
+  ['[bank.com](https://evil.com/bank.com)', 'bank.com (https://evil.com/bank.com)'],
+  ['[the bank](HTTPS://evil.com/)', 'the bank (HTTPS://evil.com/)'],
+  ['[the bank](//evil.com/)', 'the bank (//evil.com/)'],
+  ['[https://bank.com/@evil.com](https://bank.com%2F@evil.com)', 'https://bank.com/@evil.com (https://bank.com%2F@evil.com)'],
+  ['[100%](https://evil.com/100%)', '100% (https://evil.com/100%25)'],
+  ['https://a.example/caff\u00e8', 'https://a.example/caff\u00e8'],
+  ['www.a.example/x', 'www.a.example/x'],
+  ['ann@a.example', 'ann@a.example'],
+])('says where %s leads, unless the text is that address', (content, shown) => {
+  const { container } = render(<Markdown>{content}</Markdown>);
+  expect(container.textContent).toBe(shown);
+});
