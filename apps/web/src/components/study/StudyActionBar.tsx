@@ -63,16 +63,20 @@ export function StudyActionBar({
   const isDisabled = loading || disabled || !hasIndexedDocs;
 
   return (
-    <div className="flex-shrink-0 px-5 py-4 b-thin-b bg-white dark:bg-blue-dark/30">
-      <div className="flex items-end justify-between b-thin-b pb-1.5 mb-3">
+    <div
+      role="group"
+      aria-label="Study actions"
+      className="flex-shrink-0 px-4 py-2 lg:px-5 lg:py-4 b-thin-b bg-white dark:bg-blue-dark/30"
+    >
+      <div className="hidden lg:flex items-end justify-between b-thin-b pb-1.5 mb-3">
         <span className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
           Study action
         </span>
-        <span className="hidden lg:inline font-mono text-[10px] tracking-[0.18em] uppercase opacity-60">
+        <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-60">
           ⌘E/S/R/O/Q/L/D/C
         </span>
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+      <div className="grid grid-cols-4 gap-2">
         {ACTIONS.map((a) => {
           const isActive = activeAction === a.id;
           const isRunning = isActive && loading;
@@ -82,16 +86,16 @@ export function StudyActionBar({
               onClick={() => onAction(a.id)}
               disabled={isDisabled}
               title={hasIndexedDocs ? a.sub : 'Upload documents first'}
-              className={`text-left p-2.5 rounded-md transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`min-h-10 px-1 py-2.5 lg:px-2.5 lg:text-left rounded-md transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                 isActive
                   ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                   : 'b-thin hover:bg-blue-dark/5 dark:hover:bg-white/10'
               }`}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center justify-center lg:justify-start gap-2">
                 {isRunning ? (
                   <svg
-                    className="w-4 h-4 animate-spin flex-shrink-0"
+                    className="hidden lg:block w-4 h-4 animate-spin flex-shrink-0"
                     fill="none"
                     viewBox="0 0 24 24"
                   >
@@ -110,7 +114,7 @@ export function StudyActionBar({
                     />
                   </svg>
                 ) : (
-                  <span className="mono text-base leading-none w-5 flex-shrink-0">{a.glyph}</span>
+                  <span className="hidden lg:inline mono text-base leading-none w-5 flex-shrink-0">{a.glyph}</span>
                 )}
                 <span className="text-[12px] font-medium leading-tight truncate">{a.label}</span>
                 <span className="hidden lg:inline ml-auto mono text-[9px] opacity-60 flex-shrink-0">

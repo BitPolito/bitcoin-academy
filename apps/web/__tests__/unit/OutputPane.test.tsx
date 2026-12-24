@@ -801,4 +801,27 @@ describe('OutputPane', () => {
       expect(mockStudyStream.mock.calls[1].slice(0, 3)).toEqual(['course-123', 'oral', 'Halving']);
     });
   });
+
+  describe('scrolling', () => {
+    const scrolled = () => (window.HTMLElement.prototype.scrollIntoView as jest.Mock).mock.contexts;
+
+    it('leaves an empty page at the top, with the study actions on the screen', () => {
+      render(<OutputPane {...defaultProps} />);
+      expect(scrolled()).toEqual([]);
+    });
+
+    it('brings the evidence and the inspector into view when they are opened', async () => {
+      mockStudyStream.mockImplementation(async (_c, _a, _q, onToken, onCitations) => {
+        onToken('Study answer');
+        onCitations(retrieved.citations);
+      });
+      render(<OutputPane {...defaultProps} initialAction="derive" initialQuery="Halving" />);
+
+      fireEvent.click(await screen.findByRole('button', { name: /evidence · 3/i }));
+      expect(scrolled().at(-1)).toContainElement(screen.getByText('By source'));
+
+      fireEvent.click(screen.getByRole('button', { name: /inspect/i }));
+      expect(scrolled().at(-1)).toContainElement(screen.getByText('retrieval.trace'));
+    });
+  });
 });

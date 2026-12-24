@@ -368,7 +368,7 @@ export default function CourseReviewPage() {
   const isContentRunning = contentPoll.run && !['done', 'error'].includes(contentPoll.run.status);
 
   return (
-    <main className="page-fade max-w-8xl mx-auto px-6 py-6 md:h-[calc(100vh-5rem)] flex flex-col">
+    <main className="page-fade max-w-8xl mx-auto px-6 py-6 md:h-[calc(100dvh-5rem)] flex flex-col">
       {/* Header */}
       <div className="b-hard rounded-lg bg-white dark:bg-blue-dark/30 px-6 py-4 mb-4 flex flex-col lg:flex-row lg:items-center gap-4 flex-shrink-0">
         <div className="flex-1 min-w-0">
@@ -467,7 +467,7 @@ export default function CourseReviewPage() {
       )}
 
       {/* Split view */}
-      <div className="h-[75vh] md:h-auto md:flex-1 min-h-80 b-hard rounded-lg bg-white dark:bg-blue-dark/30 overflow-hidden">
+      <div className="h-[75dvh] md:h-auto md:flex-1 min-h-80 b-hard rounded-lg bg-white dark:bg-blue-dark/30 overflow-hidden">
         <ErrorBoundary>
           <SplitPane
             defaultLeftPercent={32}
