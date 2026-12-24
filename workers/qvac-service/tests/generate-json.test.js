@@ -25,7 +25,7 @@ await mock.module("@qvac/sdk", {
   namedExports: {
     completion: mockCompletion,
     ragSearch: mock.fn(),
-    ragIngest: mock.fn(),
+    ragSaveEmbeddings: mock.fn(),
     loadModel: mock.fn(),
     unloadModel: mock.fn(),
     close: mock.fn(),

@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from "fs";
 import path from "path";
 import { ragSearch } from "@qvac/sdk";
 import { getEmbeddingModelId, getLlmModelId } from "./models.js";
+import { withEmbeddingModel } from "./embedding-queue.js";
 import { completeText, streamCompletion } from "./completion.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
@@ -26,10 +27,11 @@ function loadMeta(workspace) {
  * @returns {{ chunks: { id, chunk_id, content, score, label, page, slide, section, doc_id, parent_id, shared_with }[] }}
  */
 export async function retrieveChunks(question, workspace, topK = 20) {
-  const embModelId = getEmbeddingModelId();
-  if (!embModelId) throw new Error("Embedding model not loaded — call initModels() first.");
+  if (!getEmbeddingModelId()) throw new Error("Embedding model not loaded — call initModels() first.");
 
-  const results = await ragSearch({ modelId: embModelId, workspace, query: question, topK });
+  const results = await withEmbeddingModel((modelId) =>
+    ragSearch({ modelId, workspace, query: question, topK }),
+  );
 
   if (results.length === 0) return { chunks: [] };
 

@@ -22,7 +22,7 @@ await mock.module("@qvac/sdk", {
       final: Promise.resolve({}),
     })),
     ragSearch: mock.fn(async () => []),
-    ragIngest: mock.fn(),
+    ragSaveEmbeddings: mock.fn(),
     ragDeleteWorkspace: mock.fn(),
     ragCloseWorkspace: mock.fn(),
     ragDeleteEmbeddings: mock.fn(),

@@ -1,10 +1,13 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import path from "path";
-import { createHash } from "crypto";
-import { ragIngest, ragReindex, ragDeleteEmbeddings, ragListWorkspaces, ragCloseWorkspace, ragDeleteWorkspace } from "@qvac/sdk";
+import { createHash, randomUUID } from "crypto";
+import { embed, ragSaveEmbeddings, ragReindex, ragDeleteEmbeddings, ragListWorkspaces, ragCloseWorkspace, ragDeleteWorkspace } from "@qvac/sdk";
+import { withEmbeddingModel } from "./embedding-queue.js";
 import { getEmbeddingModelId, reloadEmbeddingModel } from "./models.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
+// Texts embedded in one turn of the model: a search waits for one batch, not for the document.
+const EMBED_BATCH = 8;
 const pendingIngests = new Map();
 let ingestTail = Promise.resolve();
 
@@ -113,9 +116,21 @@ async function dropWorkspace(workspace) {
   console.log(`[ingest] workspace '${workspace}' dropped`);
 }
 
+async function embedTexts(texts) {
+  const documents = [];
+  for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+    const batch = texts.slice(i, i + EMBED_BATCH);
+    await withEmbeddingModel(async (modelId) => {
+      const { embedding } = await embed({ modelId, text: batch });
+      batch.forEach((content, j) =>
+        documents.push({ id: randomUUID(), content, embedding: embedding[j], embeddingModelId: modelId }));
+    });
+  }
+  return documents;
+}
+
 async function indexJsonl(jsonlPath, workspace, rebuild) {
-  const modelId = getEmbeddingModelId();
-  if (!modelId) throw new Error("Embedding model not loaded — call initModels() first.");
+  if (!getEmbeddingModelId()) throw new Error("Embedding model not loaded — call initModels() first.");
 
   const lines = readFileSync(jsonlPath, "utf-8")
     .split("\n")
@@ -124,7 +139,7 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
 
   // Index all child chunks (paragraph + table) — parent chunks are stored in the Python DB.
   const indexableChunks = lines.filter(
-    (c) => c.chunk_type === "paragraph" || c.chunk_type === "table"
+    (c) => (c.chunk_type === "paragraph" || c.chunk_type === "table") && c.text.trim()
   );
 
   if (!rebuild) {
@@ -153,44 +168,41 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
 
   console.log(`[ingest] indexing ${indexableChunks.length} chunks into '${workspace}'...`);
 
-  let result;
+  let processed;
   try {
-    const params = { modelId, workspace, documents: indexableChunks.map((c) => c.text), chunk: false };
-    result = await ragIngest(params);
+    const documents = await embedTexts(indexableChunks.map((c) => c.text));
+    processed = await ragSaveEmbeddings({ workspace, documents });
     // Stored texts that nothing can cite, from an ingest that stopped before saving the
     // metadata or was made before text_hash: store them again.
     const meta = loadMeta(workspace);
-    const unknown = result.processed
+    const unknown = processed
       .filter((p) => p.error === "Document already exists in database" && !meta[p.id]?.text_hash)
       .map((p) => p.id);
     if (unknown.length > 0) {
-      const added = result.processed.filter((p) => p.status === "fulfilled").map((p) => p.id);
+      const added = processed.filter((p) => p.status === "fulfilled").map((p) => p.id);
       await ragDeleteEmbeddings({ workspace, ids: [...unknown, ...added] });
       for (const id of unknown) delete meta[id];
       saveMeta(workspace, meta);
-      result = await ragIngest(params);
+      processed = await ragSaveEmbeddings({ workspace, documents });
     }
   } catch (err) {
     console.error(`[ingest] embedding failed for '${workspace}':`, err.message);
     // A failed batch leaves the SDK adapter unusable ("Adapter not initialized")
     // until the model is reloaded. The ingest error still reaches the caller.
-    await reloadEmbeddingModel().catch((reloadErr) =>
+    await withEmbeddingModel(reloadEmbeddingModel).catch((reloadErr) =>
       console.error("[ingest] embedding model reload failed:", reloadErr.message),
     );
     throw err;
   }
 
   // Build qvac_id → citation + BM25 cross-reference metadata.
-  const keptChunks = indexableChunks.filter(
-    (_, i) => !result.droppedIndices.includes(i)
-  );
   const existingMeta = loadMeta(workspace);
   // The SDK stores each text once. Its results list the texts repeated in this
   // batch, then the ones already stored, then the new ones.
   const storedHashes = new Set(Object.values(existingMeta).map((m) => m.text_hash));
   const batchHashes = new Set();
   const [repeated, stored, added] = [[], [], []];
-  for (const c of keptChunks) {
+  for (const c of indexableChunks) {
     const text_hash = createHash("sha256").update(c.text).digest("hex");
     const group = batchHashes.has(text_hash) ? repeated : storedHashes.has(text_hash) ? stored : added;
     batchHashes.add(text_hash);
@@ -206,7 +218,7 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
     });
   }
   const entries = [...repeated, ...stored, ...added];
-  result.processed.forEach((p, j) => {
+  processed.forEach((p, j) => {
     const entry = entries[j];
     if (!p.id || !entry) return;
     const owner = existingMeta[p.id];
@@ -225,6 +237,6 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
   // The SDK searches only the last 50 vectors added to each of its 16 groups, until a reindex.
   await ragReindex({ workspace });
 
-  console.log(`[ingest] done. processed: ${result.processed.length}`);
-  return result;
+  console.log(`[ingest] done. processed: ${processed.length}`);
+  return processed;
 }

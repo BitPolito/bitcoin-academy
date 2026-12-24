@@ -31,7 +31,7 @@ const mockRagSearch = mock.fn(async () => FAKE_RESULTS);
 await mock.module("@qvac/sdk", {
   namedExports: {
     ragSearch: mockRagSearch,
-    ragIngest: mock.fn(),
+    ragSaveEmbeddings: mock.fn(),
     ragDeleteWorkspace: mock.fn(),
     completion: mock.fn(),
     loadModel: mock.fn(),
