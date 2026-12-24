@@ -120,6 +120,7 @@ describe('course', () => {
     await open();
     await click(screen.getByText('Delete'));
     expect(deleteCourse).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/^Delete the course "Bitcoin Basics"/));
 
     confirm.mockReturnValue(true);
     await click(screen.getByText('Delete'));
@@ -164,20 +165,21 @@ describe('documents', () => {
     expect(inList('broken.pdf')).toBeInTheDocument();
     expect(inList('alpha.pdf')).not.toBeInTheDocument();
     await click(screen.getByRole('button', { name: 'Processing' }));
-    expect(screen.getByText('Nessun documento in questa vista.')).toBeInTheDocument();
+    expect(screen.getByText('No documents in this view.')).toBeInTheDocument();
   });
 
   it('invites to upload when the course has none', async () => {
     mockDocs.mockResolvedValue(list());
     await open();
-    expect(screen.getByText('Nessun documento ancora')).toBeInTheDocument();
+    expect(screen.getByText('No documents yet')).toBeInTheDocument();
+    expect(screen.getByText(/PDF, PPTX, DOCX, MD or TXT file/)).toBeInTheDocument();
     expect(screen.getByText('Open viewer')).toBeDisabled();
   });
 
   it('does not claim the course is empty when the list cannot be read', async () => {
     mockDocs.mockRejectedValueOnce(new Error('down'));
     await open();
-    expect(screen.queryByText('Nessun documento ancora')).not.toBeInTheDocument();
+    expect(screen.queryByText('No documents yet')).not.toBeInTheDocument();
     await click(within(screen.getByRole('alert')).getByRole('button'));
     expect(inList('alpha.pdf')).toBeInTheDocument();
   });
@@ -371,10 +373,10 @@ describe('processing', () => {
     await wait(60_000);
     expect(mockDocs).toHaveBeenCalledTimes(calls);
 
-    await click(screen.getByText('Riprendi polling'));
+    await click(screen.getByText('Check again'));
     await wait(60_000);
     expect(mockDocs.mock.calls.length).toBeGreaterThanOrEqual(calls + 12);
-    expect(screen.queryByText('Riprendi polling')).not.toBeInTheDocument();
+    expect(screen.queryByText('Check again')).not.toBeInTheDocument();
   });
 
   it('shows why a document failed', async () => {

@@ -52,7 +52,8 @@ const outline = {
   stale_reason: 'A source document changed.',
   generation_run: {
     id: 'run-1', course_id: 'course-1', status: 'done',
-    prompt_version: 'outline-v1', created_at: '2026-09-04T10:00:00Z',
+    prompt_version: 'outline-v1', created_at: '2026-09-04 10:00:00',
+    finished_at: '2026-09-04T10:30:00+00:00',
   },
   chapters: [{
     id: 'chapter-1', title: 'Foundations', order_index: 0, status: 'draft',
@@ -91,8 +92,12 @@ describe('course review page', () => {
 
     expect(await screen.findByText('Bitcoin — Course Review')).toBeInTheDocument();
     expect(screen.getByText(/Outline needs review/)).toBeInTheDocument();
-    expect(screen.getByText(/outline-v1/)).toBeInTheDocument();
-    const source = screen.getByRole('link', { name: /What is Bitcoin\?: chunk-1/ });
+    const time = new Date('2026-09-04T10:30:00Z').toLocaleString();
+    expect(screen.getByText(/Last generation/)).toHaveTextContent(
+      `Last generation: ${time} · finished`
+    );
+    expect(screen.queryByText(/outline-v1|chunk-1/)).not.toBeInTheDocument();
+    const source = screen.getByRole('link', { name: 'What is Bitcoin?: source 1' });
     expect(source).toHaveAttribute(
       'href',
       '/courses/course-1/documents/doc-1/preview?chunk=chunk-1'
@@ -180,6 +185,14 @@ describe('course review page', () => {
     ).toBeInTheDocument();
   });
 
+  it('shows how many lessons of a run are done, without the internal name of the stage', async () => {
+    (generateContent as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
+    (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'running', stage: 'lesson_1/60' });
+    render(<CourseReviewPage />);
+    await runToItsEnd(await screen.findByRole('button', { name: 'Generate content' }));
+    expect(screen.getByRole('button', { name: 'Generating content… (1/60)' })).toBeDisabled();
+  });
+
   it('follows a run that takes hours until it ends', async () => {
     (generateContent as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
     (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'running', stage: 'lesson_1/60' });
@@ -231,13 +244,14 @@ describe('course review page', () => {
 
   it('generates the first outline of a course without one', async () => {
     (getOutline as jest.Mock).mockResolvedValueOnce({
-      course_id: 'course-1', is_stale: false, chapters: [],
+      course_id: 'course-1', is_stale: true, chapters: [],
     });
     (generateOutline as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
     (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'done' });
     render(<CourseReviewPage />);
 
     expect(await screen.findByText('No outline yet')).toBeInTheDocument();
+    expect(screen.queryByText(/Outline needs review/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Generate content' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Publish course' })).toBeDisabled();
     await runToItsEnd(screen.getByRole('button', { name: 'Generate outline' }));

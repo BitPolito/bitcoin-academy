@@ -2,12 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
+export type PaneTab = 'left' | 'right';
+
 interface SplitPaneProps {
   left: ReactNode;
   right: ReactNode;
   defaultLeftPercent?: number;
   minLeftPercent?: number;
   maxLeftPercent?: number;
+  /** Names of the two tabs on a phone. */
+  tabNames?: [string, string];
+  /** The open tab on a phone, for a page that switches it itself. */
+  tab?: PaneTab;
+  onTabChange?: (tab: PaneTab) => void;
 }
 
 export function SplitPane({
@@ -16,10 +23,15 @@ export function SplitPane({
   defaultLeftPercent = 50,
   minLeftPercent = 25,
   maxLeftPercent = 75,
+  tabNames = ['Sources', 'Study'],
+  tab,
+  onTabChange,
 }: SplitPaneProps) {
   const [leftPercent, setLeftPercent] = useState(defaultLeftPercent);
   const [isMobile, setIsMobile] = useState(false);
-  const [activeTab, setActiveTab] = useState<'left' | 'right'>('right');
+  const [ownTab, setOwnTab] = useState<PaneTab>('right');
+  const activeTab = tab ?? ownTab;
+  const setActiveTab = onTabChange ?? setOwnTab;
   const containerRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
 
@@ -72,7 +84,7 @@ export function SplitPane({
                 : 'hover:bg-blue-dark/5 dark:hover:bg-white/10'
             }`}
           >
-            Sources
+            {tabNames[0]}
           </button>
           <button
             onClick={() => setActiveTab('right')}
@@ -82,7 +94,7 @@ export function SplitPane({
                 : 'hover:bg-blue-dark/5 dark:hover:bg-white/10'
             }`}
           >
-            Study
+            {tabNames[1]}
           </button>
         </div>
         {/* Active pane */}

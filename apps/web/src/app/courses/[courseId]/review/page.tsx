@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
-import { SplitPane } from '@/components/study/SplitPane';
+import { SplitPane, type PaneTab } from '@/components/study/SplitPane';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { useToast } from '@/components/ui/Toast';
 import { ApiError } from '@/lib/api';
@@ -45,6 +45,14 @@ const PROGRESS_WARNING = 'Students also lose their progress on it. ';
 /** The API explains a refused run (409: another one is active); other errors use *fallback*. */
 function startErrorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiError && err.status === 409 ? err.message : fallback;
+}
+
+const RUN_RESULT: Record<string, string> = { done: 'finished', error: 'failed' };
+
+/** How far a run is, as " (3/12)": the other stages have internal names. */
+function progress(stage?: string): string {
+  const count = stage?.match(/\d+\/\d+/)?.[0];
+  return count ? ` (${count})` : '';
 }
 
 function StatusChip({ status }: { status?: string }) {
@@ -124,6 +132,7 @@ export default function CourseReviewPage() {
   const [editedContent, setEditedContent] = useState('');
   const hasUnsavedText =
     !!lesson && lesson.id === selectedLessonId && editedContent !== lesson.content;
+  const [tab, setTab] = useState<PaneTab>('left');
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
@@ -339,18 +348,20 @@ export default function CourseReviewPage() {
 
   const hasChapters = (outline?.chapters.length ?? 0) > 0;
   const hasDrafts = !!outline?.chapters.some((chapter) => chapter.status === 'draft');
+  const lastRun = outline?.generation_run;
+  const lastRunTime = lastRun?.finished_at ?? lastRun?.started_at;
   const isOutlineRunning = outlinePoll.run && !['done', 'error'].includes(outlinePoll.run.status);
   const isContentRunning = contentPoll.run && !['done', 'error'].includes(contentPoll.run.status);
 
   return (
-    <main className="page-fade max-w-8xl mx-auto px-6 py-6 h-[calc(100vh-5rem)] flex flex-col">
+    <main className="page-fade max-w-8xl mx-auto px-6 py-6 md:h-[calc(100vh-5rem)] flex flex-col">
       {/* Header */}
-      <div className="b-hard rounded-lg bg-white dark:bg-blue-dark/30 px-6 py-4 mb-4 flex items-center gap-4 flex-shrink-0">
+      <div className="b-hard rounded-lg bg-white dark:bg-blue-dark/30 px-6 py-4 mb-4 flex flex-col lg:flex-row lg:items-center gap-4 flex-shrink-0">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 font-mono text-[11px] tracking-[0.12em] uppercase opacity-70 mb-1">
             <span>Academy</span>
             <span className="opacity-40">/</span>
-            <span>{course.title}</span>
+            <span className="truncate">{course.title}</span>
             <span className="opacity-40">/</span>
             <span className="font-semibold opacity-100">Review</span>
           </div>
@@ -359,14 +370,14 @@ export default function CourseReviewPage() {
           </h1>
         </div>
 
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-2 lg:flex-shrink-0">
           <button
             className="btn-ghost"
             onClick={handleGenerateOutline}
             disabled={!!isOutlineRunning}
           >
             {isOutlineRunning
-              ? `Generating outline… (${outlinePoll.run?.stage || 'init'})`
+              ? `Generating outline…${progress(outlinePoll.run?.stage)}`
               : hasChapters
                 ? '↺ Regenerate outline'
                 : 'Generate outline'}
@@ -377,7 +388,7 @@ export default function CourseReviewPage() {
             disabled={!hasDrafts || !!isContentRunning}
           >
             {isContentRunning
-              ? `Generating content… (${contentPoll.run?.stage || 'init'})`
+              ? `Generating content…${progress(contentPoll.run?.stage)}`
               : 'Generate content'}
           </button>
           <button
@@ -426,7 +437,7 @@ export default function CourseReviewPage() {
           {contentPoll.run.error_message}
         </div>
       )}
-      {outline?.is_stale && (
+      {outline?.is_stale && hasChapters && (
         <div
           className="mb-4 b-thin rounded-lg px-4 py-3 text-sm flex-shrink-0"
           style={{ borderColor: '#a55a00', color: '#a55a00' }}
@@ -434,23 +445,29 @@ export default function CourseReviewPage() {
           <strong>Outline needs review.</strong> {outline.stale_reason}
         </div>
       )}
-      {outline?.generation_run && (
+      {lastRun && (
         <div className="mb-3 font-mono text-[10px] opacity-60 flex-shrink-0">
-          Last generation: {outline.generation_run.created_at} · prompt{' '}
-          {outline.generation_run.prompt_version || 'unknown'} · {outline.generation_run.status}
+          Last generation: {lastRunTime && `${new Date(lastRunTime).toLocaleString()} · `}
+          {RUN_RESULT[lastRun.status] ?? lastRun.status}
         </div>
       )}
 
       {/* Split view */}
-      <div className="flex-1 min-h-0 b-hard rounded-lg bg-white dark:bg-blue-dark/30 overflow-hidden">
+      <div className="h-[75vh] md:h-auto md:flex-1 min-h-80 b-hard rounded-lg bg-white dark:bg-blue-dark/30 overflow-hidden">
         <ErrorBoundary>
           <SplitPane
             defaultLeftPercent={32}
+            tabNames={['Outline', 'Lesson']}
+            tab={tab}
+            onTabChange={setTab}
             left={
               <OutlineTree
                 outline={outline}
                 selectedLessonId={selectedLessonId}
-                onSelectLesson={loadLesson}
+                onSelectLesson={(id) => {
+                  setTab('right');
+                  loadLesson(id);
+                }}
                 accessToken={accessToken}
                 showToast={showToast}
                 courseId={courseId}
@@ -480,6 +497,14 @@ export default function CourseReviewPage() {
 // ---------------------------------------------------------------------------
 // Outline tree (left pane)
 // ---------------------------------------------------------------------------
+
+/** In a narrow pane the buttons go below the title, with room for a finger. */
+const NARROW_ROW =
+  'flex items-center @max-[400px]:flex-wrap @max-[400px]:[&>button[title]]:p-2';
+
+function NarrowRowBreak() {
+  return <span className="hidden @max-[400px]:block basis-full" />;
+}
 
 function OutlineTree({
   outline,
@@ -548,7 +573,7 @@ function OutlineTree({
   }
 
   return (
-    <div className="p-2">
+    <div className="p-2 @container">
       <button
         className="btn-ghost w-full mb-2"
         disabled={editing}
@@ -561,11 +586,12 @@ function OutlineTree({
       </button>
       {outline.chapters.map((chapter: ChapterDraft, chapterIndex: number) => (
         <div key={chapter.id} className="mb-1">
-          <div className="flex items-center gap-2 px-3 py-2 font-mono text-[11px] tracking-[0.08em] uppercase opacity-80">
+          <div className={`${NARROW_ROW} gap-2 px-3 py-2 font-mono text-[11px] tracking-[0.08em] uppercase opacity-80`}>
             <StatusChip status={chapter.status} />
             {chapter.is_human_modified && <span title="Manually edited">✎</span>}
             {chapter.is_stale && <span title={chapter.stale_reason}>⚠</span>}
             <span className="truncate flex-1">{chapter.title}</span>
+            <NarrowRowBreak />
             <button
               disabled={editing}
               title="Rename chapter"
@@ -671,7 +697,7 @@ function OutlineTree({
             {chapter.lessons.map((lsn: LessonDraft, lessonIndex: number) => (
               <div
                 key={lsn.id}
-                className={`w-full text-left flex items-center gap-1 px-3 py-2 rounded-md text-[13px] transition-colors ${
+                className={`${NARROW_ROW} w-full text-left gap-1 px-3 py-2 rounded-md text-[13px] transition-colors ${
                   selectedLessonId === lsn.id
                     ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                     : 'hover:bg-blue-dark/5 dark:hover:bg-white/5'
@@ -689,6 +715,7 @@ function OutlineTree({
                 >
                   {lsn.title}
                 </button>
+                <NarrowRowBreak />
                 {lsn.is_stale && (
                   <button
                     disabled={editing}
@@ -752,8 +779,10 @@ function OutlineTree({
                       outline.chapters.find((c) => c.id !== chapter.id)?.title
                     );
                     const targetChapter = outline.chapters.find(
-                      (c) => c.id !== chapter.id && c.title === target
+                      (c) => c.id !== chapter.id && c.title.trim() === target?.trim()
                     );
+                    if (target?.trim() && !targetChapter)
+                      showToast(`No other chapter is called “${target.trim()}”.`, 'err');
                     if (targetChapter)
                       apply({
                         action: 'move_lesson',
@@ -811,13 +840,13 @@ function OutlineTree({
           {chapter.lessons.some((item) => item.sources.length > 0) && (
             <div className="px-6 pb-2 font-mono text-[9px] opacity-55">
               {chapter.lessons.flatMap((item) =>
-                item.sources.map((source) => (
+                item.sources.map((source, i) => (
                   <a
                     key={`${item.id}-${source.chunk_id}`}
                     className="mr-2 underline"
                     href={`/courses/${courseId}/documents/${source.document_id}/preview?chunk=${source.chunk_id}`}
                   >
-                    {item.title}: {source.chunk_id.slice(0, 8)}
+                    {item.title}: source {i + 1}
                   </a>
                 ))
               )}
@@ -903,7 +932,7 @@ function LessonPanel({
         </div>
       )}
 
-      <div className="p-5 flex-1 min-h-0 flex flex-col">
+      <div className="p-5 flex-1 flex flex-col">
         <div className="flex items-end justify-between b-thin-b pb-1.5 mb-3 flex-shrink-0">
           <span className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
             Content
@@ -923,7 +952,7 @@ function LessonPanel({
         />
       </div>
 
-      <div className="px-5 py-4 b-thin-t flex items-center gap-2 flex-shrink-0">
+      <div className="px-5 py-4 b-thin-t flex flex-wrap items-center gap-2 flex-shrink-0">
         <button
           className="btn-primary"
           onClick={onSave}

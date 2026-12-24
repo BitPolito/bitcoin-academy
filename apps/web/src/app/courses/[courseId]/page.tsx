@@ -216,7 +216,7 @@ export default function CourseWorkspacePage() {
   async function handleDelete() {
     if (
       !confirm(
-        `Eliminare il corso "${course?.title}" e tutti i suoi documenti? L'operazione non è reversibile.`
+        `Delete the course "${course?.title}" and all its documents? This cannot be undone.`
       )
     )
       return;
@@ -227,7 +227,7 @@ export default function CourseWorkspacePage() {
     } catch (err) {
       // Show the server's reason (e.g. a 403) instead of implying a retry will help.
       showToast(
-        err instanceof Error && err.message ? err.message : 'Impossibile eliminare il corso.',
+        err instanceof Error && err.message ? err.message : 'Could not delete the course.',
         'err',
       );
       setDeleting(false);
@@ -404,8 +404,7 @@ export default function CourseWorkspacePage() {
           style={{ borderColor: '#a55a00', color: '#a55a00' }}
         >
           <span>
-            L&apos;elaborazione sta richiedendo più tempo del previsto — controlla i log o riprova
-            il documento.
+            Processing is taking longer than expected, so this page stopped checking for progress.
           </span>
           <button
             className="ml-auto underline opacity-80 hover:opacity-100"
@@ -415,13 +414,13 @@ export default function CourseWorkspacePage() {
               refreshDocuments();
             }}
           >
-            Riprendi polling
+            Check again
           </button>
         </div>
       )}
       {/* Course header */}
-      <div className="b-hard rounded-lg bg-white dark:bg-blue-dark/30 px-6 py-5 mb-5 flex items-start gap-6">
-        <div className="flex-1 min-w-0">
+      <div className="b-hard rounded-lg bg-white dark:bg-blue-dark/30 px-6 py-5 mb-5 flex flex-col min-[1400px]:flex-row items-start gap-6">
+        <div className="flex-1 min-w-0 max-w-full">
           <div className="flex items-center gap-2 font-mono text-[11px] tracking-[0.12em] uppercase opacity-70 mb-3">
             <span>Academy</span>
             <span className="opacity-40">/</span>
@@ -435,14 +434,14 @@ export default function CourseWorkspacePage() {
           )}
         </div>
 
-        <div className="flex items-center gap-6 b-thin-l pl-6">
+        <div className="flex flex-wrap items-center gap-4 sm:gap-6 border-blue-dark/18 dark:border-white/22 min-[1400px]:border-l min-[1400px]:pl-6">
           <Stat2 n={docs.length} k="documents" />
           <Stat2 n={indexed} k="indexed" />
           <Stat2 n={processing} k="processing" warn={processing > 0} />
           <Stat2 n={failed} k="failed" err={failed > 0} />
         </div>
 
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-2 min-[1400px]:flex-shrink-0">
           <button
             className="btn-ghost"
             onClick={() =>
@@ -511,7 +510,7 @@ export default function CourseWorkspacePage() {
           {/* Upload zone — course owner and reviewers only, like the backend write endpoints */}
           {canEdit && (
             <div className="b-hard rounded-lg p-5 bg-white dark:bg-blue-dark/30">
-              <div className="flex items-end justify-between b-thin-b pb-1.5 mb-3">
+              <div className="flex flex-wrap items-end justify-between b-thin-b pb-1.5 mb-3">
                 <span className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
                   Upload · drop or click
                 </span>
@@ -530,12 +529,12 @@ export default function CourseWorkspacePage() {
           )}
 
           {/* Filter bar */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {FILTER_OPTIONS.map((f) => (
               <button
                 key={f.id}
                 onClick={() => setFilter(f.id)}
-                className={`font-mono text-[11px] tracking-[0.18em] uppercase px-3 h-8 rounded-md transition-all ${
+                className={`font-mono text-[11px] tracking-[0.18em] uppercase px-2 sm:px-3 h-8 rounded-md transition-all ${
                   filter === f.id
                     ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                     : 'b-thin hover:bg-blue-dark/5'
@@ -551,7 +550,7 @@ export default function CourseWorkspacePage() {
 
           {/* Document list */}
           <div className="b-hard rounded-lg bg-white dark:bg-blue-dark/30 overflow-hidden">
-            <div className="grid grid-cols-[1fr_56px] sm:grid-cols-[1fr_100px_120px_56px] gap-3 px-4 py-2.5 b-thin-b font-mono text-[10px] tracking-[0.18em] uppercase opacity-70">
+            <div className="grid grid-cols-[1fr_72px] sm:grid-cols-[1fr_100px_120px_56px] gap-3 px-4 py-2.5 b-thin-b font-mono text-[10px] tracking-[0.18em] uppercase opacity-70">
               <div>Document</div>
               <div className="hidden sm:block">Size</div>
               <div className="hidden sm:block">Status</div>
@@ -576,15 +575,15 @@ export default function CourseWorkspacePage() {
               filter === 'all' ? (
                 <div className="p-10 text-center">
                   <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
-                  <p className="font-medium mb-1">Nessun documento ancora</p>
+                  <p className="font-medium mb-1">No documents yet</p>
                   <p className="font-mono text-[11px] opacity-60 leading-relaxed mb-4 max-w-xs mx-auto">
-                    Trascina un file PDF, PPTX, MD o TXT nell&apos;area sopra — o clicca per
-                    selezionarlo. Academy lo indicizza e lo rende interrogabile dall&apos;AI tutor.
+                    Drop a PDF, PPTX, DOCX, MD or TXT file in the area above, or click there to
+                    choose one. Academy indexes it, and the AI tutor can then answer from it.
                   </p>
                 </div>
               ) : (
                 <div className="p-10 text-center font-mono text-[11px] opacity-60">
-                  Nessun documento in questa vista.
+                  No documents in this view.
                 </div>
               )
             ) : (
@@ -689,7 +688,7 @@ export default function CourseWorkspacePage() {
                     />
                   </ErrorBoundary>
 
-                  <div className="flex items-center gap-2 b-thin-t pt-4">
+                  <div className="flex flex-wrap items-center gap-2 b-thin-t pt-4">
                     <button
                       className="btn-ghost"
                       onClick={() =>
@@ -704,9 +703,6 @@ export default function CourseWorkspacePage() {
                     >
                       Use in study
                     </button>
-                    <span className="ml-auto font-mono text-[10px] opacity-60 truncate">
-                      id · {selected.id.slice(0, 8)}
-                    </span>
                   </div>
                 </div>
               </>
@@ -790,7 +786,7 @@ function DocRow({
   return (
     <div
       onClick={onSelect}
-      className={`grid grid-cols-[1fr_56px] sm:grid-cols-[1fr_100px_120px_56px] gap-3 px-4 py-3 b-thin-b items-center cursor-pointer transition-colors group ${
+      className={`grid grid-cols-[1fr_72px] sm:grid-cols-[1fr_100px_120px_56px] gap-3 px-4 py-3 b-thin-b items-center cursor-pointer transition-colors group ${
         selected ? 'bg-blue-dark/8 dark:bg-white/10' : 'hover:bg-blue-dark/5 dark:hover:bg-white/5'
       }`}
     >
@@ -825,7 +821,7 @@ function DocRow({
             e.stopPropagation();
             onOpen();
           }}
-          className="font-mono text-sm opacity-60 hover:opacity-100"
+          className="max-sm:p-2 font-mono text-sm opacity-60 hover:opacity-100"
           title="Open preview"
         >
           →
@@ -834,7 +830,7 @@ function DocRow({
           <button
             onClick={handleDelete}
             disabled={deleting}
-            className="opacity-0 group-hover:opacity-60 hover:!opacity-100 transition-opacity p-1 rounded hover:bg-red-50 text-gray-400 hover:text-red-500 disabled:cursor-not-allowed"
+            className="opacity-0 group-hover:opacity-60 any-pointer-coarse:opacity-100 focus-visible:opacity-100 hover:!opacity-100 transition-opacity max-sm:p-2 p-1 rounded hover:bg-red-50 text-gray-400 hover:text-red-500 disabled:cursor-not-allowed"
             title="Delete document"
           >
             {deleting ? (
