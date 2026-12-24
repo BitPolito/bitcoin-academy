@@ -233,6 +233,7 @@ class SourceChunk:
     slide: int = 0
     section: str = ""
     doc_id: str = ""
+    chunk_id: str = ""
 
 
 @dataclass
@@ -338,6 +339,7 @@ def _cited_sources(
             slide=c.anchor.slide or 0,
             section=c.anchor.section or "",
             doc_id=c.anchor.doc_id,
+            chunk_id=c.chunk_id,
         )
         for c in chunks
     ]
@@ -633,6 +635,7 @@ async def _route(
                 slide=c.anchor.slide or 0,
                 section=c.anchor.section or "",
                 doc_id=c.anchor.doc_id,
+                chunk_id=c.chunk_id,
             )
             for c in pack.chunks
         ]
@@ -787,6 +790,7 @@ async def stream_dispatch(
                 slide=c.anchor.slide or 0,
                 section=c.anchor.section or "",
                 doc_id=c.anchor.doc_id,
+                chunk_id=c.chunk_id,
             )
             for c in chunks
         ]

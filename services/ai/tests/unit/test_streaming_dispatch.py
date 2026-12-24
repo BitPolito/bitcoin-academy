@@ -281,6 +281,7 @@ async def test_stream_dispatch_renumbers_streamed_citations_to_match_the_sources
     assert streamed == "Halving [ref_1] and fees [ref_2]. Again [ref_1], bad [ref_9]."
     sources = json.loads(chunks[-1][len(_CITATIONS_SENTINEL):])
     assert [s["snippet"] for s in sources] == ["passage 3", "passage 1"]
+    assert [s["chunk_id"] for s in sources] == ["c3", "c1"]
     assert cache.call_args.args[2]["answer"] == streamed
 
 

@@ -297,13 +297,34 @@ def test_study_citation_schema(client, db):
             headers=_auth(user.id),
         )
 
-    citation = resp.json()["citations"][0]
+    citations = resp.json()["citations"]
+    assert {c["snippet"]: c["chunk_id"] for c in citations} == {
+        "Bitcoin uses proof-of-work.": "c1", "Miners compete to find a valid hash.": "c2",
+    }
+    citation = citations[0]
     assert isinstance(citation["snippet"], str) and citation["snippet"]
     assert isinstance(citation["score"], float)
     assert "label" in citation
     assert "doc_id" in citation
     assert "page" in citation
     assert "section" in citation
+
+
+@pytest.mark.integration
+def test_study_serves_an_answer_cached_before_citations_named_their_passage(client, db):
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
+    cached = {"answer": "Cached.", "citations": [{"snippet": "s", "score": 0.9, "doc_id": "doc-abc", "page": 3}]}
+
+    with patch("app.services.cache_service.get_cached", return_value=cached):
+        resp = client.post(
+            f"/api/courses/{course.id}/study", json=_study_payload(), headers=_auth(user.id),
+        )
+
+    assert resp.status_code == 200
+    citation = resp.json()["citations"][0]
+    assert (citation["doc_id"], citation["page"], citation["chunk_id"]) == ("doc-abc", 3, "")
 
 
 @pytest.mark.integration

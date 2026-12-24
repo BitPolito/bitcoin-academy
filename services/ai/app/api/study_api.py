@@ -79,6 +79,7 @@ async def study(
                 slide=c.slide,
                 section=c.section,
                 doc_id=c.doc_id,
+                chunk_id=c.chunk_id,
             )
             for c in result.citations
         ],
