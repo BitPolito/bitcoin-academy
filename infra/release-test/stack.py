@@ -180,8 +180,9 @@ class Browser:
 
 
 def api_address_in_pages() -> set[str]:
-    """The addresses of the API in the scripts that the login page loads."""
-    page = httpx.get(f"{SITE}/login", timeout=30).text
+    """The addresses of the API in the scripts that the sign-up page loads."""
+    page = httpx.get(f"{SITE}/signup", timeout=30).text
     scripts = set(re.findall(r'src="(/_next/static/[^"]+\.js)"', page))
     code = "".join(httpx.get(f"{SITE}{path}", timeout=30).text for path in scripts)
-    return set(re.findall(r"https?://[\w.:-]+/api\b", code))
+    # Not http://localhost:3000/api/auth, a default inside NextAuth.
+    return set(re.findall(r"https?://[\w.:-]+/api\b(?!/auth)", code))

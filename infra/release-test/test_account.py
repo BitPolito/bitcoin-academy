@@ -14,7 +14,7 @@ def test_sign_up_and_sign_in(early_user):
     assert session["user"]["email"] == early_user.email
     assert session["user"]["role"] == "student"
     assert early_user.get("/auth/me")["email"] == early_user.email
-    assert early_user.http.get("/dashboard").status_code == 200
+    assert early_user.http.get("/courses").status_code == 200
 
 
 def test_a_wrong_password_does_not_sign_in():
@@ -38,12 +38,12 @@ def test_after_sign_in_and_sign_out_the_user_stays_on_the_site():
 def test_after_sign_out_the_old_session_is_refused():
     user = Browser.signed_up()
     old_cookies = httpx.Cookies(user.http.cookies)
-    assert user.http.get("/dashboard").status_code == 200
+    assert user.http.get("/courses").status_code == 200
 
     user.sign_out()
 
     assert user.session() == {}
-    page = user.http.get("/dashboard")
+    page = user.http.get("/courses")
     assert page.status_code == 307 and "/login" in page.headers["location"]
     # Someone who copied the cookie gets no data with it.
     copy = Browser()
