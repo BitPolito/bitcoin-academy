@@ -23,7 +23,8 @@ import pytest
 from arq import func
 from docx import Document
 from pptx import Presentation
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import event
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.api import documents_api
 from app.core.config import create_access_token, settings
@@ -565,6 +566,33 @@ def test_lesson_keeps_its_source_when_an_earlier_text_shifts_the_passages(
     assert db.get(ChunkParent, new_id).text == text
     assert json.loads(lesson.source_snapshot_json) == source_snapshot(db, [new_id])
     assert (lesson.is_stale, lesson.status, lesson.content) == (True, status, "Content.")
+
+
+def test_run_locks_its_document_before_it_reads_or_changes_the_passages(api, tmp_path):
+    """SQLite has no row locks, so this checks the order of the statements of each transaction."""
+    doc_id = api.upload(NOTES.filename, NOTES.read())
+    [upload] = (tmp_path / "uploads").rglob(f"*{Path(NOTES.filename).suffix}")
+    transactions: list[list[str]] = [[]]
+
+    def on_execute(state):
+        if getattr(state.statement, "_for_update_arg", None) is not None:
+            transactions[-1].append("lock")
+        elif "chunk_parent" in str(state.statement):
+            transactions[-1].append("passages")
+
+    def on_commit(_session):
+        transactions.append([])
+
+    event.listen(Session, "do_orm_execute", on_execute)
+    event.listen(Session, "after_commit", on_commit)
+    try:
+        pipeline.run(doc_id, api.course_id, NOTES.filename, str(upload))
+    finally:
+        event.remove(Session, "do_orm_execute", on_execute)
+        event.remove(Session, "after_commit", on_commit)
+
+    writes = [statements for statements in transactions if "passages" in statements]
+    assert [statements[0] for statements in writes] == ["lock", "lock"]
 
 
 @pytest.mark.parametrize("failure", ["_write_jsonl", "build_section_tree"])

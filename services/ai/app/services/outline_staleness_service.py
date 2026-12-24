@@ -71,48 +71,71 @@ def mark_document_changed(db: Session, document_id: str, reason: str) -> int:
     return len(affected)
 
 
-def _new_places(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> dict[str, list[str]]:
+def _new_places(
+    old: list[tuple[str, str]], new: list[tuple[str, str]], cited: set[str]
+) -> dict[str, list[str]]:
     """For each old (id, text), the ids of the new ones that hold its text.
 
-    Both are in document order, so the search only goes forward. White space is ignored.
+    Both are in document order, so a text is looked for after the one before it. When it is
+    not there, the *cited* ones are looked for in the whole document. White space is ignored.
     """
     texts = ["".join(text.split()) for _, text in new]
     starts = [0, *accumulate(map(len, texts))]
     document = "".join(texts)
+    # The same text with a line break before each passage, to find a passage by its start.
+    lines = "".join(f"\n{text}" for text in texts)
+    line_starts = [start + i for i, start in enumerate(starts)]
+
+    def find(text: str, position: int, window: int) -> int:
+        line_start = line_starts[bisect_left(starts, position)]
+        found = lines.find("\n" + text, line_start, line_start + 1 + len(text) + window)
+        if found >= 0:
+            return starts[bisect_left(line_starts, found)]
+        return document.find(text, position, position + len(text) + window)
+
     places: dict[str, list[str]] = {}
     position = 0
     for old_id, old_text in old:
+        places[old_id] = []
         text = "".join(old_text.split())
         # An empty table row is not stored any more: a later table would match it.
-        has_content = any(map(str.isalnum, text))
-        start = document.find(text, position, position + len(text) + _SEARCH_WINDOW) if has_content else -1
-        if start < 0:
-            places[old_id] = []
+        if not any(map(str.isalnum, text)):
             continue
-        position = start + len(text)
-        first, end = bisect_right(starts, start) - 1, bisect_left(starts, position)
-        places[old_id] = [new_id for new_id, _ in new[first:end]]
+        start = find(text, position, _SEARCH_WINDOW)
+        if start >= 0:
+            position = start + len(text)
+        elif old_id in cited:
+            start = find(text, 0, len(document))
+        if start >= 0:
+            first, end = bisect_right(starts, start) - 1, bisect_left(starts, start + len(text))
+            places[old_id] = [new_id for new_id, _ in new[first:end]]
     return places
 
 
-def move_sources(db: Session, document_id: str, new_parents: list[tuple[str, str]]) -> None:
+def move_sources(
+    db: Session, course_id: str, document_id: str, new_parents: list[tuple[str, str]]
+) -> None:
     """Make lessons name the passages that hold their sources after a new run of a document.
 
     Call it before the (id, text) of *new_parents* replace the stored rows, and commit both
     together: the ids are positions, so the same id can name another text afterwards.
     """
+    lessons = db.query(Lesson).join(Chapter).filter(
+        Chapter.course_id == course_id, Lesson.source_refs_json.isnot(None)
+    ).all()
+    cited = {ref for lesson in lessons for ref in json.loads(lesson.source_refs_json or "[]")}
     old_parents = (
         db.query(ChunkParent.id, ChunkParent.text)
         .filter(ChunkParent.doc_id == document_id)
         .order_by(func.length(ChunkParent.id), ChunkParent.id)
         .all()
-    )
-    places = _new_places([(row.id, row.text) for row in old_parents], new_parents)
-    if all(new_ids == [old_id] for old_id, new_ids in places.items()):
+    ) if cited else []
+    if cited.isdisjoint(row.id for row in old_parents):
         return
+    places = _new_places([(row.id, row.text) for row in old_parents], new_parents, cited)
     from app.services.lesson_service import compute_content_hash  # noqa: PLC0415 - circular
 
-    for lesson in db.query(Lesson):
+    for lesson in lessons:
         refs = json.loads(lesson.source_refs_json or "[]")
         moved = list(dict.fromkeys(new_id for ref in refs for new_id in places.get(ref, [ref])))
         if moved == refs:
