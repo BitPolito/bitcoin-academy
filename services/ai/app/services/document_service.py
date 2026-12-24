@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import uuid
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -15,7 +16,9 @@ from app.services.parent_expansion import _parent_id_from_child
 
 logger = logging.getLogger(__name__)
 
-_PREVIEW_PASSAGES = 50
+_PREVIEW_PIECES = 50
+# Longer than a usual passage of 1200 words. A table or a text without sentences can be far longer.
+_PIECE_CHARACTERS = 10_000
 
 
 def list_documents(db: Session, course_id: str) -> List[CourseDocument]:
@@ -164,19 +167,63 @@ def _mark_cut(text: str, limit: int) -> str:
     return text if len(text) < limit else re.sub(r"\s+\S*$", "", text[:limit]) + "…"
 
 
-def _cited_text(parent: ChunkParent, chunk_id: str) -> str:
-    """The part of a passage that a citation refers to, or all of it when that is not known."""
+def _cited_span(parent: ChunkParent, chunk_id: str) -> tuple[int, int]:
+    """Where the part that a citation refers to is in its passage: all of it when that is not known."""
     from app.workers import pipeline  # noqa: PLC0415
 
     try:
         with (pipeline.QVAC_INGEST_DIR / f"{parent.doc_id}_contingency.jsonl").open(encoding="utf-8") as f:
             chunks = (json.loads(line) for line in f if chunk_id in line)
-            text = next((c["text"] for c in chunks if c["id"] == chunk_id), "")
+            cited = next((c["text"] for c in chunks if c["id"] == chunk_id), "")
     except (OSError, ValueError):
-        text = ""
-    # Splitting a passage changes only its white space.
-    match = re.search(r"\s*".join(map(re.escape, text.split())), parent.text)
-    return (match and match.group()) or parent.text
+        cited = ""
+    # Splitting a passage changes only its white space: compare without it, in linear time.
+    text = "".join(parent.text.split())
+    # An added context sentence ends with a blank line.
+    for candidate in (cited, cited.partition("\n\n")[2]):
+        part = "".join(candidate.split())
+        found = text.find(part) if part else -1
+        if found >= 0:
+            start = _nth_character(parent.text, found)
+            return start, _nth_character(parent.text, len(part) - 1, start) + 1
+    return 0, len(parent.text)
+
+
+def _nth_character(text: str, n: int, begin: int = 0) -> int:
+    """The position of character n after begin, counted from 0 without white space."""
+    for word in re.compile(r"\S+").finditer(text, begin):
+        start, end = word.span()
+        if n < end - start:
+            return start + n
+        n -= end - start
+    return len(text)
+
+
+def _piece_starts(text: str) -> List[int]:
+    """Where the pieces of a passage start: at white space, unless a piece has none."""
+    starts = [0]
+    for limit in range(_PIECE_CHARACTERS, len(text), _PIECE_CHARACTERS):
+        space = re.compile(r"\s").search(text, limit, limit + _PIECE_CHARACTERS)
+        starts.append(space.start() if space else limit)
+    return starts
+
+
+def _pieces(parent: ChunkParent, page_label: str | None, cited: tuple[int, int] | None) -> List[Dict[str, Any]]:
+    pieces = []
+    starts = _piece_starts(parent.text)
+    for start, end in zip(starts, [*starts[1:], len(parent.text)]):
+        piece: Dict[str, Any] = {
+            "text": parent.text[start:end],
+            "label": f"{page_label} {parent.citation_page}" if page_label else None,
+            "section": parent.citation_section,
+        }
+        if cited and cited[0] < end and start < cited[1]:
+            cited_start = max(start, cited[0])
+            piece["cited_text"] = parent.text[cited_start:min(end, cited[1])]
+            # JavaScript counts UTF-16 units.
+            piece["cited_at"] = len(parent.text[start:cited_start].encode("utf-16-le")) // 2
+        pieces.append(piece)
+    return pieces
 
 
 def get_preview(
@@ -211,34 +258,45 @@ def get_preview(
     page_label = {".pptx": "Slide", ".pdf": "p."}.get(Path(doc.filename).suffix.lower())
     # A citation names a part of a passage, a lesson source the whole passage.
     cited_id = _parent_id_from_child(chunk_id or "") or chunk_id
-    parents: List[ChunkParent] | None = None
-    passages: List[tuple[str, str]] = []
+    sections_shown: List[str] = []
     first = 0
     if page is not None and page_label is not None:
         # Only the cited page: the stored samples come from the start of the document.
         text_preview = None
-        parents = document_repo.list_parents_on_page(db, document_id, page)
+        sample_chunks = [
+            piece
+            for parent in document_repo.list_parents_on_page(db, document_id, page)
+            for piece in _pieces(
+                parent, page_label, _cited_span(parent, chunk_id) if chunk_id and parent.id == cited_id else None
+            )
+        ]
     elif chunk_id is not None or position is not None:
         passages = document_repo.list_parent_sections(db, document_id)
-        ids = [passage_id for passage_id, _ in passages]
-        start = ids.index(cited_id) if cited_id in ids else min(position or 0, max(len(ids) - 1, 0))
-        first = start - start % _PREVIEW_PASSAGES
+        firsts: List[int] = []  # position of the first piece of each passage
+        for _, section, length in passages:
+            firsts.append(len(sections_shown))
+            sections_shown += [section] * max(1, -(-length // _PIECE_CHARACTERS))
         if passages:
-            parents = document_repo.list_parents(
-                db, document_id, offset=first, limit=_PREVIEW_PASSAGES
-            )
-
-    if parents is not None:
-        sample_chunks = [
-            {
-                "text": parent.text,
-                "label": f"{page_label} {parent.citation_page}" if page_label else None,
-                "section": parent.citation_section,
-                **({"cited_text": _cited_text(parent, chunk_id)} if chunk_id and parent.id == cited_id else {}),
-            }
-            for parent in parents
-        ]
-    shown = [section for _, section in passages] or [c.get("section") for c in sample_chunks or []]
+            start = min(position or 0, len(sections_shown) - 1)
+            cited: tuple[int, int] | None = None
+            index = next((i for i, row in enumerate(passages) if row[0] == cited_id), None)
+            if chunk_id and index is not None:
+                parent = document_repo.list_parents(db, document_id, offset=index, limit=1)[0]
+                cited = _cited_span(parent, chunk_id)
+                start = firsts[index] + bisect_right(_piece_starts(parent.text), cited[0]) - 1
+            first = start - start % _PREVIEW_PIECES
+            # A cited part can end in the first piece of the next group.
+            count = _PREVIEW_PIECES + (cited is not None)
+            begin = bisect_right(firsts, first) - 1
+            end = bisect_left(firsts, first + count)
+            pieces = [
+                piece
+                for parent in document_repo.list_parents(db, document_id, offset=begin, limit=end - begin)
+                for piece in _pieces(parent, page_label, cited if parent.id == cited_id else None)
+            ]
+            skipped = first - firsts[begin]
+            sample_chunks = pieces[skipped:skipped + count]
+    shown = sections_shown or [c.get("section") for c in sample_chunks or []]
 
     return {
         "id": doc.id,
@@ -249,7 +307,7 @@ def get_preview(
         "sections": sections,
         "sample_chunks": sample_chunks,
         "first_passage": first,
-        "passage_count": len(passages) or None,
+        "passage_count": len(sections_shown) or None,
         "outline": [
             {"title": section or "", "position": i}
             for i, section in enumerate(shown)

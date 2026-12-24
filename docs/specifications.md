@@ -221,12 +221,13 @@ resolve by slide number. The "Chunks" view of a PDF works the same way: it
 shows the passages of the cited page, or says that the page has no extracted text.
 
 The preview shows the whole stored text of a document, in groups of 50 passages, with an outline of
-all its sections. It reads the passages saved at ingestion, so documents uploaded earlier need no new
-ingestion. Ingestion does not store paragraphs under 25 words, so these are not shown. A citation
-also carries the id of its passage: "View in source" opens the group that holds it, marks the cited
-words and scrolls to them. When the id is unknown, for example after a new ingestion, or belongs to
-another document, the preview opens at the start. The short samples under "Course material" end at a
-word, with "…" when the text is cut.
+all its sections. A passage longer than 10,000 characters is shown in several parts. It reads the
+passages saved at ingestion, so documents uploaded earlier need no new ingestion. Ingestion does not
+store paragraphs under 25 words, so these are not shown. A citation also carries the id of its
+passage: "View in source" opens the group that holds it, marks the cited words and scrolls to them.
+When the id is unknown, for example after a new ingestion, or belongs to another document, the
+preview opens at the start. The short samples under "Course material" end at a word, with "…" when
+the text is cut.
 
 Original uploads are retained after ingestion until their document or course is
 deleted. PDF previews fetch the source with the signed-in user's bearer token and

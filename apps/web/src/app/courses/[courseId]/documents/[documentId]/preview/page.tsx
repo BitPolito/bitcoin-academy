@@ -87,8 +87,8 @@ function ChunkText({
   chunk: ApiPreviewChunk;
   citedRef: Ref<HTMLElement> | undefined;
 }) {
-  const start = chunk.cited_text ? chunk.text.indexOf(chunk.cited_text) : -1;
-  if (!chunk.cited_text || start < 0) return chunk.text;
+  if (!chunk.cited_text) return chunk.text;
+  const start = chunk.cited_at ?? 0;
   return (
     <>
       {chunk.text.slice(0, start)}
@@ -303,7 +303,8 @@ function PreviewContent() {
     : undefined;
   const pageParam = sourcePage ?? 1;
   const citedChunk = searchParams.get('chunk') ?? undefined;
-  const position = Math.max(0, parseInt(searchParams.get('position') ?? '', 10) || 0);
+  const positionParam = searchParams.get('position');
+  const position = Math.min(2147483647, Math.max(0, parseInt(positionParam ?? '', 10) || 0));
   const request = `${documentId}?${searchParams}`;
 
   const [preview, setPreview] = useState<DocumentPreviewView | null>(null);
@@ -313,12 +314,14 @@ function PreviewContent() {
   const [viewMode, setViewMode] = useState<ViewMode>('chunks');
   const didSetInitialView = useRef(false);
   const lastRequest = useRef('');
+  const [failedToken, setFailedToken] = useState<string>();
 
   const load = useCallback(async () => {
     if (!accessToken) return;
     lastRequest.current = request;
     try {
       setError(null);
+      setFailedToken(undefined);
       setLoading(true);
       const data = await getDocumentPreviewView(documentId, accessToken, {
         page: sourcePage,
@@ -334,24 +337,27 @@ function PreviewContent() {
       setLoading(false);
     } catch (err) {
       if (lastRequest.current !== request) return;
-      lastRequest.current = '';
+      setFailedToken(accessToken);
       setError(err instanceof Error ? err.message : 'Failed to load preview');
       setLoading(false);
     }
   }, [documentId, accessToken, sourcePage, citedChunk, position, request]);
 
-  // A renewed token is not a new request: the reader keeps the place in the text.
+  // A renewed token is not a new request, so the reader keeps the place in the text,
+  // unless the request failed with the old one.
   useEffect(() => {
-    if (lastRequest.current !== request) load();
-  }, [load, request]);
+    const renewed = failedToken !== undefined && failedToken !== accessToken;
+    if (lastRequest.current !== request || renewed) load();
+  }, [load, request, failedToken, accessToken]);
 
-  // PDF files open in the PDF view, unless the link names a passage but no page.
+  // PDF files open in the PDF view, unless the link names a place in the text but no page.
   useEffect(() => {
     if (preview && !didSetInitialView.current) {
       didSetInitialView.current = true;
-      if (isPdfFilename(preview.filename) && (sourcePage || !citedChunk)) setViewMode('pdf');
+      if (isPdfFilename(preview.filename) && (sourcePage || !(citedChunk || positionParam)))
+        setViewMode('pdf');
     }
-  }, [preview, sourcePage, citedChunk]);
+  }, [preview, sourcePage, citedChunk, positionParam]);
 
   if (loading && !preview) return <Spinner />;
 

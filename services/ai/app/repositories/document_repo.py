@@ -12,15 +12,15 @@ from app.db.models import ChunkParent, CourseDocument
 _DOCUMENT_ORDER = (func.length(ChunkParent.id), ChunkParent.id)
 
 
-def list_parent_sections(db: Session, document_id: str) -> List[tuple[str, str]]:
-    """The id and section of every passage, without the text, in document order."""
+def list_parent_sections(db: Session, document_id: str) -> List[tuple[str, str, int]]:
+    """The id, section and text length of every passage, in document order."""
     rows = (
-        db.query(ChunkParent.id, ChunkParent.citation_section)
+        db.query(ChunkParent.id, ChunkParent.citation_section, func.length(ChunkParent.text))
         .filter(ChunkParent.doc_id == document_id)
         .order_by(*_DOCUMENT_ORDER)
         .all()
     )
-    return [(row.id, row.citation_section) for row in rows]
+    return [(row[0], row[1], row[2]) for row in rows]
 
 
 def list_parents(db: Session, document_id: str, *, offset: int, limit: int) -> List[ChunkParent]:

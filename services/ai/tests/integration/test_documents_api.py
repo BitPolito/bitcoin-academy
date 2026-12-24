@@ -12,6 +12,7 @@ Real file bytes from docs/src/ are used for the upload payload.
 """
 import io
 import json
+import time
 import zipfile
 import zlib
 from pathlib import Path
@@ -587,6 +588,94 @@ def test_a_citation_opens_its_own_part_of_the_document(client, db, auth_headers,
     assert first == 50 and chunks[0]["cited_text"] == chunks[0]["text"]
     (tmp_path / "long_contingency.jsonl").unlink()
     assert cited(in_section[0]["id"]) == (first, chunks)
+
+
+def _one_passage(db, tmp_path, monkeypatch, course_id: str, text: str, cited: str, name="block.txt") -> None:
+    """A document of one passage, "block_p0000", and one cited part of it, "block_p0000_c0000"."""
+    monkeypatch.setattr(pipeline, "QVAC_INGEST_DIR", tmp_path)
+    pipeline._write_jsonl([{"id": "block_p0000_c0000", "text": cited}], "block")
+    db.add(CourseDocument(id="block", course_id=course_id, filename=name, size=1, status=DocumentStatus.READY))
+    db.add(ChunkParent(id="block_p0000", doc_id="block", course_id=course_id, text=text, citation_page=7))
+    db.commit()
+
+
+def _marked(client, headers, query="chunk=block_p0000_c0000") -> str:
+    """The cited text, joined from the pieces of the passage and checked against its position."""
+    body = client.get(f"/api/documents/block/preview?{query}", headers=headers).json()
+    marked = [chunk for chunk in body["sample_chunks"] if "cited_text" in chunk]
+    for chunk in marked:
+        units = chunk["text"].encode("utf-16-le")[chunk["cited_at"] * 2:]
+        assert units.decode("utf-16-le").startswith(chunk["cited_text"])
+    return "".join(chunk["cited_text"] for chunk in marked)
+
+
+@pytest.mark.integration
+def test_a_passage_without_sentences_is_read_in_pieces(client, db, auth_headers, tmp_path, monkeypatch):
+    """A CSV-like file is one passage, however long it is."""
+    course, _ = make_course_with_lessons(db)
+    text = "\n".join(f"{i},wallet {i},\N{ROCKET},{i * 7}" for i in range(60000))
+    # A long part that starts in one piece and ends in a later one.
+    cited = text[text.index("50000,wallet"):text.index("50900,wallet")].strip()
+    _one_passage(db, tmp_path, monkeypatch, course.id, text, cited)
+
+    read, position = [], 0
+    while True:
+        response = client.get(f"/api/documents/block/preview?position={position}", headers=auth_headers)
+        assert len(response.json()["sample_chunks"]) <= 50
+        assert max(len(chunk["text"]) for chunk in response.json()["sample_chunks"]) < 11000
+        read += [chunk["text"] for chunk in response.json()["sample_chunks"]]
+        position = len(read)
+        if position == response.json()["passage_count"]:
+            break
+    assert len(read) > 100
+    assert "".join(read) == text
+    assert all(piece[0].isspace() for piece in read[1:])  # no word is split
+
+    assert _marked(client, auth_headers) == cited
+    # After the end, the last group.
+    body = client.get("/api/documents/block/preview?position=2147483647", headers=auth_headers).json()
+    assert body["sample_chunks"][-1]["text"] == read[-1]
+
+
+@pytest.mark.integration
+def test_a_citation_in_a_large_repeated_text_is_found_quickly(client, db, auth_headers, tmp_path, monkeypatch):
+    course, _ = make_course_with_lessons(db)
+    cited = "la " * 350 + "end"
+    _one_passage(db, tmp_path, monkeypatch, course.id, "la " * 1_000_000 + "end", cited)
+    started = time.perf_counter()
+    marked = _marked(client, auth_headers)
+    assert time.perf_counter() - started < 5
+    assert marked == cited
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("cited", [
+    pytest.param("**Fees** (see [1]) are | a + b |\nper $x^2$ byte.", id="Markdown marks"),
+    pytest.param("This part is about fees.\n\n**Fees** (see [1]) are | a + b | per $x^2$ byte.", id="added context"),
+])
+def test_a_citation_marks_its_words(client, db, auth_headers, tmp_path, monkeypatch, cited):
+    course, _ = make_course_with_lessons(db)
+    words = "**Fees** (see [1])\n\nare | a + b | per $x^2$ byte."
+    _one_passage(db, tmp_path, monkeypatch, course.id, f"\N{ROCKET} Before. {words} After.", cited)
+    assert _marked(client, auth_headers) == words
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("name", "label"), [("book.pdf", "p. 7"), ("deck.pptx", "Slide 7")])
+def test_a_page_with_a_citation_marks_it_and_a_position_names_the_page(
+    client, db, auth_headers, tmp_path, monkeypatch, name, label
+):
+    course, _ = make_course_with_lessons(db)
+    _one_passage(db, tmp_path, monkeypatch, course.id, "Before. The cited words. After.", "The cited words.", name)
+    db.add(ChunkParent(id="block_p0001", doc_id="block", course_id=course.id, text="Next page.", citation_page=8))
+    db.commit()
+
+    assert _marked(client, auth_headers, "page=7&chunk=block_p0000_c0000&position=0") == "The cited words."
+    assert _marked(client, auth_headers, "page=8&chunk=block_p0000_c0000&position=0") == ""
+    body = client.get("/api/documents/block/preview?page=7&chunk=block_p0000_c0000", headers=auth_headers).json()
+    assert [chunk["label"] for chunk in body["sample_chunks"]] == [label]
+    body = client.get("/api/documents/block/preview?position=0", headers=auth_headers).json()
+    assert [chunk["label"] for chunk in body["sample_chunks"]] == [label, label.replace("7", "8")]
 
 
 @pytest.mark.integration
