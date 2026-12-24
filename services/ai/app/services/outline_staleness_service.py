@@ -2,11 +2,18 @@
 import hashlib
 import json
 import re
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone
+from itertools import accumulate
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.models import Chapter, ChunkParent, Course, CourseDocument, Lesson
+
+# How far a passage is looked for, in characters without white space. More than a new run
+# can add between two passages, and a limit on the time spent on passages that are gone.
+_SEARCH_WINDOW = 200_000
 
 
 def _now() -> str:
@@ -62,6 +69,64 @@ def mark_document_changed(db: Session, document_id: str, reason: str) -> int:
         chapter.course.outline_stale_reason = reason
         chapter.course.outline_stale_at = stamp
     return len(affected)
+
+
+def _new_places(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> dict[str, list[str]]:
+    """For each old (id, text), the ids of the new ones that hold its text.
+
+    Both are in document order, so the search only goes forward. White space is ignored.
+    """
+    texts = ["".join(text.split()) for _, text in new]
+    starts = [0, *accumulate(map(len, texts))]
+    document = "".join(texts)
+    places: dict[str, list[str]] = {}
+    position = 0
+    for old_id, old_text in old:
+        text = "".join(old_text.split())
+        # An empty table row is not stored any more: a later table would match it.
+        has_content = any(map(str.isalnum, text))
+        start = document.find(text, position, position + len(text) + _SEARCH_WINDOW) if has_content else -1
+        if start < 0:
+            places[old_id] = []
+            continue
+        position = start + len(text)
+        first, end = bisect_right(starts, start) - 1, bisect_left(starts, position)
+        places[old_id] = [new_id for new_id, _ in new[first:end]]
+    return places
+
+
+def move_sources(db: Session, document_id: str, new_parents: list[tuple[str, str]]) -> None:
+    """Make lessons name the passages that hold their sources after a new run of a document.
+
+    Call it before the (id, text) of *new_parents* replace the stored rows, and commit both
+    together: the ids are positions, so the same id can name another text afterwards.
+    """
+    old_parents = (
+        db.query(ChunkParent.id, ChunkParent.text)
+        .filter(ChunkParent.doc_id == document_id)
+        .order_by(func.length(ChunkParent.id), ChunkParent.id)
+        .all()
+    )
+    places = _new_places([(row.id, row.text) for row in old_parents], new_parents)
+    if all(new_ids == [old_id] for old_id, new_ids in places.items()):
+        return
+    from app.services.lesson_service import compute_content_hash  # noqa: PLC0415 - circular
+
+    for lesson in db.query(Lesson):
+        refs = json.loads(lesson.source_refs_json or "[]")
+        moved = list(dict.fromkeys(new_id for ref in refs for new_id in places.get(ref, [ref])))
+        if moved == refs:
+            continue
+        is_generated = lesson.content_hash == compute_content_hash(lesson)
+        lesson.source_refs_json = json.dumps(moved)
+        if is_generated:  # new names for its sources are no reason to generate it again
+            lesson.content_hash = compute_content_hash(lesson)
+        if lesson.source_snapshot_json:
+            snapshot: dict[str, dict] = {}
+            for source in json.loads(lesson.source_snapshot_json):
+                for new_id in places.get(source["chunk_id"], [source["chunk_id"]]):
+                    snapshot.setdefault(new_id, {**source, "chunk_id": new_id})
+            lesson.source_snapshot_json = json.dumps(list(snapshot.values()))
 
 
 def mark_overlapping_new_source(db: Session, document_id: str) -> int:

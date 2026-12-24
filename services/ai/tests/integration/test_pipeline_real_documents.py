@@ -30,7 +30,7 @@ from app.core.config import create_access_token, settings
 from app.db import session as app_session
 from app.db.models import ChunkParent, Lesson, UserRole
 from app.schemas.study_schemas import StudyAction
-from app.services import cache_service, hybrid_search, reranker
+from app.services import cache_service, hybrid_search, lesson_service, reranker
 from app.services.outline_staleness_service import source_snapshot
 from app.workers import arq_worker, pipeline
 from tests.conftest import make_course_with_lessons, make_user
@@ -518,11 +518,53 @@ def test_document_processed_again_keeps_only_the_parts_of_the_last_run(api, db, 
     # A lesson made from a part that is gone asks for a review, and still opens.
     lesson = db.get(Lesson, lesson_id)
     assert (lesson.is_stale, lesson.content) == (True, "Content.")
-    assert api.client.get(f"/api/lessons/{lesson_id}/content").json()["source_refs"] == [gone]
+    assert api.client.get(f"/api/lessons/{lesson_id}/content").json()["source_refs"] == []
     outline = api.client.get(f"/api/courses/{api.course_id}/outline")
     assert outline.status_code == 200, outline.text
+    # It says what a lesson without sources says today.
+    lesson.content_hash = None
+    assert asyncio.run(lesson_service.process_lesson(lesson_id, db)) == "needs_review"
+    assert lesson.content == "Content."
     preview = api.client.get(f"/api/documents/{doc_id}/preview", params={"chunk_id": gone})
     assert preview.json()["first_passage"] == 0
+
+
+def _notes_with_a_definition_first() -> bytes:
+    document = Document(io.BytesIO(_lecture_notes()))
+    first = document.paragraphs[0]
+    first.insert_paragraph_before("Nonce", style="Heading 1")
+    first.insert_paragraph_before("A number used once.")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("saved", [True, False], ids=["saved", "save-fails"])
+def test_lesson_keeps_its_source_when_an_earlier_text_shifts_the_passages(
+    api, db, qvac, tmp_path, monkeypatch, saved
+):
+    doc_id = api.upload(NOTES.filename, NOTES.read())
+    source = db.query(ChunkParent).filter_by(doc_id=doc_id, citation_section="Watchtowers").one()
+    old_id, text = source.id, source.text
+    lesson = db.query(Lesson).first()
+    lesson.source_refs_json = json.dumps([old_id])
+    lesson.source_snapshot_json = json.dumps(source_snapshot(db, [old_id]))
+    lesson_id, status = lesson.id, lesson.status
+    db.commit()
+    if not saved:
+        monkeypatch.setattr(pipeline, "_save_parents_to_db", Mock(side_effect=OSError("No space")))
+
+    _replace_upload(tmp_path, api, doc_id, _notes_with_a_definition_first())
+    api.client.post(f"/api/documents/{doc_id}/retry")
+
+    assert api.detail(doc_id)["status"] == ("ready" if saved else "error")
+    db.expire_all()
+    lesson = db.get(Lesson, lesson_id)
+    [new_id] = json.loads(lesson.source_refs_json)
+    assert (new_id != old_id) is saved
+    assert db.get(ChunkParent, new_id).text == text
+    assert json.loads(lesson.source_snapshot_json) == source_snapshot(db, [new_id])
+    assert (lesson.is_stale, lesson.status, lesson.content) == (True, status, "Content.")
 
 
 @pytest.mark.parametrize("failure", ["_write_jsonl", "build_section_tree"])

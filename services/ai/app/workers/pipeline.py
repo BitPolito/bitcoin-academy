@@ -1484,10 +1484,10 @@ def run(
             # ------------------------------------------------------------------
             # Stage 3d — SAVE PARENTS TO DB
             # ------------------------------------------------------------------
-            try:
-                _save_parents_to_db(parent_chunks, course_id, db)
-            except Exception as exc:
-                logger.warning("Could not save parent chunks to DB for %s: %s", document_id, exc)
+            # One commit: the sources of the lessons always name the stored rows.
+            from app.services.outline_staleness_service import move_sources
+            move_sources(db, document_id, [(p["id"], p["text"]) for p in parent_chunks])
+            _save_parents_to_db(parent_chunks, course_id, db)
 
             # ------------------------------------------------------------------
             # Stage 5 — INDEXING
