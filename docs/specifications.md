@@ -171,8 +171,8 @@ HTTP 503 using the standard error envelope, with `RETRIEVAL_UNAVAILABLE`,
 `RETRIEVAL_TIMEOUT`, or `RETRIEVAL_FAILED`. Streaming requests emit an `[ERROR]`
 frame followed by `[DONE]`. The Study UI displays the service error and retry
 guidance instead of claiming that no course passages matched. Neither failure
-path generates an answer or caches the failure. Useful fallback evidence is
-still accepted; retrieval, ranking, and evidence-pack structure are unchanged.
+path generates an answer or caches the failure. A question in two parts keeps
+the evidence of the part that succeeded.
 
 If Study generation fails after streaming begins, the server emits an `[ERROR]`
 frame with "Answer interrupted. Please retry." followed by `[DONE]`. A QVAC stream

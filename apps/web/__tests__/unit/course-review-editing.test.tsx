@@ -164,10 +164,14 @@ describe('manual outline editing UI', () => {
   });
 
   it('merges and splits chapters only after explicit reviewer input', async () => {
-    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
     jest.spyOn(window, 'prompt').mockReturnValue('Split chapter');
     await renderReview();
 
+    fireEvent.click(screen.getAllByTitle('Merge into previous chapter')[1]);
+    expect(editOutline).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
     fireEvent.click(screen.getAllByTitle('Merge into previous chapter')[1]);
     expect(confirm).toHaveBeenCalledWith('Merge “Advanced” into the previous chapter?');
     await expectAction({

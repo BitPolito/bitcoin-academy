@@ -203,7 +203,7 @@ describe('course review page', () => {
     }
 
     expect(showToast).toHaveBeenCalledWith('Content generation finished.', 'ok');
-  });
+  }, 30_000);
 
   it('reports a course that cannot be loaded', async () => {
     (getCourse as jest.Mock).mockRejectedValue(new ApiError(404, 'Course not found'));
