@@ -70,10 +70,10 @@ def _topic(title: str) -> dict:
     return {"lessons": [{"title": title, "key_concepts": ["k"], "difficulty": "beginner"}]}
 
 
-def _outline(*titles: str) -> dict:
+def _outline(*titles: str, topic: int = 0) -> dict:
     return {"chapters": [
         {"title": title, "description": "", "lessons": [
-            {"title": f"{title} lesson", "description": "", "objectives": ["o"], "candidate_indices": [0]}
+            {"title": f"{title} lesson", "description": "", "objectives": ["o"], "candidate_indices": [topic]}
         ]} for title in titles
     ]}
 
@@ -117,6 +117,18 @@ async def test_one_unreadable_section_does_not_lose_the_others(db, course):
     assert json.loads(lesson.source_refs_json) == ["p2"]
 
 
+async def test_lessons_on_topics_that_do_not_exist_are_left_out(db, course):
+    good, lost = _outline("Good")["chapters"][0], _outline("Lost", topic=2)["chapters"][0]
+    good["lessons"].append({**lost["lessons"][0], "title": "No sources", "candidate_indices": [-1, 2]})
+
+    run = await _generate_outline(db, _topic("A"), _topic("B"), {"chapters": [lost, good]})
+
+    assert run.status == GenerationRunStatus.DONE
+    assert _chapters(db) == [(0, "Live"), (1, "Good")]
+    chapter = db.query(Chapter).filter_by(title="Good").one()
+    assert [ls.title for ls in db.query(Lesson).filter_by(chapter_id=chapter.id)] == ["Good lesson"]
+
+
 @pytest.mark.parametrize("answers", [
     pytest.param([LlmDisabledError("off")], id="model off while reading documents"),
     pytest.param([httpx.ConnectError("refused")], id="service down while reading documents"),
@@ -124,8 +136,10 @@ async def test_one_unreadable_section_does_not_lose_the_others(db, course):
     pytest.param([_topic("A"), _topic("B"), StructuredGenerationError("bad JSON")], id="bad JSON while grouping"),
     pytest.param([_topic("A"), _topic("B"), httpx.ConnectError("refused")], id="service down while grouping"),
     pytest.param([_topic("A"), _topic("B"), {"chapters": []}], id="no chapters"),
-    pytest.param([_topic("A"), _topic("B"), {"chapters": [*_outline("Ok")["chapters"], {"lessons": []}]}],
-                 id="second chapter malformed"),
+    pytest.param([_topic("A"), _topic("B"), _outline("Lost", topic=2)], id="no lesson with sources"),
+    pytest.param([_topic("A"), _topic("B"), {"chapters": [
+        *_outline("Ok")["chapters"], {"lessons": _outline("Untitled")["chapters"][0]["lessons"]},
+    ]}], id="second chapter without a title"),
 ])
 async def test_a_failed_outline_run_ends_and_keeps_the_previous_outline(db, course, answers):
     run = await _generate_outline(db, *answers)

@@ -642,7 +642,8 @@ Document changes invalidate the outline without deleting it. Lessons retain sour
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.
 Affected lessons and chapters are marked stale, reviewers can accept them or regenerate them, and
 human-edited content requires explicit overwrite confirmation. Edits made while a generation run is
-in progress are kept, and a run that fails leaves the existing outline unchanged. Stale lessons block publication,
+in progress are kept, and a run that fails leaves the existing outline unchanged. A lesson that the model bases on no
+existing topic is left out. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
 
 A course has one generation run at a time: a second request is refused until the first run ends.
