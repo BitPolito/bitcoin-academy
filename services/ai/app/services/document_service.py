@@ -178,7 +178,8 @@ def _cited_span(parent: ChunkParent, chunk_id: str) -> tuple[int, int]:
     except (OSError, ValueError):
         cited = ""
     # Splitting a passage changes only its white space: compare without it, in linear time.
-    text = "".join(parent.text.split())
+    # In steps, because split() needs memory for each word, and a passage can have millions.
+    text = "".join("".join(parent.text[i:i + 65536].split()) for i in range(0, len(parent.text), 65536))
     # An added context sentence ends with a blank line.
     for candidate in (cited, cited.partition("\n\n")[2]):
         part = "".join(candidate.split())
