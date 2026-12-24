@@ -199,9 +199,25 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
               {submitting ? 'Submitting…' : 'Submit answers'}
             </button>
           ) : (
-            <button className="btn-ghost" onClick={() => router.push(`/courses/${courseId}/study`)}>
-              ← Back to study
-            </button>
+            <>
+              {!result.passed && (
+                <button
+                  className="btn-primary"
+                  onClick={() => {
+                    setResult(null);
+                    setAnswers({});
+                  }}
+                >
+                  Try again
+                </button>
+              )}
+              <button
+                className="btn-ghost"
+                onClick={() => router.push(`/courses/${courseId}/study`)}
+              >
+                ← Back to study
+              </button>
+            </>
           )}
         </div>
       </ErrorBoundary>

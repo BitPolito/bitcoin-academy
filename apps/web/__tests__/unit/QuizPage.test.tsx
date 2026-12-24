@@ -113,3 +113,30 @@ it('keeps the answers when the session is renewed', async () => {
   expect(await screen.findByRole('button', { name: /submit answers/i })).toBeEnabled();
   expect(loadQuiz).toHaveBeenCalledTimes(1);
 });
+
+it('gives another try after a failed one, and counts it only when it is sent', async () => {
+  const outcome = { total_count: 1, corrections: [] };
+  (submitQuizAttempt as jest.Mock)
+    .mockResolvedValueOnce({ ...outcome, score_pct: 0, passed: false, correct_count: 0 })
+    .mockResolvedValueOnce({ ...outcome, score_pct: 100, passed: true, correct_count: 1 });
+  render(
+    <QuizPage
+      courseId="course-1"
+      kind="Chapter Test"
+      loadQuiz={jest.fn().mockResolvedValue(quiz)}
+    />
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Answer A' }));
+  fireEvent.click(screen.getByRole('button', { name: /submit answers/i }));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /submit answers/i })).toBeDisabled();
+  expect(submitQuizAttempt).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Answer B' }));
+  fireEvent.click(screen.getByRole('button', { name: /submit answers/i }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Passed — 100%');
+  expect(submitQuizAttempt).toHaveBeenLastCalledWith('lesson-quiz', { q1: 'b' }, 'learner-token');
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+});
