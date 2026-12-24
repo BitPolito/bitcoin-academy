@@ -3,7 +3,7 @@ import { withLlmLock, withLlmLockGen } from "./llm-queue.js";
 
 // The only limit on a generation: seconds without a token. It must cover the
 // slowest prompt, because the model is silent while it reads one.
-const STALL_MS = Number(process.env.QVAC_STALL_TIMEOUT || 600) * 1000;
+export const STALL_MS = Number(process.env.QVAC_STALL_TIMEOUT || 600) * 1000;
 
 export class ModelStalledError extends Error {
   constructor() {

@@ -23,13 +23,11 @@ process.env.QVAC_INGEST_DIR = TMP;
 // SDK mock — registered before ingest.js is imported
 // ---------------------------------------------------------------------------
 
-const mockRagIngest = mock.fn(async () => ({
-  processed: [
-    { status: "fulfilled", id: "qvac-id-1" },
-    { status: "fulfilled", id: "qvac-id-2" },
-  ],
-  droppedIndices: [],
-}));
+const mockEmbed = mock.fn(async ({ text }) => ({ embedding: text.map((t) => [t.length]) }));
+const mockSave = mock.fn(async () => [
+  { status: "fulfilled", id: "qvac-id-1" },
+  { status: "fulfilled", id: "qvac-id-2" },
+]);
 const mockRagDeleteWorkspace = mock.fn(async () => {});
 const mockRagReindex = mock.fn(async () => ({ reindexed: true }));
 const mockRagCloseWorkspace = mock.fn(async () => {});
@@ -38,7 +36,8 @@ const mockRagListWorkspaces = mock.fn(async () => [{ name: "WS1", open: false }]
 
 await mock.module("@qvac/sdk", {
   namedExports: {
-    ragIngest: mockRagIngest,
+    embed: mockEmbed,
+    ragSaveEmbeddings: mockSave,
     ragDeleteWorkspace: mockRagDeleteWorkspace,
     ragReindex: mockRagReindex,
     ragCloseWorkspace: mockRagCloseWorkspace,
@@ -86,6 +85,8 @@ function readMeta(workspace) {
   return JSON.parse(readFileSync(join(TMP, `${workspace}_turbovec.json`), "utf-8"));
 }
 
+const savedTexts = () => mockSave.mock.calls[0].arguments[0].documents.map((d) => d.content);
+
 const PARA  = { chunk_type: "paragraph", text: "Bitcoin uses UTXO." };
 const PARA2 = { chunk_type: "paragraph", text: "Proof-of-work secures the chain." };
 const TABLE = { chunk_type: "table",     text: "| Col1 | Col2 |\n| A    | B    |" };
@@ -98,7 +99,8 @@ const MICRO = { chunk_type: "micro",     text: "UTXO." };
 
 describe("ingestFromJsonl", () => {
   beforeEach(() => {
-    mockRagIngest.mock.resetCalls();
+    mockEmbed.mock.resetCalls();
+    mockSave.mock.resetCalls();
     mockRagDeleteWorkspace.mock.resetCalls();
     mockRagReindex.mock.resetCalls();
     mockRagCloseWorkspace.mock.resetCalls();
@@ -109,24 +111,33 @@ describe("ingestFromJsonl", () => {
 
   // --- happy path ---
 
-  it("calls ragIngest with chunk: false (no re-chunking)", async () => {
-    const path = writeJsonl("basic.jsonl", [PARA]);
-    await ingestFromJsonl(path, "WS1");
-    assert.equal(mockRagIngest.mock.calls.length, 1);
-    assert.equal(mockRagIngest.mock.calls[0].arguments[0].chunk, false);
+  it("saves each text with its own embedding", async () => {
+    // More texts than one batch, all of different length.
+    const texts = Array.from({ length: 20 }, (_, i) => "x".repeat(i + 1));
+    await ingestFromJsonl(writeJsonl("basic.jsonl", texts.map((text) => ({ ...PARA, text }))), "WS1");
+    assert.equal(mockSave.mock.calls.length, 1);
+    const { documents } = mockSave.mock.calls[0].arguments[0];
+    assert.deepEqual(documents.map((d) => [d.content, d.embedding]), texts.map((text) => [text, [text.length]]));
+    assert.equal(new Set(documents.map((d) => d.id)).size, 20);
+    assert.ok(documents.every((d) => d.embeddingModelId === "test-emb-id"));
   });
 
-  it("passes the workspace to ragIngest", async () => {
+  it("leaves out a chunk without text", async () => {
+    await ingestFromJsonl(writeJsonl("blank.jsonl", [{ ...PARA, text: " \n" }, PARA2]), "WS1");
+    assert.deepEqual(savedTexts(), [PARA2.text]);
+  });
+
+  it("saves in the workspace", async () => {
     const path = writeJsonl("ws.jsonl", [PARA]);
     await ingestFromJsonl(path, "BTC_2025");
-    assert.equal(mockRagIngest.mock.calls[0].arguments[0].workspace, "BTC_2025");
+    assert.equal(mockSave.mock.calls[0].arguments[0].workspace, "BTC_2025");
   });
 
   it("shares an in-flight result with a retry and queues other documents", async () => {
     const start = Promise.withResolvers();
     const finish = Promise.withResolvers();
-    const result = { processed: [], droppedIndices: [] };
-    mockRagIngest.mock.mockImplementationOnce(async () => {
+    const result = [];
+    mockSave.mock.mockImplementationOnce(async () => {
       start.resolve();
       return finish.promise;
     });
@@ -137,34 +148,34 @@ describe("ingestFromJsonl", () => {
     const retry = ingestFromJsonl(source, "WS1");
     const queued = ingestFromJsonl(other, "WS2");
     await Promise.resolve();
-    assert.equal(mockRagIngest.mock.calls.length, 1);
+    assert.equal(mockSave.mock.calls.length, 1);
     finish.resolve(result);
     assert.equal(await running, result);
     assert.equal(await retry, result);
     await queued;
-    assert.equal(mockRagIngest.mock.calls.length, 2);
-    assert.equal(mockRagIngest.mock.calls[1].arguments[0].workspace, "WS2");
+    assert.equal(mockSave.mock.calls.length, 2);
+    assert.equal(mockSave.mock.calls[1].arguments[0].workspace, "WS2");
   });
 
   it("accepts a retry after an ingest fails", async () => {
-    mockRagIngest.mock.mockImplementationOnce(async () => { throw new Error("failure"); });
+    mockSave.mock.mockImplementationOnce(async () => { throw new Error("failure"); });
     const source = writeJsonl("retry-after-failure.jsonl", [PARA]);
     await assert.rejects(ingestFromJsonl(source, "WS1"), /failure/);
     await ingestFromJsonl(source, "WS1");
-    assert.equal(mockRagIngest.mock.calls.length, 2);
+    assert.equal(mockSave.mock.calls.length, 2);
   });
 
-  it("passes the embedding model id to ragIngest", async () => {
+  it("embeds with the loaded model", async () => {
     const path = writeJsonl("model.jsonl", [PARA]);
     await ingestFromJsonl(path, "WS1");
-    assert.equal(mockRagIngest.mock.calls[0].arguments[0].modelId, "test-emb-id");
+    assert.equal(mockEmbed.mock.calls[0].arguments[0].modelId, "test-emb-id");
   });
 
-  it("returns the ragIngest result with processed array", async () => {
+  it("returns what the SDK stored", async () => {
     const path = writeJsonl("result.jsonl", [PARA]);
     const result = await ingestFromJsonl(path, "WS1");
-    assert.equal(result.processed.length, 2);
-    assert.equal(result.processed[0].status, "fulfilled");
+    assert.equal(result.length, 2);
+    assert.equal(result[0].status, "fulfilled");
   });
 
   // --- filtering ---
@@ -172,28 +183,25 @@ describe("ingestFromJsonl", () => {
   it("indexes paragraph and table chunks — discards section and micro", async () => {
     const path = writeJsonl("mixed.jsonl", [PARA, TABLE, SEC, MICRO]);
     await ingestFromJsonl(path, "WS1");
-    const docs = mockRagIngest.mock.calls[0].arguments[0].documents;
-    assert.deepEqual(docs, [PARA.text, TABLE.text]);
+    assert.deepEqual(savedTexts(), [PARA.text, TABLE.text]);
   });
 
   it("indexes all paragraph chunks when multiple are present", async () => {
     const path = writeJsonl("multi.jsonl", [PARA, SEC, PARA2, MICRO]);
     await ingestFromJsonl(path, "WS1");
-    const docs = mockRagIngest.mock.calls[0].arguments[0].documents;
-    assert.deepEqual(docs, [PARA.text, PARA2.text]);
+    assert.deepEqual(savedTexts(), [PARA.text, PARA2.text]);
   });
 
   it("indexes table chunks alongside paragraphs", async () => {
     const path = writeJsonl("with-table.jsonl", [PARA, TABLE]);
     await ingestFromJsonl(path, "WS1");
-    const docs = mockRagIngest.mock.calls[0].arguments[0].documents;
-    assert.deepEqual(docs, [PARA.text, TABLE.text]);
+    assert.deepEqual(savedTexts(), [PARA.text, TABLE.text]);
   });
 
-  it("skips ragIngest entirely when no indexable chunks are found", async () => {
+  it("saves nothing when no indexable chunks are found", async () => {
     const path = writeJsonl("no-para.jsonl", [SEC, MICRO]);
     await ingestFromJsonl(path, "WS1");
-    assert.equal(mockRagIngest.mock.calls.length, 0);
+    assert.equal(mockSave.mock.calls.length, 0);
   });
 
   // --- rebuild flag ---
@@ -205,14 +213,14 @@ describe("ingestFromJsonl", () => {
     assert.equal(mockRagDeleteWorkspace.mock.calls[0].arguments[0].workspace, "WS1");
   });
 
-  it("calls ragDeleteWorkspace before ragIngest (order matters)", async () => {
+  it("calls ragDeleteWorkspace before saving (order matters)", async () => {
     const callOrder = [];
     mockRagDeleteWorkspace.mock.mockImplementationOnce(async () => {
       callOrder.push("delete");
     });
-    mockRagIngest.mock.mockImplementationOnce(async () => {
+    mockSave.mock.mockImplementationOnce(async () => {
       callOrder.push("ingest");
-      return { processed: [], droppedIndices: [] };
+      return [];
     });
 
     const path = writeJsonl("order.jsonl", [PARA]);
@@ -236,9 +244,9 @@ describe("ingestFromJsonl", () => {
 
   it("rebuilds the vector index after every ingest", async () => {
     let vectorsSaved = false;
-    mockRagIngest.mock.mockImplementationOnce(async () => {
+    mockSave.mock.mockImplementationOnce(async () => {
       vectorsSaved = true;
-      return { processed: [], droppedIndices: [] };
+      return [];
     });
     mockRagReindex.mock.mockImplementationOnce(async () => {
       assert.ok(vectorsSaved);
@@ -278,7 +286,7 @@ describe("ingestFromJsonl", () => {
     const ingest = async () => {
       const status = exists ? "rejected" : "fulfilled";
       exists = open = true;
-      return { processed: [{ status, id: "id-1" }], droppedIndices: [] };
+      return [{ status, id: "id-1" }];
     };
     t.after(() => {
       mockRagListWorkspaces.mock.mockImplementation(async () => [{ name: "WS1", open: false }]);
@@ -288,7 +296,7 @@ describe("ingestFromJsonl", () => {
 
     const path = writeJsonl("rebuild-open.jsonl", [{ ...PARA, id: "chunk-1", doc_id: "doc-1" }]);
     for (let i = 0; i < 2; i++) {
-      mockRagIngest.mock.mockImplementationOnce(ingest);
+      mockSave.mock.mockImplementationOnce(ingest);
       await ingestFromJsonl(path, "WS_OPEN", true);
       assert.equal(readMeta("WS_OPEN")["id-1"]?.chunk_id, "chunk-1");
     }
@@ -299,12 +307,12 @@ describe("ingestFromJsonl", () => {
       const path = writeJsonl("drop-fails.jsonl", [{ ...PARA, id: "chunk-1" }]);
       await ingestFromJsonl(path, "WS1");
       const before = readMeta("WS1");
-      mockRagIngest.mock.resetCalls();
+      mockSave.mock.resetCalls();
       mockRagListWorkspaces.mock.mockImplementationOnce(async () => [{ name: "WS1", open }]);
       drop.mock.mockImplementationOnce(async () => { throw new Error("disk failure"); });
 
       await assert.rejects(ingestFromJsonl(path, "WS1", true), /disk failure/);
-      assert.equal(mockRagIngest.mock.calls.length, 0);
+      assert.equal(mockSave.mock.calls.length, 0);
       assert.deepEqual(readMeta("WS1"), before);
     });
   }
@@ -340,9 +348,9 @@ describe("ingestFromJsonl", () => {
 
   // --- recovery after an embedding failure ---
 
-  it("reloads the embedding model and rethrows when ragIngest fails", async () => {
+  it("reloads the embedding model and rethrows when an embedding fails", async () => {
     mockReloadEmbeddingModel.mock.resetCalls();
-    mockRagIngest.mock.mockImplementationOnce(async () => {
+    mockEmbed.mock.mockImplementationOnce(async () => {
       throw new Error("context overflow");
     });
 
@@ -352,7 +360,7 @@ describe("ingestFromJsonl", () => {
   });
 
   it("rethrows the ingest error even when the reload fails", async () => {
-    mockRagIngest.mock.mockImplementationOnce(async () => {
+    mockEmbed.mock.mockImplementationOnce(async () => {
       throw new Error("context overflow");
     });
     mockReloadEmbeddingModel.mock.mockImplementationOnce(async () => {
@@ -363,7 +371,7 @@ describe("ingestFromJsonl", () => {
     await assert.rejects(() => ingestFromJsonl(path, "WS1"), /context overflow/);
   });
 
-  it("does not reload the model when ragIngest succeeds", async () => {
+  it("does not reload the model when the ingest succeeds", async () => {
     mockReloadEmbeddingModel.mock.resetCalls();
     const path = writeJsonl("ok.jsonl", [PARA]);
     await ingestFromJsonl(path, "WS1");
@@ -384,10 +392,10 @@ describe("deleteDocument", () => {
     mockRagDeleteEmbeddings.mock.mockImplementation(async ({ ids }) => ids.forEach((id) => vectors.delete(id)));
     // Same rules as the SDK: a text is stored once, and the results list texts
     // repeated in the batch, then texts already stored, then new ones.
-    mockRagIngest.mock.mockImplementation(async ({ documents }) => {
+    mockSave.mock.mockImplementation(async ({ documents }) => {
       const repeated = [], stored = [], added = [];
       const batch = new Map();
-      for (const text of documents) {
+      for (const { content: text } of documents) {
         if (batch.has(text)) { repeated.push({ status: "rejected", id: batch.get(text) }); continue; }
         const existing = [...vectors].find(([, t]) => t === text)?.[0];
         const id = existing ?? `v${nextId++}`;
@@ -396,7 +404,7 @@ describe("deleteDocument", () => {
         else added.push({ status: "fulfilled", id, text });
       }
       for (const { id, text } of added) vectors.set(id, text);
-      return { processed: [...repeated, ...stored, ...added], droppedIndices: [] };
+      return [...repeated, ...stored, ...added];
     });
   });
 

@@ -54,7 +54,7 @@ await mock.module("@qvac/sdk", {
     close: mock.fn(),
     embed: mock.fn(),
     ragSearch: async () => [{ id: "1", content: "Blocks are linked.", score: 0.9 }],
-    ragIngest: mock.fn(),
+    ragSaveEmbeddings: mock.fn(),
     ragDeleteWorkspace: mock.fn(),
     ragCloseWorkspace: mock.fn(),
     ragDeleteEmbeddings: mock.fn(),
