@@ -243,7 +243,8 @@ async def stream_answer(
     Yields raw token strings.  Ends with a special "\x00CITATIONS\x00<json>"
     sentinel so the client can render citations after streaming completes.
     Falls back to buffered /generate when QVAC /stream fails before the first token;
-    after it, ends with INTERRUPTED and caches nothing.
+    after it, ends with INTERRUPTED and caches nothing. A failure without any text to
+    show is one "[ERROR] ..." token.
     Serves cached answer as a single burst when a near-duplicate query hits the cache.
     """
     import json as _json  # noqa: PLC0415
@@ -263,7 +264,7 @@ async def stream_answer(
         context_blocks, citations = await _retrieve_and_rank(question, course_id, retrieval_query)
     except httpx.HTTPError as exc:
         logger.warning("QVAC /retrieve unavailable (%s)", exc)
-        yield _MODELS_NOT_READY_ANSWER if qvac_router.models_not_ready(exc) else _RETRIEVAL_DOWN_ANSWER
+        yield "[ERROR] " + (_MODELS_NOT_READY_ANSWER if qvac_router.models_not_ready(exc) else _RETRIEVAL_DOWN_ANSWER)
         return
 
     best_passage = context_blocks[0]["text"] if context_blocks else ""
@@ -338,14 +339,13 @@ async def stream_answer(
         except httpx.HTTPError as exc2:
             logger.warning("QVAC /generate also failed (%s)", exc2)
             if qvac_router.models_not_ready(exc2):
-                yield _MODELS_NOT_READY_ANSWER
+                yield "[ERROR] " + _MODELS_NOT_READY_ANSWER
                 return
-            if best_passage:
-                snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
-                token = f"The answer could not be generated. Most relevant passage:\n\n{snippet}"
-            else:
-                token = "No answer is available."
-            yield token
+            if not best_passage:
+                yield "[ERROR] The answer could not be generated."
+                return
+            snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
+            yield f"The answer could not be generated. Most relevant passage:\n\n{snippet}"
             accumulated.clear()  # a failure is not an answer to keep
 
     full_answer = "".join(accumulated)

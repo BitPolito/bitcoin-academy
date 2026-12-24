@@ -110,7 +110,7 @@ async def chat(
         "Same retrieval pipeline as /chat but returns a Server-Sent Events stream. "
         "Each event is 'data: <token>\\n\\n'. A final 'data: [CITATIONS]<json>\\n\\n' "
         "event delivers citation metadata after all tokens. Ends with 'data: [DONE]\\n\\n'. "
-        "An answer that stops half way ends with an '[ERROR] <message>' frame and then [DONE]."
+        "An answer that fails or stops half way ends with an '[ERROR] <message>' frame and then [DONE]."
     ),
 )
 @limiter.limit("20/minute")

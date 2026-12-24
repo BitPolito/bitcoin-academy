@@ -412,8 +412,24 @@ async def test_chat_stream_reports_retrieval_failure_and_stops():
                        new=AsyncMock(side_effect=httpx.ConnectError("refused"))):
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
+    # Marked as an error, so that the page offers Retry.
     assert len(chunks) == 1
-    assert "search service is not available" in chunks[0]
+    assert chunks[0].startswith("[ERROR] ") and "search service is not available" in chunks[0]
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_without_model_and_passages_ends_with_an_error():
+    with patch("app.services.cache_service.get_cached", return_value=None), \
+         patch("app.services.cache_service.set_cached") as cache, \
+         patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
+         patch.object(chat_service, "_retrieve_and_rank", new=AsyncMock(return_value=([], []))), \
+         patch.object(chat_service, "_client") as mock_client:
+        mock_client.stream = _FakeStreamContext(connect_error=httpx.ConnectError("stream down"))
+        mock_client.post = AsyncMock(side_effect=httpx.ConnectError("down"))
+        chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
+
+    assert chunks == ["[ERROR] The answer could not be generated."]
+    cache.assert_not_called()
 
 
 @pytest.mark.asyncio

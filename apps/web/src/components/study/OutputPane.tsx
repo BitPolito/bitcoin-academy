@@ -454,7 +454,7 @@ export function OutputPane({
             : m
         )
       );
-      showToast(isRateLimit(err) ? errMsg : 'Connection lost — try again.', 'warn');
+      showToast(errMsg || 'Could not complete response.', 'warn');
     } finally {
       setLoading(false);
     }

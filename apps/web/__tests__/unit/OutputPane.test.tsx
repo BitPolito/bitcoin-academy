@@ -736,12 +736,12 @@ describe('OutputPane', () => {
         .mockRejectedValueOnce(new Error('Network error'))
         .mockImplementationOnce(async (_c, _m, onToken) => onToken('A chain of blocks.'));
       const user = await ask('What is Bitcoin?');
-      expect(await screen.findByRole('alert')).toHaveTextContent('Connection lost');
+      expect(await screen.findByRole('alert')).toHaveTextContent('Network error');
       await user.click(screen.getByRole('button', { name: /retry/i }));
 
       expect(await screen.findByText('A chain of blocks.')).toBeInTheDocument();
       expect(screen.getAllByText('What is Bitcoin?')).toHaveLength(1);
-      expect(screen.queryByText(/network error/i)).not.toBeInTheDocument();
+      expect(screen.queryByText('⚠ Network error')).not.toBeInTheDocument();
       expect(mockSend.mock.calls[1][1]).toBe('What is Bitcoin?');
       expect(mockSend.mock.calls[1][5]).toEqual([]);
       expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
