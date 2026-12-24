@@ -355,7 +355,9 @@ that the service itself is gone.
 
 The embedding model takes one job at a time too. Searches and ingests share its queue, and an ingest
 gives the model back after every 8 texts, so a search made meanwhile waits for one batch and not for
-the whole document. Saving the vectors of a large document can still hold a search for a few seconds.
+the whole document. At the end the index of
+the course is rebuilt, and a search waits for that too: about 2 seconds for 1,500 texts and 10 for
+8,000.
 
 When the caller of a generation route disconnects, the service cancels that run, or drops it if it
 is still queued, so the model is free for the next request.
