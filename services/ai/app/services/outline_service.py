@@ -28,7 +28,7 @@ from app.db.models import (
     GenerationRunStatus,
     Lesson,
 )
-from app.services.generation_run_service import ends_run
+from app.services.generation_run_service import ends_run, failure_message
 from app.services.generation_run_service import update_run as _update_run
 from app.services.qvac_structured import (
     LlmDisabledError,
@@ -428,11 +428,11 @@ async def generate_outline(
                 "outline map: doc %s → %d candidates", doc.id, len(candidates)
             )
         except LlmDisabledError as exc:
-            _update_run(run, db, GenerationRunStatus.ERROR, error=f"LLM disabled: {exc}")
+            _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
             return
         except Exception as exc:
             logger.exception("outline map: unexpected error for doc %s", doc.id)
-            _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
+            _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
             return
 
     if not all_candidates:
@@ -455,17 +455,18 @@ async def generate_outline(
     try:
         outline = await _reduce(candidates)
     except LlmDisabledError as exc:
-        _update_run(run, db, GenerationRunStatus.ERROR, error=f"LLM disabled: {exc}")
+        _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
         return
     except StructuredGenerationError as exc:
+        logger.warning("outline reduce: failed after retries (%s)", exc)
         _update_run(
             run, db, GenerationRunStatus.ERROR,
-            error=f"Reduce failed after retries: {exc}",
+            error="The model could not group the topics into chapters. Start it again.",
         )
         return
     except Exception as exc:
         logger.exception("outline reduce: unexpected error")
-        _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
+        _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
         return
 
     # The model sometimes cites a topic that does not exist. A lesson left without
@@ -506,7 +507,7 @@ async def generate_outline(
         _persist_outline(course_id, outline, candidates, db)
     except Exception as exc:
         logger.exception("outline persist: DB write failed")
-        _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
+        _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
         return
 
     warning = (

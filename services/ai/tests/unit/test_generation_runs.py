@@ -419,6 +419,22 @@ async def test_a_failed_content_run_ends_and_keeps_finished_lessons(db, course, 
     assert db.get(Lesson, "l2").content == ""
 
 
+@pytest.mark.parametrize("error, message", [
+    (httpx.ConnectError("All connection attempts failed"), "not reachable"),
+    (httpx.HTTPStatusError(
+        "http://qvac:3001 answered 503", request=httpx.Request("POST", "http://qvac:3001"),
+        response=httpx.Response(503, json={"code": "MODELS_NOT_READY"}),
+    ), "not ready yet"),
+    (LlmDisabledError("QVAC_LLM_ENABLED=false"), "turned off"),
+    (RuntimeError("list index out of range"), "Something went wrong"),
+])
+async def test_a_failed_run_says_why_in_plain_words(db, course, error, message):
+    for run in (await _generate_content(db, error), await _generate_outline(db, error)):
+        assert run.status == GenerationRunStatus.ERROR
+        assert message in run.error_message
+        assert str(error) not in run.error_message
+
+
 async def test_a_content_run_without_lessons_reports_it(db, course):
     run = await _generate_content(db, lesson_ids=["missing"])
     assert run.status == GenerationRunStatus.ERROR
