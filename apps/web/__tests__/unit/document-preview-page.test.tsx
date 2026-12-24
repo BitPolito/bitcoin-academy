@@ -7,10 +7,11 @@ import DocumentPreviewPage from '@/app/courses/[courseId]/documents/[documentId]
 import { getDocumentPreviewView } from '@/lib/api/documents';
 
 const push = jest.fn();
+const replace = jest.fn();
 let query = '';
 jest.mock('next/navigation', () => ({
   useParams: () => ({ courseId: 'c1', documentId: 'd1' }),
-  useRouter: () => ({ push }),
+  useRouter: () => ({ push, replace }),
   useSearchParams: () => new URLSearchParams(query),
 }));
 jest.mock('next-auth/react', () => ({ useSession: jest.fn() }));
@@ -32,6 +33,12 @@ const preview = (over = {}) => ({
   chunkCount: 3,
   sections: null,
   sampleChunks: [chunk(1, 'Keys'), chunk(2, 'Keys'), chunk(3, 'Blocks & fees')],
+  firstPassage: 0,
+  passageCount: null,
+  outline: [
+    { title: 'Keys', position: 0 },
+    { title: 'Blocks & fees', position: 2 },
+  ],
   ...over,
 });
 const position = () => screen.getByText(/^\d+ \/ \d+$/).textContent;
@@ -101,6 +108,104 @@ describe('text documents', () => {
   });
 });
 
+describe('a citation', () => {
+  const cited = (text: string, cited_text: string) => ({ ...chunk(0, null), text, cited_text });
+
+  it('opens with the cited words marked and in view', async () => {
+    query = 'page=1&chunk=d1_p0061_c0002';
+    mockPreview.mockResolvedValue(
+      preview({
+        sampleChunks: [chunk(1, 'Keys'), cited('Before. The cited words. After.', 'The cited words.')],
+        firstPassage: 60,
+        passageCount: 62,
+      })
+    );
+    render(<DocumentPreviewPage />);
+    const mark = await screen.findByLabelText('Cited passage');
+    expect(mark).toHaveTextContent('The cited words.');
+    expect(mark.parentElement).toHaveTextContent('Before. The cited words. After.');
+    expect(position()).toBe('62 / 62');
+    const scrolled = (window.HTMLElement.prototype.scrollIntoView as jest.Mock).mock.contexts;
+    expect(scrolled.at(-1)).toBe(mark);
+    expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', {
+      page: 1,
+      chunk: 'd1_p0061_c0002',
+      position: 0,
+    });
+  });
+
+  it('moves to a second citation of the same document', async () => {
+    query = 'chunk=a';
+    mockPreview.mockImplementation((_id, _token, { chunk: id }) =>
+      Promise.resolve(preview({ sampleChunks: [cited('First part. Second part.', id === 'a' ? 'First part.' : 'Second part.')] }))
+    );
+    const { rerender } = render(<DocumentPreviewPage />);
+    expect(await screen.findByLabelText('Cited passage')).toHaveTextContent('First part.');
+    query = 'chunk=b';
+    rerender(<DocumentPreviewPage />);
+    await waitFor(() =>
+      expect(screen.getByLabelText('Cited passage')).toHaveTextContent('Second part.')
+    );
+  });
+
+  it('opens the text of a PDF when the link names a passage and no page', async () => {
+    query = 'chunk=d1_p0001';
+    mockPreview.mockResolvedValue(
+      preview({ filename: 'Book.pdf', sampleChunks: [cited('Mining rewards', 'Mining rewards')] })
+    );
+    render(<DocumentPreviewPage />);
+    expect(await screen.findByLabelText('Cited passage')).toHaveTextContent('Mining rewards');
+  });
+
+  it('opens the start of the document when the passage no longer exists', async () => {
+    query = 'chunk=gone';
+    render(<DocumentPreviewPage />);
+    expect((await screen.findAllByText('Text 1')).length).toBeGreaterThan(0);
+    expect(position()).toBe('1 / 3');
+    expect(screen.queryByLabelText('Cited passage')).not.toBeInTheDocument();
+  });
+});
+
+describe('a long document', () => {
+  const group = (first: number) =>
+    preview({
+      sampleChunks: [chunk(first + 1, null), chunk(first + 2, null)],
+      firstPassage: first,
+      passageCount: 5,
+      outline: [
+        { title: 'Keys', position: 0 },
+        { title: 'Fees', position: 4 },
+      ],
+    });
+  const target = () => replace.mock.lastCall?.[0];
+
+  it('reads on past the passages that were sent', async () => {
+    query = 'position=2';
+    mockPreview.mockResolvedValue(group(2));
+    render(<DocumentPreviewPage />);
+    expect(await screen.findByText('3 / 5')).toBeInTheDocument();
+    expect(screen.getByText('5 chunks')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next text →' }));
+    expect(target()).toBe('/courses/c1/documents/d1/preview?position=4');
+    fireEvent.click(screen.getByRole('button', { name: '← Previous text' }));
+    expect(target()).toBe('/courses/c1/documents/d1/preview?position=1');
+    fireEvent.click(screen.getByRole('button', { name: 'Fees' }));
+    expect(target()).toBe('/courses/c1/documents/d1/preview?position=4');
+    fireEvent.click(screen.getByLabelText('Previous chunk'));
+    expect(target()).toBe('/courses/c1/documents/d1/preview?position=1');
+  });
+
+  it('keeps the place in the text when the session is renewed', async () => {
+    const { rerender } = render(<DocumentPreviewPage />);
+    fireEvent.click(await screen.findByLabelText('Next chunk'));
+    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'new' } } });
+    rerender(<DocumentPreviewPage />);
+    await waitFor(() => expect(position()).toBe('2 / 3'));
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('PDF documents', () => {
   beforeEach(() => mockPreview.mockResolvedValue(preview({ filename: 'Book.PDF', pageCount: 9 })));
 
@@ -130,7 +235,7 @@ describe('PDF documents', () => {
     );
     render(<DocumentPreviewPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Chunks' }));
-    expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', 40);
+    expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', { page: 40, position: 0 });
     expect(position()).toBe('1 / 2');
   });
 
@@ -148,7 +253,7 @@ describe('PDF documents', () => {
       query = value;
       render(<DocumentPreviewPage />);
       expect(await screen.findByText('PDF d1 page 1')).toBeInTheDocument();
-      expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', undefined);
+      expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', { page: undefined, position: 0 });
     }
   );
 });
@@ -166,7 +271,7 @@ it.each(['slide=7', 'page=7'])('asks the server for the cited slide (%s)', async
   );
   render(<DocumentPreviewPage />);
   expect((await screen.findAllByText('Slide 7')).length).toBeGreaterThan(0);
-  expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', 7);
+  expect(mockPreview).toHaveBeenCalledWith('d1', 'tok', { page: 7, position: 0 });
   await waitFor(() => expect(position()).toBe('1 / 2'));
 });
 

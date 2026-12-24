@@ -80,5 +80,8 @@ export function toDocumentPreviewView(item: ApiDocumentPreview): DocumentPreview
     chunkCount: item.chunk_count,
     sections: item.sections,
     sampleChunks: item.sample_chunks,
+    firstPassage: item.first_passage,
+    passageCount: item.passage_count,
+    outline: item.outline,
   };
 }
