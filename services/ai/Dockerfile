@@ -14,6 +14,9 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.11.14,source=/uv,target=/bin/uv \
 RUN pip install --no-cache-dir --no-deps --constraint /tmp/locked.txt \
     --index-url https://download.pytorch.org/whl/cpu torch
 RUN pip install --no-cache-dir --constraint /tmp/locked.txt .
+# The models that order the passages. Without them here, the first question would
+# download them and block its worker meanwhile.
+RUN python -c "from app.services import reranker as r; assert r._get_flashrank() and r._get_mmr_emb()"
 
 COPY . .
 
