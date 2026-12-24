@@ -120,7 +120,7 @@ async def test_chat_says_the_models_are_not_ready_and_caches_nothing(stream, sta
         else:
             text = (await chat_service.answer("What is Bitcoin?", "c1")).answer
 
-    assert text == chat_service._MODELS_NOT_READY_ANSWER
+    assert text == ("[ERROR] " if stream else "") + chat_service._MODELS_NOT_READY_ANSWER
     cache.assert_not_called()
 
 

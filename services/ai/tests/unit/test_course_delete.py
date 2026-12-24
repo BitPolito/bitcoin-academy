@@ -4,6 +4,7 @@ Covers: quizzes (lesson/course/chapter-test scoped), attempts, chapters,
 lessons, generation runs, progress, certificate revocation (not deletion),
 and document cleanup (chunk_parent + file removal).
 """
+import json
 import uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -53,7 +54,7 @@ def _make_db():
     # Reject orphan rows, as Postgres does in production.
     with engine.connect() as connection:
         connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-    Session = sessionmaker(bind=engine)
+    Session = sessionmaker(bind=engine, autoflush=False)  # like the application
     return Session()
 
 
@@ -83,7 +84,8 @@ def _full_course(db):
     chapter = Chapter(id=str(uuid.uuid4()), course_id=course.id, title="Ch1", order_index=0)
     db.add(chapter)
     db.flush()
-    lesson = Lesson(id=str(uuid.uuid4()), chapter_id=chapter.id, title="L1", content="c", order_index=0)
+    lesson = Lesson(id=str(uuid.uuid4()), chapter_id=chapter.id, title="L1", content="c", order_index=0,
+                    source_refs_json=json.dumps([chunk.id]))
     db.add(lesson)
     db.flush()
 

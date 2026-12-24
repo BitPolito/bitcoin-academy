@@ -74,7 +74,7 @@ def create_document(
 
 def reset_status(db: Session, document_id: str) -> Optional[CourseDocument]:
     """Reset a failed document to pending so the pipeline can retry it."""
-    doc = document_repo.get_by_id(db, document_id)
+    doc = document_repo.get_locked(db, document_id)
     if doc is None:
         return None
     from app.services.outline_staleness_service import mark_document_changed
@@ -143,7 +143,7 @@ def delete_document(db: Session, document_id: str, commit: bool = True) -> bool:
     rolls back everything. That caller must call remove_document_artifacts and
     invalidate the course cache after its own commit.
     """
-    doc = document_repo.get_by_id(db, document_id)
+    doc = document_repo.get_locked(db, document_id)
     if doc is None:
         return False
     course_id = doc.course_id

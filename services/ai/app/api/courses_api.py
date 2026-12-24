@@ -3,6 +3,7 @@ from typing import List
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -201,7 +202,7 @@ async def reindex_course(
         if not file_path.exists():
             skipped += 1
             continue
-        document_service.reset_status(db, doc.id)
+        await run_in_threadpool(document_service.reset_status, db, doc.id)  # it can wait for a run
         await enqueue_or_run(
             request,
             background_tasks,
