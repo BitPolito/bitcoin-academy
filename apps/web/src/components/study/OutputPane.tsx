@@ -396,8 +396,9 @@ export function OutputPane({
     const trimFailedPair = opts?.trimFailedPair ?? false;
     const signal = leftRef.current?.signal;
 
-    // Build history from current messages (exclude the failed pair when retrying).
-    const baseMessages = trimFailedPair ? messages.slice(0, -2) : messages;
+    // Build history from current messages, without failed answers and their questions.
+    const isFailed = (m?: Message) => m?.role === 'assistant' && m.state === 'failed';
+    const baseMessages = messages.filter((m, i) => !isFailed(m) && !(m.role === 'user' && isFailed(messages[i + 1])));
     const history: HistoryEntry[] = baseMessages
       .filter((m): m is ChatMessage => m.role === 'user' || m.role === 'assistant')
       .map((m) => ({
@@ -464,7 +465,7 @@ export function OutputPane({
             : m
         )
       );
-      showToast(isRateLimit(err) ? errMsg : 'Connection lost — try again.', 'warn');
+      showToast(errMsg || 'Could not complete response.', 'warn');
     } finally {
       setLoading(false);
     }

@@ -446,6 +446,26 @@ def test_patch_outline_deletes_lesson(client, db, auth_headers):
     assert db.query(Chapter).filter(Chapter.id == chapter.id).first() is not None
 
 
+@pytest.mark.integration
+def test_patch_outline_deletes_two_lessons_of_a_chapter(client, db, auth_headers):
+    """Deleting the first renumbers the second, which is deleted too."""
+    course, _ = make_course_with_lessons(db)
+    chapter, lesson = _make_draft_chapter(db, course.id)
+    db.add(Lesson(id=str(uuid.uuid4()), chapter_id=chapter.id, title="Second", content="c", order_index=1))
+    db.commit()
+    ids = [row.id for row in db.query(Lesson.id).filter_by(chapter_id=chapter.id)]
+
+    resp = client.patch(
+        f"/api/courses/{course.id}/outline",
+        headers=auth_headers,
+        json={"chapters": [{"id": chapter.id, "lessons": [{"id": i, "delete": True} for i in ids]}]},
+    )
+
+    assert len(ids) == 2
+    assert resp.status_code == 200
+    assert db.query(Lesson).filter_by(chapter_id=chapter.id).count() == 0
+
+
 # ---------------------------------------------------------------------------
 # GET /api/generation-runs/{run_id}
 # ---------------------------------------------------------------------------

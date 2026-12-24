@@ -243,7 +243,8 @@ async def retry_document(
             detail="Upload file not found on disk. Please re-upload the document.",
         )
 
-    document_service.reset_status(db, document_id)
+    # In a thread: it can wait for a run that is saving the same document.
+    await run_in_threadpool(document_service.reset_status, db, document_id)
 
     await enqueue_or_run(
         request,

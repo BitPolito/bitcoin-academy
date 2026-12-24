@@ -329,8 +329,8 @@ loaded. A failed load is logged, reported as `failed` and retried every 30 secon
 
 The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`, `failed` or
 `unreachable`. Study requests that need a model that is not ready return HTTP 503 with
-`MODELS_NOT_READY` (an `[ERROR]` frame when streaming), chat answers with a message to that effect,
-and neither is cached. A document ingested in the meantime is marked `qvac_pending`. The study page
+`MODELS_NOT_READY` and chat answers with a message to that effect. When streaming, both send it as an
+`[ERROR]` frame, so that the page offers "Retry". None is cached. A document ingested in the meantime is marked `qvac_pending`. The study page
 polls this endpoint every 30 seconds and shows a different banner for loading, failed and
 unreachable, which clears when the models are ready.
 

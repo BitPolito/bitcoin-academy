@@ -54,6 +54,7 @@ def delete_lessons_cascade(db: Session, lesson_ids: List[str]) -> None:
 
     if not lesson_ids:
         return
+    db.flush()  # a change that waits in the session cannot be written after the deletion
 
     delete_quizzes_cascade(
         db, [row.id for row in db.query(Quiz.id).filter(Quiz.lesson_id.in_(lesson_ids)).all()]

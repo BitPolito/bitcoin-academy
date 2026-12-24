@@ -82,8 +82,10 @@ def delete_course(db: Session, course_id: str) -> Optional[Dict[str, int]]:
         return None
 
     document_ids = [doc.id for doc in document_repo.list_by_course(db, course_id)]
-    for document_id in document_ids:
+    for document_id in sorted(document_ids):  # two deletions lock the documents in the same order
         document_service.delete_document(db, document_id, commit=False)
+    # Deleting a document marks its lessons as stale: write that before they are deleted too.
+    db.flush()
 
     counts = course_repo.delete_course_cascade(db, course_id)
     if counts is None:

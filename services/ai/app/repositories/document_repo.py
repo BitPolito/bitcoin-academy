@@ -80,6 +80,14 @@ def get_by_id(db: Session, document_id: str) -> Optional[CourseDocument]:
     return db.query(CourseDocument).filter(CourseDocument.id == document_id).first()
 
 
+def get_locked(db: Session, document_id: str) -> Optional[CourseDocument]:
+    """The document, locked until the transaction ends.
+
+    Before any other write for it, as in the pipeline, so that the two cannot deadlock.
+    """
+    return db.query(CourseDocument).filter(CourseDocument.id == document_id).with_for_update().first()
+
+
 def existing_ids(db: Session, document_ids: set[str]) -> set[str]:
     rows = db.query(CourseDocument.id).filter(CourseDocument.id.in_(document_ids)).all()
     return {row.id for row in rows}
