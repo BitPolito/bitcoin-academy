@@ -120,3 +120,12 @@ it('asks for a new link instead of a password when the link has no token', () =>
     '/forgot-password'
   );
 });
+
+it.each([
+  ['account', AccountPage, 2],
+  ['forgot password', ForgotPasswordPage, 1],
+])('sends the %s forms with POST', (_name, Page, count) => {
+  render(<Page />);
+  const forms = [...document.forms];
+  expect(forms.map((form) => form.method)).toEqual(Array(count).fill('post'));
+});

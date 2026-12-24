@@ -105,7 +105,7 @@ function LoginForm() {
         </div>
       )}
 
-      <form className="space-y-5" onSubmit={handleSubmit} noValidate>
+      <form className="space-y-5" method="post" onSubmit={handleSubmit} noValidate>
         <div>
           <label htmlFor="email" className={labelClass}>
             Email address

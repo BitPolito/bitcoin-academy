@@ -64,6 +64,11 @@ describe('LoginPage', () => {
     });
   });
 
+  it('sends the form with POST', () => {
+    render(<LoginPage />);
+    expect(document.forms[0].method).toBe('post');
+  });
+
   describe('Validation', () => {
     it('keeps a border around a field with an error', () => {
       const style = document.createElement('style');

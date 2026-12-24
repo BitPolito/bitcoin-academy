@@ -60,6 +60,11 @@ describe('SignupPage', () => {
     });
   });
 
+  it('sends the form with POST', () => {
+    render(<SignupPage />);
+    expect(document.forms[0].method).toBe('post');
+  });
+
   describe('Validation', () => {
     it('shows error when email is empty', async () => {
       render(<SignupPage />);
