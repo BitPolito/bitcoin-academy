@@ -474,10 +474,18 @@ async def generate_outline(
         _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
         return
 
-    if not outline.get("chapters"):
+    # The model sometimes cites a topic that does not exist. A lesson left without
+    # sources could never be generated.
+    for chapter in outline.get("chapters", []):
+        chapter["lessons"] = [
+            lesson for lesson in chapter.get("lessons", [])
+            if any(0 <= i < len(candidates) for i in lesson.get("candidate_indices", []))
+        ]
+    outline["chapters"] = [ch for ch in outline.get("chapters", []) if ch["lessons"]]
+    if not outline["chapters"]:
         _update_run(
             run, db, GenerationRunStatus.ERROR,
-            error="The model returned no chapters. The previous outline was kept.",
+            error="The model returned no usable chapters. The previous outline was kept.",
         )
         return
 

@@ -132,6 +132,12 @@ compression and the context token budget stay in the chat layer. For `compare` a
 question that names two sides ("A vs B", "difference between A and B") gives one search for each
 side, and each side gets half of the evidence budget.
 
+QVAC keeps the vectors in a TurboVec index (`workers/qvac-service/qvac.config.json`), which gives the
+same results every time the same documents are ingested. The index `@qvac/rag` uses without this
+setting searches 3 groups of vectors out of 16, formed from a random start. The old index
+of a course is not used after the change and is deleted at the first ingest or deletion, so keyword
+search works alone until "Reindex all".
+
 The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
 change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
 one, so courses need no reindex.
@@ -635,7 +641,8 @@ Document changes invalidate the outline without deleting it. Lessons retain sour
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.
 Affected lessons and chapters are marked stale, reviewers can accept them or regenerate them, and
 human-edited content requires explicit overwrite confirmation. Edits made while a generation run is
-in progress are kept, and a run that fails leaves the existing outline unchanged. Stale lessons block publication,
+in progress are kept, and a run that fails leaves the existing outline unchanged. A lesson that the model bases on no
+existing topic is left out. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
 
 A course has one generation run at a time: a second request is refused until the first run ends.
