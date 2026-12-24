@@ -30,6 +30,8 @@ jest.mock('next/navigation', () => ({
   useSearchParams: jest.fn(() => ({ get: jest.fn().mockReturnValue(null) })),
 }));
 
+jest.mock('@/lib/openPage', () => ({ openPage: jest.fn() }));
+
 jest.mock('@/lib/services/courses', () => ({
   getCourse: jest.fn(),
   getCourseLessons: jest.fn(),
@@ -65,6 +67,7 @@ import { getCourse, getCourseLessons } from '@/lib/services/courses';
 import { getCourseProgress, markLessonComplete } from '@/lib/services/progress';
 import { getMyCertificates, issueCertificate } from '@/lib/services/certificates';
 import { ToastProvider } from '@/components/ui/Toast';
+import { openPage } from '@/lib/openPage';
 import { getDocuments } from '@/lib/services/documents';
 import { getDocumentPreviewView, getDocumentListRows } from '@/lib/api/documents';
 import { sendChatMessageStream } from '@/lib/services/chat';
@@ -183,6 +186,117 @@ describe('Study Flow Integration', () => {
     });
   });
 
+  describe('when something fails', () => {
+    it('shows an error with Retry, and not an empty course, while the API is stopped', async () => {
+      (getCourse as jest.Mock).mockRejectedValueOnce(new Error('The service cannot be reached.'));
+      render(<StudyPage />);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('The service cannot be reached.');
+      expect(screen.queryByText('No documents indexed yet')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+      expect(await screen.findByText('Bitcoin Fundamentals')).toBeInTheDocument();
+      expect(screen.queryByText('This course could not be loaded.')).not.toBeInTheDocument();
+    });
+
+    it('keeps the course on the screen when a later load fails', async () => {
+      const { rerender } = render(<StudyPage />);
+      await screen.findByText('Bitcoin Fundamentals');
+      (getCourse as jest.Mock).mockRejectedValue(new Error('The service cannot be reached.'));
+      (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'renewed-token' } } });
+      rerender(<StudyPage />);
+
+      await waitFor(() => expect(getCourse).toHaveBeenCalledTimes(2));
+      await act(async () => {});
+      expect(screen.getByText('Bitcoin Fundamentals')).toBeInTheDocument();
+    });
+
+    it('tells the student that a lesson was not marked as complete', async () => {
+      (markLessonComplete as jest.Mock).mockRejectedValue(new Error('The service cannot be reached.'));
+      render(<ToastProvider><StudyPage /></ToastProvider>);
+      fireEvent.click(await screen.findByRole('button', { name: /mark as complete/i }));
+
+      expect(
+        await screen.findByText('The lesson was not marked as complete. The service cannot be reached.'),
+      ).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /mark as complete/i })).toBeInTheDocument();
+    });
+  });
+
+  describe('signed out in another tab', () => {
+    const originalFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = originalFetch;
+      window.history.replaceState(null, '', '/');
+    });
+
+    async function loseSession(answer: () => Promise<unknown>) {
+      window.history.replaceState(null, '', '/courses/course-123/study?q=Blocks&action=quiz');
+      const { rerender } = render(<StudyPage />);
+      await screen.findByText('Bitcoin Fundamentals');
+      global.fetch = jest.fn((url) =>
+        url === '/api/auth/session' ? answer() : Promise.reject(new Error('offline')),
+      ) as jest.Mock;
+      (useSession as jest.Mock).mockReturnValue({ data: null, status: 'unauthenticated' });
+      rerender(<StudyPage />);
+      await act(async () => {});
+    }
+
+    it('asks to sign in and then comes back to this address', async () => {
+      await loseSession(async () => ({ ok: true, json: async () => ({}) }));
+      expect(openPage).toHaveBeenCalledWith(
+        '/login?callbackUrl=%2Fcourses%2Fcourse-123%2Fstudy%3Fq%3DBlocks%26action%3Dquiz',
+      );
+    });
+
+    it('does not ask to sign in when only the connection was lost, and recovers', async () => {
+      const answer = jest.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await loseSession(answer);
+      expect(openPage).not.toHaveBeenCalled();
+
+      answer.mockResolvedValue({ ok: true, json: async () => ({ user: { id: 'user-1' } }) });
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      expect(openPage).toHaveBeenCalledWith('/courses/course-123/study?q=Blocks&action=quiz');
+    });
+  });
+
+  it('asks the server again when the student returns to the tab', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    (useSession as jest.Mock).mockReturnValue({ data: null, status: 'unauthenticated' });
+    render(<StudyPage />);
+    await act(async () => {});
+    expect(openPage).not.toHaveBeenCalled();
+
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({}) });
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(openPage).toHaveBeenCalledWith(expect.stringMatching(/^\/login\?callbackUrl=/));
+    global.fetch = originalFetch;
+  });
+
+  it('shows nothing of the first user when another one signs in and the course fails to load', async () => {
+    const signIn = (id: string, accessToken: string) =>
+      (useSession as jest.Mock).mockReturnValue({ data: { user: { id, accessToken } } });
+    (getMyCertificates as jest.Mock).mockResolvedValue([
+      { id: 'cert-1', course_id: 'course-123', code: 'CODE-OF-ANN' },
+    ]);
+    signIn('ann', 'token-a');
+    const { rerender } = render(<StudyPage />);
+    await screen.findByText('CODE-OF-ANN');
+    fireEvent.click(screen.getByText('How Mining Works'));
+
+    (useSession as jest.Mock).mockReturnValue({ data: null });
+    rerender(<StudyPage />);
+    expect(screen.getByText('Mining is the process...')).toBeInTheDocument();
+
+    [getCourse, getCourseProgress].forEach((f) => (f as jest.Mock).mockRejectedValue(new Error('down')));
+    signIn('bob', 'token-b');
+    rerender(<StudyPage />);
+    expect(await screen.findByText('This course could not be loaded.')).toBeInTheDocument();
+    expect(screen.queryByText('CODE-OF-ANN')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+  });
+
   describe('lesson selection', () => {
     it('updates the selected lesson when clicking a different lesson', async () => {
       render(<StudyPage />);
@@ -202,12 +316,14 @@ describe('Study Flow Integration', () => {
     });
 
     it('keeps the selected lesson when the session is renewed', async () => {
+      (useSession as jest.Mock).mockReturnValue({ data: { user: { id: 'ann', accessToken: 'test-token' } } });
       const { rerender } = render(<StudyPage />);
       fireEvent.click(await screen.findByText('How Mining Works'));
 
-      (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'renewed-token' } } });
+      (useSession as jest.Mock).mockReturnValue({ data: { user: { id: 'ann', accessToken: 'renewed-token' } } });
       rerender(<StudyPage />);
 
+      expect(document.querySelector('.animate-spin')).not.toBeInTheDocument();
       await waitFor(() => expect(getCourseLessons).toHaveBeenLastCalledWith('course-123', 'renewed-token'));
       await act(async () => {});
       expect(screen.getByRole('button', { name: /How Mining Works/ })).toHaveAttribute('aria-current', 'true');
@@ -226,6 +342,16 @@ describe('Study Flow Integration', () => {
         expect(screen.getByText('Mining is the process...')).toBeInTheDocument();
       });
     });
+  });
+
+  it('shows the number of the lesson, not its internal id', async () => {
+    const id = '1766586a-51e7-4f75-82ea-f49e49518830';
+    (getCourseLessons as jest.Mock).mockResolvedValue([LESSONS[0], { ...LESSONS[1], id }]);
+    const { container } = render(<StudyPage />);
+    fireEvent.click(await screen.findByText('How Mining Works'));
+
+    expect(screen.getByText('Lesson 2')).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(id);
   });
 
   describe('content chunks display', () => {
@@ -388,7 +514,7 @@ describe('Study Flow Integration', () => {
 
   describe('certificate', () => {
     const CERTIFICATE = { id: 'cert-1', course_id: 'course-123', code: 'ABCD1234ABCD1234' };
-    const claimButton = () => screen.queryByRole('button', { name: /ottieni certificato/i });
+    const claimButton = () => screen.queryByRole('button', { name: /get certificate/i });
 
     beforeEach(() => {
       (getCourseProgress as jest.Mock).mockResolvedValue({

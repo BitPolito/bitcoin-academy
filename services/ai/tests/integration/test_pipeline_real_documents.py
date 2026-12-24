@@ -94,7 +94,7 @@ class FakeQvac:
 
     def _answer(self, context: str) -> str:
         if not self.llm_enabled:
-            return f"Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n{context[:600]}"
+            return f"The AI model is switched off. Most relevant passage found:\n\n{context[:600]}"
         for number, passage in re.findall(r"\[ref_(\d+)\] (.*?)(?=\n\n---\n\n\[ref_|\Z)", context, re.S):
             if self.quote in _flat(passage):
                 return f"The material explains this [ref_{number}]."

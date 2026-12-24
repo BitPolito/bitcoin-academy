@@ -27,22 +27,32 @@ import {
 } from '@/lib/services/certificates';
 import { fetchHealthStatus, type HealthStatus } from '@/lib/services/health';
 import { ApiError } from '@/lib/api';
+import { loginFromHere } from '@/lib/auth/callback';
+import { openPage } from '@/lib/openPage';
 import { COURSE_NOT_FOUND } from '@/lib/services/enrolment';
 
 const QVAC_NOTICES: Partial<Record<HealthStatus['qvac'], string>> = {
   loading:
-    'Modelli AI in caricamento: al primo avvio il download (circa 3 GB) può richiedere diversi minuti. Questo avviso scompare quando sono pronti.',
+    'The AI models are loading. The first time, the download (about 3 GB) can take several minutes. This notice disappears when they are ready.',
   failed:
-    'Caricamento dei modelli AI non riuscito. Il servizio riprova da solo; se il problema resta, avvisa chi gestisce la piattaforma.',
+    'The AI models could not be loaded. The service tries again by itself. If the problem persists, tell the people who run the platform.',
   unreachable:
-    'Servizio AI temporaneamente non disponibile — le risposte potrebbero essere incomplete.',
+    'The AI service is temporarily unavailable. Answers may be incomplete.',
 };
 
 export default function StudyPage() {
+  const userId = useSession().data?.user?.id;
+  const [lastUserId, setLastUserId] = useState(userId);
+  // A lost connection also ends the session for a moment: only another user starts a new page.
+  if (userId && userId !== lastUserId) setLastUserId(userId);
+  return <StudyContent key={lastUserId} />;
+}
+
+function StudyContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const courseId = params.courseId as string;
-  const { data: session } = useSession();
+  const { data: session, status } = useSession();
   const accessToken = session?.user?.accessToken;
   const { showToast } = useToast();
 
@@ -59,6 +69,8 @@ export default function StudyPage() {
   const [certLoading, setCertLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [hasIndexedDocs, setHasIndexedDocs] = useState(false);
   const [lastActionResult, setLastActionResult] = useState<{
     result: ApiStudyResponse;
@@ -78,6 +90,32 @@ export default function StudyPage() {
   const handleActionResult = useCallback((result: ApiStudyResponse, lesson: Lesson | null) => {
     setLastActionResult({ result, lesson });
   }, []);
+
+  // Signed out in another tab. NextAuth reports the same when it cannot read the session, for
+  // example offline: only the answer of the server sends the student to the sign-in page.
+  useEffect(() => {
+    if (status !== 'unauthenticated') return;
+    async function leave() {
+      try {
+        const response = await fetch('/api/auth/session');
+        if (!response.ok) return;
+        const { user } = await response.json();
+        openPage(user ? window.location.pathname + window.location.search : loginFromHere());
+      } catch {
+        /* asked again when the connection is back or the student returns to this tab */
+      }
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void leave();
+    };
+    void leave();
+    window.addEventListener('online', leave);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', leave);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [status]);
 
   // Poll /health every 30 s; the banner follows the QVAC state and clears by itself.
   useEffect(() => {
@@ -111,8 +149,8 @@ export default function StudyPage() {
         );
         setHasIndexedDocs(docs.some((d) => d.status === 'ready'));
       } catch (err) {
-        // Any other failure leaves the empty state of SourcePane.
-        setNotFound(err instanceof ApiError && err.status === 404);
+        if (err instanceof ApiError && err.status === 404) setNotFound(true);
+        else setLoadError(err instanceof Error ? err.message : 'Please try again.');
       } finally {
         setLoading(false);
       }
@@ -140,7 +178,7 @@ export default function StudyPage() {
       load();
       loadProgress();
     }
-  }, [courseId, accessToken]);
+  }, [courseId, accessToken, attempt]);
 
   const handleClaimCertificate = useCallback(async () => {
     if (!accessToken || certLoading) return;
@@ -167,11 +205,12 @@ export default function StudyPage() {
           setNewBadges(result.newBadges);
           setTimeout(() => setNewBadges([]), 5000);
         }
-      } catch {
-        /* non-critical */
+      } catch (err) {
+        const reason = err instanceof Error ? ` ${err.message}` : '';
+        showToast(`The lesson was not marked as complete.${reason}`, 'err');
       }
     },
-    [courseId, accessToken]
+    [courseId, accessToken, showToast]
   );
 
   const qvacNotice = QVAC_NOTICES[qvacStatus];
@@ -190,6 +229,28 @@ export default function StudyPage() {
     return (
       <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center p-6">
         <p className="text-sm">{COURSE_NOT_FOUND}</p>
+      </div>
+    );
+  }
+
+  // A reload that fails after the first one leaves the course on the screen.
+  if (loadError && !course) {
+    return (
+      <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center p-6">
+        <div role="alert" className="text-center text-sm">
+          <p className="font-medium mb-1">This course could not be loaded.</p>
+          <p className="mb-4">{loadError}</p>
+          <button
+            onClick={() => {
+              setLoadError(null);
+              setLoading(true);
+              setAttempt((n) => n + 1);
+            }}
+            className="btn-ghost text-sm"
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
@@ -275,14 +336,14 @@ export default function StudyPage() {
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 01-1.043 3.296 3.745 3.745 0 01-3.296 1.043A3.745 3.745 0 0112 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 01-3.296-1.043 3.745 3.745 0 01-1.043-3.296A3.745 3.745 0 013 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 011.043-3.296 3.746 3.746 0 013.296-1.043A3.746 3.746 0 0112 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 013.296 1.043 3.746 3.746 0 011.043 3.296A3.745 3.745 0 0121 12z" />
           </svg>
           <span className="font-mono text-[11px] tracking-[0.14em] uppercase opacity-80 flex-1">
-            Corso completato — ottieni il tuo certificato
+            Course completed. Get your certificate
           </span>
           <button
             onClick={handleClaimCertificate}
             disabled={certLoading}
             className="btn-primary text-sm py-1 px-3 disabled:opacity-60"
           >
-            {certLoading ? 'Generazione…' : 'Ottieni certificato'}
+            {certLoading ? 'Issuing…' : 'Get certificate'}
           </button>
         </div>
       )}
@@ -294,7 +355,7 @@ export default function StudyPage() {
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 01-1.043 3.296 3.745 3.745 0 01-3.296 1.043A3.745 3.745 0 0112 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 01-3.296-1.043 3.745 3.745 0 01-1.043-3.296A3.745 3.745 0 013 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 011.043-3.296 3.746 3.746 0 013.296-1.043A3.746 3.746 0 0112 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 013.296 1.043 3.746 3.746 0 011.043 3.296A3.745 3.745 0 0121 12z" />
           </svg>
           <span className="font-mono text-[11px] tracking-[0.14em] uppercase flex-1" style={{ color: '#1a7f3a' }}>
-            Certificato emesso — codice verificabile:
+            Certificate issued. Verification code:
           </span>
           <span className="font-mono text-[12px] font-semibold tracking-widest opacity-80">
             {certificate.code}

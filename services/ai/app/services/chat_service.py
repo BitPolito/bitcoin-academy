@@ -34,7 +34,7 @@ def _clean_answer(text: str) -> str:
     text = re.sub(r'^#{1,6}\s+', '', text, flags=re.MULTILINE)
     text = re.sub(r'\*{1,2}([^*]+)\*{1,2}', r'\1', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
-    return text if text else "Risposta non disponibile."
+    return text if text else "No answer is available."
 
 
 # Same wording as the study stream; the client shows it below the partial answer.
@@ -53,8 +53,8 @@ _MAX_CONTEXT_TOKENS = int(os.getenv("RAG_MAX_CONTEXT_TOKENS", "6000"))
 # same pattern.
 _DEFAULT_QVAC_URL = settings.QVAC_SERVICE_URL
 
-_RETRIEVAL_DOWN_ANSWER = "Il servizio di ricerca non è disponibile. Riprova tra qualche istante."
-_MODELS_NOT_READY_ANSWER = "I modelli AI non sono ancora pronti. Riprova tra qualche minuto."
+_RETRIEVAL_DOWN_ANSWER = "The search service is not available. Please try again in a moment."
+_MODELS_NOT_READY_ANSWER = "The AI models are not ready yet. Please try again in a few minutes."
 
 _client = qvac_router.generation_client(_DEFAULT_QVAC_URL)
 _routed_clients: Dict[str, httpx.AsyncClient] = {}
@@ -192,7 +192,7 @@ async def answer(
             for m in history[-4:]
         ]
         context_blocks.insert(0, {
-            "label": "Cronologia conversazione",
+            "label": "Conversation history",
             "text": "\n".join(history_lines),
         })
 
@@ -212,9 +212,9 @@ async def answer(
             return ChatResult(answer=_MODELS_NOT_READY_ANSWER, citations=[], retrieval_used=False)
         if best_passage:
             snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
-            answer_text = f"Generazione LLM non disponibile. Passaggio più rilevante:\n\n{snippet}"
+            answer_text = f"The answer could not be generated. Most relevant passage:\n\n{snippet}"
         else:
-            answer_text = "Risposta non disponibile."
+            answer_text = "No answer is available."
         # A failure is not an answer to keep.
         return ChatResult(answer=answer_text, citations=citations, retrieval_used=bool(citations))
 
@@ -273,7 +273,7 @@ async def stream_answer(
             for m in history[-4:]
         ]
         context_blocks.insert(0, {
-            "label": "Cronologia conversazione",
+            "label": "Conversation history",
             "text": "\n".join(history_lines),
         })
 
@@ -332,7 +332,7 @@ async def stream_answer(
             gen_resp.raise_for_status()
             token = _clean_answer(gen_resp.json().get("answer", ""))
             if not token:
-                token = "Risposta non disponibile."
+                token = "No answer is available."
             yield token
             accumulated.append(token)
         except httpx.HTTPError as exc2:
@@ -342,9 +342,9 @@ async def stream_answer(
                 return
             if best_passage:
                 snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
-                token = f"Generazione LLM non disponibile. Passaggio più rilevante:\n\n{snippet}"
+                token = f"The answer could not be generated. Most relevant passage:\n\n{snippet}"
             else:
-                token = "Risposta non disponibile."
+                token = "No answer is available."
             yield token
             accumulated.clear()  # a failure is not an answer to keep
 
