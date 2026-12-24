@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useToast } from '@/components/ui/Toast';
 import { sendChatMessageStream, submitFeedback, type Citation, type HistoryEntry } from '@/lib/services/chat';
 import { sendStudyAction, sendStudyActionStream } from '@/lib/services/study';
+import { ApiError } from '@/lib/api';
 import type { ApiCitationOut, ApiStudyResponse, StudyAction } from '@/lib/api/types';
 import type { Lesson } from '@/lib/services/courses';
 import { Markdown } from './Markdown';
@@ -18,6 +19,10 @@ interface ChatMessage {
   content: string;
   citations?: Citation[];
   showSources?: boolean;
+  /** The study action that a user message asked for. */
+  request?: { action: StudyAction; query: string };
+  /** An answer in progress, or one that failed and can be asked again. */
+  state?: 'pending' | 'failed';
 }
 
 interface ActionMessage {
@@ -268,12 +273,35 @@ const STORAGE_MAX_MESSAGES = 20;
 const MAX_HISTORY_ENTRIES = 10;
 const MAX_HISTORY_CHARS = 2000;
 
+/** The page was closed or reloaded before the last answer was complete: say so and offer Retry. */
+function markInterrupted(messages: Message[]): Message[] {
+  const last = messages.at(-1);
+  if (last?.role === 'user') {
+    return [...messages, { role: 'assistant', content: INTERRUPTED, state: 'failed' }];
+  }
+  if (last?.role === 'assistant' && last.state === 'pending') {
+    return [...messages.slice(0, -1), failedAnswer(last, INTERRUPTED)];
+  }
+  return messages;
+}
+
+const INTERRUPTED = '⚠ Answer interrupted. Please retry.';
+
+/** Keeps the part of the answer that arrived. */
+function failedAnswer(message: ChatMessage, notice: string): ChatMessage {
+  return {
+    ...message,
+    content: (message.content ? message.content + '\n\n' : '') + notice,
+    state: 'failed',
+  };
+}
+
 function loadStoredMessages(userId: string | undefined, courseId: string): Message[] {
   if (!userId) return [];
   try {
     localStorage.removeItem(`study:${courseId}`); // saved by older versions, for nobody in particular
     const raw = localStorage.getItem(storageKey(userId, courseId));
-    return raw ? (JSON.parse(raw) as Message[]) : [];
+    return raw ? markInterrupted(JSON.parse(raw) as Message[]) : [];
   } catch {
     return [];
   }
@@ -291,6 +319,8 @@ function saveMessages(userId: string, courseId: string, msgs: Message[]) {
     /* storage unavailable */
   }
 }
+
+const isRateLimit = (err: unknown) => err instanceof ApiError && err.status === 429;
 
 export function OutputPane({
   courseId,
@@ -317,8 +347,6 @@ export function OutputPane({
   // Captures the index of the in-flight assistant message inside the functional
   // setMessages updater so it stays correct across React's concurrent-mode batching.
   const assistantIdxRef = useRef(-1);
-  const [retryQuestion, setRetryQuestion] = useState<string | null>(null);
-  const [retryAction, setRetryAction] = useState<{ action: StudyAction; query: string } | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const { showToast } = useToast();
 
@@ -361,8 +389,6 @@ export function OutputPane({
 
     setLoading(true);
     setActiveAction(null);
-    setRetryQuestion(null);
-    setRetryAction(null);
     setSessionRestored(false);
 
     // Add user + empty assistant messages atomically; capture assistant index inside
@@ -370,7 +396,7 @@ export function OutputPane({
     setMessages((prev) => {
       const base = trimFailedPair ? prev.slice(0, -2) : prev;
       assistantIdxRef.current = base.length + 1;
-      return [...base, { role: 'user', content: question }, { role: 'assistant', content: '' }];
+      return [...base, { role: 'user', content: question }, { role: 'assistant', content: '', state: 'pending' }];
     });
 
     try {
@@ -397,25 +423,23 @@ export function OutputPane({
         history,
         signal,
       );
+      setMessages((prev) =>
+        prev.map((m, mi) =>
+          mi === assistantIdxRef.current && m.role === 'assistant' ? { ...m, state: undefined } : m
+        )
+      );
     } catch (err) {
       if (signal?.aborted) return;
       const errMsg = err instanceof Error ? err.message : '';
-      const is429 = errMsg.includes('Troppe richieste');
       // Append error notice after any tokens already streamed (A9).
       setMessages((prev) =>
         prev.map((m, mi) =>
           mi === assistantIdxRef.current && m.role === 'assistant'
-            ? {
-                ...m,
-                content:
-                  (m.content ? m.content + '\n\n' : '') +
-                  (errMsg ? `⚠ ${errMsg}` : '⚠ Could not complete response.'),
-              }
+            ? failedAnswer(m, `⚠ ${errMsg || 'Could not complete response.'}`)
             : m
         )
       );
-      showToast(is429 ? 'Troppe richieste — riprova tra qualche secondo.' : 'Connection lost — try again.', 'warn');
-      setRetryQuestion(question);
+      showToast(isRateLimit(err) ? errMsg : 'Connection lost — try again.', 'warn');
     } finally {
       setLoading(false);
     }
@@ -429,23 +453,21 @@ export function OutputPane({
   }
 
   function handleRetry() {
-    if (loading) return;
-    if (retryAction) {
-      void handleAction(retryAction.action, retryAction.query);
-      return;
-    }
-    if (!retryQuestion || loading) return;
-    executeSend(retryQuestion, { trimFailedPair: true });
+    const question = [...messages].reverse().find((m): m is ChatMessage => m.role === 'user');
+    if (loading || !question) return;
+    if (question.request) void handleAction(question.request.action, question.request.query);
+    else void executeSend(question.content, { trimFailedPair: true });
   }
 
   async function handleAction(action: StudyAction, queryOverride?: string) {
     const query = queryOverride || input.trim() || selectedLesson?.title || 'this course material';
     setLoading(true);
     setActiveAction(action);
-    setRetryQuestion(null);
-    setRetryAction(null);
     setSessionRestored(false);
-    setMessages((prev) => [...prev, { role: 'user', content: `[${action}] ${query}` }]);
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', content: `[${action}] ${query}`, request: { action, query } },
+    ]);
     const t0 = Date.now();
     const signal = leftRef.current?.signal;
 
@@ -485,12 +507,11 @@ export function OutputPane({
       } catch (err) {
         if (signal?.aborted) return;
         const msg = err instanceof Error ? err.message : 'Study action failed.';
-        if (msg.includes('Troppe richieste')) showToast('Troppe richieste — riprova tra qualche secondo.', 'warn');
+        if (isRateLimit(err)) showToast(msg, 'warn');
         setMessages((prev) => [
           ...(answer ? replaceLastStreaming(prev, (m) => ({ ...m, interrupted: true })) : prev),
-          { role: 'assistant', content: `Error: ${msg}` },
+          { role: 'assistant', content: `Error: ${msg}`, state: 'failed' },
         ]);
-        setRetryAction({ action, query });
         setLoading(false);
         setActiveAction(null);
         return;
@@ -499,7 +520,7 @@ export function OutputPane({
       const durationMs = Date.now() - t0;
 
       if (!answer) {
-        setMessages((prev) => [...prev, { role: 'assistant', content: 'No response received.' }]);
+        setMessages((prev) => [...prev, { role: 'assistant', content: 'No response received.', state: 'failed' }]);
         setLoading(false);
         setActiveAction(null);
         return;
@@ -533,12 +554,10 @@ export function OutputPane({
       onActionResult?.(result, selectedLesson ?? null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Study action failed.';
-      if (err instanceof Error && msg.includes('Troppe richieste')) {
-        showToast('Troppe richieste — riprova tra qualche secondo.', 'warn');
-      }
+      if (isRateLimit(err)) showToast(msg, 'warn');
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: `Error: ${msg}` },
+        { role: 'assistant', content: `Error: ${msg}`, state: 'failed' },
       ]);
     } finally {
       setLoading(false);
@@ -559,6 +578,8 @@ export function OutputPane({
     // Deferred: StrictMode unmounts once right after mounting, which would abort it.
     const start = setTimeout(() => {
       didAutoFireRef.current = true;
+      // Once only: a reload or "Back" must not find the action in the address again.
+      window.history.replaceState(null, '', window.location.pathname);
       handleAction(initialAction, initialQuery);
     });
     return () => clearTimeout(start);
@@ -633,7 +654,7 @@ export function OutputPane({
         {/* Session restored banner */}
         {sessionRestored && messages.length > 0 && (
           <div className="flex items-center gap-3 b-thin rounded-md px-3 py-2 font-mono text-[11px] opacity-70">
-            <span>Sessione precedente ripristinata</span>
+            <span>Previous session restored</span>
             <button
               onClick={() => {
                 setMessages([]);
@@ -642,7 +663,7 @@ export function OutputPane({
               }}
               className="ml-auto underline hover:opacity-100"
             >
-              Ricomincia da zero
+              Start over
             </button>
           </div>
         )}
@@ -667,7 +688,7 @@ export function OutputPane({
             <div className="text-center max-w-xs">
               <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
               <p className="font-mono text-[11px] opacity-60 leading-relaxed mb-4">
-                Scrivi un argomento qui sotto e scegli un&apos;azione di studio — o fai una domanda libera.
+                Type a topic below and pick a study action, or ask any question.
               </p>
               <div className="flex flex-wrap justify-center gap-2">
                 {(['summarize', 'explain', 'quiz'] as const).map((a) => (
@@ -734,7 +755,7 @@ export function OutputPane({
                       });
                     }}
                     className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm flex-shrink-0"
-                    title="Copia risposta"
+                    title="Copy answer"
                   >
                     {copiedIdx === i ? '✓' : '⎘'}
                   </button>
@@ -866,13 +887,13 @@ export function OutputPane({
                         });
                       }}
                       className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm"
-                      title="Copia risposta"
+                      title="Copy answer"
                     >
                       {copiedIdx === i ? '✓' : '⎘'}
                     </button>
                   </div>
                 )}
-                {msg.role === 'assistant' && (retryQuestion !== null || retryAction !== null) && isLast && (
+                {msg.role === 'assistant' && msg.state === 'failed' && isLast && (
                   <div className="mt-2 pt-2 b-thin-t">
                     <button
                       onClick={handleRetry}

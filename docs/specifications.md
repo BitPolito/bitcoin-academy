@@ -197,6 +197,15 @@ Oral generation, the UI shows a progress message and displays the practice cards
 on completion. Interrupted Quiz and Oral streams display the interruption and
 retry option without exposing unfinished questions or answers.
 
+After a reload in the middle of an answer the Study page keeps the thread, marks the last answer
+as interrupted and offers Retry. An action started from the document preview is taken out of the
+address when it starts, so a reload or "Back" does not run it again. If the course cannot be
+loaded, the page shows the error with Retry.
+
+Lessons and answers are rendered as Markdown. Raw HTML in them stays text, images are replaced by
+their description and links by their text and address: the content comes from the model and from
+uploaded documents.
+
 Generated course lessons are judged as a whole, including their learning objectives,
 glossary definitions and self-check questions, against the complete selected source
 passages. Glossary terms absent from those passages require manual review even if
@@ -382,6 +391,9 @@ session is kept and the next session read tries again.
 In the browser, `withRenewal` in `lib/api.ts` handles an access token that expires while a page
 stays open: a request refused with HTTP 401 renews the session once and is sent again. This is
 safe because every protected endpoint checks the token before it acts.
+When the user signs out in another tab, the Study page opens the sign-in page, which then comes
+back to the same address. It first asks the server whether the session ended, because NextAuth
+reports a lost connection in the same way.
 
 Requests without a valid token are rate-limited by client address. Sign-up, login and token
 refresh each allow 120 requests a minute per address, so that a class behind one public address
