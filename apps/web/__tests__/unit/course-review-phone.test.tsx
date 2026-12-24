@@ -18,7 +18,7 @@ jest.mock('@/lib/services/courseBuilder');
 
 const api = jest.mocked(courseBuilder);
 
-it('opens the lesson that is tapped, and keeps its unsaved text behind the outline', async () => {
+beforeEach(() => {
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: () => ({
@@ -31,13 +31,16 @@ it('opens the lesson that is tapped, and keeps its unsaved text behind the outli
   const lesson = { id: 'l1', title: 'Mining', status: 'draft', sources: [], source_refs: [] };
   api.getOutline.mockResolvedValue({
     course_id: 'course-1',
-    chapters: [{ id: 'c1', title: 'Basics', status: 'draft', lessons: [lesson] }],
+    chapters: [{ id: 'c1', title: 'Basics', status: 'draft', lessons: [lesson, { ...lesson, id: 'l2', title: 'Wallets' }] }],
   } as never);
   api.getLessonContent.mockResolvedValue({
     ...lesson,
     content: 'Text',
     review_issues: [],
   } as never);
+});
+
+it('opens the lesson that is tapped, and keeps its unsaved text behind the outline', async () => {
   render(<CourseReviewPage />);
 
   fireEvent.click(await screen.findByRole('button', { name: 'Mining' }));
@@ -47,7 +50,18 @@ it('opens the lesson that is tapped, and keeps its unsaved text behind the outli
   expect(screen.queryByDisplayValue('My text')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Mining' })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Lesson' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Mining' }));
   await waitFor(() => expect(screen.getByDisplayValue('My text')).toBeInTheDocument());
   expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+});
+
+it('allows no second change of the outline while the first is on its way', async () => {
+  api.editOutline.mockReturnValue(new Promise(() => {}));
+  render(<CourseReviewPage />);
+  fireEvent.click((await screen.findAllByTitle('Move lesson down'))[0]);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Lesson' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' }));
+
+  expect(screen.getAllByTitle('Move lesson down')[0]).toBeDisabled();
 });

@@ -99,6 +99,7 @@ it('stays on the lesson opened while another one is being saved', async () => {
   await screen.findByDisplayValue('Text of A');
   type('New text of A');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  jest.spyOn(window, 'confirm').mockReturnValueOnce(true);
   open('B');
   await screen.findByDisplayValue('Text of B');
 
@@ -240,4 +241,28 @@ it('ignores the second answer when a lesson is clicked twice', async () => {
   type('My notes');
   await act(async () => answers[0](content('A')));
   expect(editor()).toHaveValue('My notes');
+});
+
+describe('choosing a lesson with unsaved text', () => {
+  beforeEach(async () => {
+    open('A');
+    await screen.findByDisplayValue('Text of A');
+    type('My notes');
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('keeps the text when the lesson is the open one', async () => {
+    await act(async () => open('A'));
+    expect(editor()).toHaveValue('My notes');
+  });
+
+  it('asks before it opens another one', async () => {
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+    await act(async () => open('B'));
+    expect(editor()).toHaveValue('My notes');
+
+    confirm.mockReturnValue(true);
+    open('B');
+    expect(await screen.findByDisplayValue('Text of B')).toBeInTheDocument();
+  });
 });

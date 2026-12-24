@@ -639,7 +639,7 @@ caller to either confirm cascading deletion or identify a destination chapter. C
 lessons record whether and when a human modified them, and the review UI displays that provenance.
 
 On a phone the review page shows the outline and the lesson in two tabs, and choosing a lesson opens
-its tab. When a generation fails, the page says why in plain words; the exception is in the log only.
+its tab. Opening another lesson asks first when the text of the current one is not saved. When a generation fails, the page says why in plain words; the exception is in the log only.
 
 Document changes invalidate the outline, if the course has one, without deleting it. Lessons retain source snapshots with
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.

@@ -29,9 +29,9 @@ import {
 const POLL_INTERVAL_MS = 3_000;
 
 const STATUS_DOT: Record<string, string> = {
-  published: '#1a7f3a',
-  needs_review: '#a55a00',
-  draft: '#7a7f9a',
+  published: 'var(--color-ok)',
+  needs_review: 'var(--color-warn)',
+  draft: 'var(--color-idle)',
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -57,7 +57,7 @@ function progress(stage?: string): string {
 
 function StatusChip({ status }: { status?: string }) {
   const s = status || 'draft';
-  const dot = STATUS_DOT[s] || '#7a7f9a';
+  const dot = STATUS_DOT[s] || 'var(--color-idle)';
   return (
     <span className="chip" style={{ color: dot, borderColor: dot, border: '1px solid' }}>
       <span
@@ -133,6 +133,8 @@ export default function CourseReviewPage() {
   const hasUnsavedText =
     !!lesson && lesson.id === selectedLessonId && editedContent !== lesson.content;
   const [tab, setTab] = useState<PaneTab>('left');
+  // Here, because the outline is unmounted while a phone shows the lesson.
+  const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
@@ -198,6 +200,18 @@ export default function CourseReviewPage() {
     }
     setLesson(data);
     setEditedContent(data?.content ?? '');
+  }
+
+  function handleSelectLesson(lessonId: string) {
+    const isOpen = lessonId === selectedLessonId;
+    if (
+      hasUnsavedText &&
+      !isOpen &&
+      !window.confirm('Open another lesson and lose the unsaved changes to this one?')
+    )
+      return;
+    setTab('right');
+    if (!(hasUnsavedText && isOpen)) loadLesson(lessonId);
   }
 
   async function handleGenerateOutline() {
@@ -320,7 +334,7 @@ export default function CourseReviewPage() {
       <main className="max-w-8xl mx-auto px-6 py-6">
         <div
           className="b-hard rounded-lg p-6 text-center"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           <p className="text-sm">Course not found</p>
         </div>
@@ -406,24 +420,24 @@ export default function CourseReviewPage() {
 
       {outlinePoll.run?.status === 'error' && (
         <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           Outline generation failed: {outlinePoll.run.error_message}
         </div>
       )}
       {contentPoll.run?.status === 'error' && (
         <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           Content generation failed: {contentPoll.run.error_message}
         </div>
       )}
       {outlinePoll.run?.status === 'done' && outlinePoll.run.error_message && (
         <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           {outlinePoll.run.error_message}
         </div>
@@ -431,16 +445,16 @@ export default function CourseReviewPage() {
       {contentPoll.run?.status === 'done' && contentPoll.run.error_message && (
         <div
           role="status"
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           {contentPoll.run.error_message}
         </div>
       )}
       {outline?.is_stale && hasChapters && (
         <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 text-sm flex-shrink-0"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          className="mb-4 b-thin rounded-lg px-4 py-3 text-sm wrap-anywhere flex-shrink-0"
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           <strong>Outline needs review.</strong> {outline.stale_reason}
         </div>
@@ -464,10 +478,9 @@ export default function CourseReviewPage() {
               <OutlineTree
                 outline={outline}
                 selectedLessonId={selectedLessonId}
-                onSelectLesson={(id) => {
-                  setTab('right');
-                  loadLesson(id);
-                }}
+                onSelectLesson={handleSelectLesson}
+                editing={editing}
+                onEditingChange={setEditing}
                 accessToken={accessToken}
                 showToast={showToast}
                 courseId={courseId}
@@ -514,6 +527,8 @@ function OutlineTree({
   showToast,
   courseId,
   onOutlineChange,
+  editing,
+  onEditingChange,
 }: {
   outline: OutlineResponse | null;
   selectedLessonId: string | null;
@@ -522,13 +537,14 @@ function OutlineTree({
   showToast: (message: string, type?: 'ok' | 'err' | 'warn') => void;
   courseId: string;
   onOutlineChange: (outline: OutlineResponse) => void;
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
 }) {
   const router = useRouter();
   const [generatingTestFor, setGeneratingTestFor] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
 
   async function apply(action: Parameters<typeof editOutline>[1]) {
-    setEditing(true);
+    onEditingChange(true);
     try {
       onOutlineChange(await editOutline(courseId, action, accessToken));
       showToast('Outline saved.', 'ok');
@@ -537,7 +553,7 @@ function OutlineTree({
       const refused = err instanceof ApiError && err.status === 422;
       showToast(refused ? err.message : 'Could not update outline.', 'err');
     } finally {
-      setEditing(false);
+      onEditingChange(false);
     }
   }
 
@@ -705,7 +721,7 @@ function OutlineTree({
               >
                 <span
                   className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
-                  style={{ background: STATUS_DOT[lsn.status || 'draft'] || '#7a7f9a' }}
+                  style={{ background: STATUS_DOT[lsn.status || 'draft'] || 'var(--color-idle)' }}
                 />
                 {lsn.is_human_modified && <span title="Manually edited">✎</span>}
                 {lsn.is_stale && <span title={lsn.stale_reason}>⚠</span>}
@@ -919,7 +935,7 @@ function LessonPanel({
       {lesson.review_issues.length > 0 && (
         <div
           className="mx-5 mt-4 b-thin rounded-md px-4 py-3 flex-shrink-0"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           <div className="font-mono text-[10px] tracking-[0.18em] uppercase mb-1.5">
             Groundedness issues
@@ -972,7 +988,7 @@ function LessonPanel({
           {regenerating ? 'Regenerating…' : '↺ Regenerate'}
         </button>
         {!lesson.quiz && lesson.content && (
-          <span className="ml-auto font-mono text-[10px]" style={{ color: '#a55a00' }}>
+          <span className="ml-auto font-mono text-[10px]" style={{ color: 'var(--color-warn)' }}>
             No quiz: regenerate to try again
           </span>
         )}
