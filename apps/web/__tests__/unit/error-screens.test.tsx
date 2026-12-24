@@ -51,7 +51,7 @@ describe('ErrorBoundary', () => {
     expect(screen.queryByText('part')).not.toBeInTheDocument();
 
     broken = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Riprova' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(screen.getByText('part')).toBeInTheDocument();
   });
 

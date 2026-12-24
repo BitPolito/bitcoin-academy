@@ -102,8 +102,8 @@ export async function generateFromContext(question, contextBlocks, systemPrompt 
     const snippet = raw.length > 600 ? raw.slice(0, 600).trimEnd() + "…" : raw;
     return {
       answer: raw
-        ? "Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n" + snippet
-        : "Nessun contesto disponibile.",
+        ? "The AI model is switched off. Most relevant passage found:\n\n" + snippet
+        : "No context available.",
     };
   }
 
@@ -158,8 +158,8 @@ export async function* streamFromContext(question, contextBlocks, systemPrompt =
     const raw = contextBlocks[0]?.text ?? "";
     const snippet = raw.length > 600 ? raw.slice(0, 600).trimEnd() + "…" : raw;
     yield raw
-      ? "Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n" + snippet
-      : "Nessun contesto disponibile.";
+      ? "The AI model is switched off. Most relevant passage found:\n\n" + snippet
+      : "No context available.";
     return;
   }
 
@@ -233,7 +233,7 @@ export async function queryRag(question, workspace, topK = 5, topKGenerate = 5, 
 
   if (chunks.length === 0) {
     return {
-      answer: "Nessun contenuto rilevante trovato per questa domanda nel materiale del corso.",
+      answer: "The course material has no relevant content for this question.",
       sources: [],
     };
   }
@@ -255,7 +255,7 @@ export async function queryRag(question, workspace, topK = 5, topKGenerate = 5, 
     const raw = chunks[0].content;
     const snippet = raw.length > 600 ? raw.slice(0, 600).trimEnd() + "…" : raw;
     return {
-      answer: "Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n" + snippet,
+      answer: "The AI model is switched off. Most relevant passage found:\n\n" + snippet,
       sources: sources.slice(0, 1),
     };
   }
