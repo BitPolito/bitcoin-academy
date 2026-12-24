@@ -261,12 +261,12 @@ function StudyContent() {
       {qvacNotice && (
         <div
           className="flex-shrink-0 flex items-center gap-3 px-6 py-2 font-mono text-[11px]"
-          style={{ background: '#a55a0015', borderBottom: '1px solid #a55a0040', color: '#a55a00' }}
+          style={{ background: '#a55a0015', borderBottom: '1px solid var(--color-warn)', color: 'var(--color-warn)' }}
           role={qvacStatus === 'loading' ? 'status' : 'alert'}
         >
           <span
             className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
-            style={{ background: '#a55a00' }}
+            style={{ background: 'var(--color-warn)' }}
           />
           {qvacNotice}
         </div>
@@ -274,7 +274,7 @@ function StudyContent() {
 
       {/* Progress strip */}
       {courseProgress && (
-        <div className="flex-shrink-0 px-6 py-2 bg-white b-thin-b flex items-center gap-4">
+        <div className="flex-shrink-0 px-6 py-2 bg-white dark:bg-blue-dark b-thin-b flex items-center gap-4">
           <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-70 whitespace-nowrap">
             Progress
           </span>
@@ -298,7 +298,7 @@ function StudyContent() {
       {courseProgress && courseProgress.chapterTests.length > 0 && (
         <nav
           aria-label="Chapter tests"
-          className="flex-shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-6 py-2 b-thin-b bg-white text-[12px]"
+          className="flex-shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-6 py-2 b-thin-b bg-white dark:bg-blue-dark text-[12px]"
         >
           <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-70">
             Chapter tests
@@ -317,7 +317,7 @@ function StudyContent() {
 
       {/* Badge notification */}
       {newBadges.length > 0 && (
-        <div className="flex-shrink-0 flex items-center gap-3 px-6 py-2 b-thin-b bg-white">
+        <div className="flex-shrink-0 flex items-center gap-3 px-6 py-2 b-thin-b bg-white dark:bg-blue-dark">
           <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-70">
             {newBadges.length === 1 ? 'Badge earned' : 'Badges earned'}
           </span>
@@ -351,10 +351,10 @@ function StudyContent() {
       {/* Certificate issued confirmation */}
       {certificate && (
         <div className="flex-shrink-0 flex items-center gap-4 px-6 py-2.5 b-thin-b bg-white dark:bg-blue-dark/20">
-          <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} style={{ color: '#1a7f3a' }}>
+          <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} style={{ color: 'var(--color-ok)' }}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 01-1.043 3.296 3.745 3.745 0 01-3.296 1.043A3.745 3.745 0 0112 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 01-3.296-1.043 3.745 3.745 0 01-1.043-3.296A3.745 3.745 0 013 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 011.043-3.296 3.746 3.746 0 013.296-1.043A3.746 3.746 0 0112 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 013.296 1.043 3.746 3.746 0 011.043 3.296A3.745 3.745 0 0121 12z" />
           </svg>
-          <span className="font-mono text-[11px] tracking-[0.14em] uppercase flex-1" style={{ color: '#1a7f3a' }}>
+          <span className="font-mono text-[11px] tracking-[0.14em] uppercase flex-1" style={{ color: 'var(--color-ok)' }}>
             Certificate issued. Verification code:
           </span>
           <span className="font-mono text-[12px] font-semibold tracking-widest opacity-80">

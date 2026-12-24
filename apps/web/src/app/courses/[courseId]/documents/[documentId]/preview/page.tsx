@@ -401,7 +401,7 @@ function PreviewContent() {
   return (
     <div className="h-[calc(100vh-48px)] flex flex-col">
       {/* Header */}
-      <div className="flex-shrink-0 b-thin-b px-5 py-3 flex items-center gap-4 bg-white dark:bg-blue-dark/30">
+      <div className="flex-shrink-0 b-thin-b px-5 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 bg-white dark:bg-blue-dark/30">
         <button
           onClick={() => router.push(`/courses/${courseId}`)}
           className="flex items-center gap-1.5 font-mono text-[11px] opacity-60 hover:opacity-100 transition-opacity flex-shrink-0"
@@ -412,8 +412,8 @@ function PreviewContent() {
           Back
         </button>
 
-        <div className="flex-1 min-w-0">
-          <span className="font-medium text-sm truncate">{preview.filename}</span>
+        <div className="flex-1 min-w-0 basis-3/5 sm:basis-0 wrap-anywhere">
+          <span className="font-medium text-sm">{preview.filename}</span>
           {(preview.pageCount != null || chunkCount != null) && (
             <span className="ml-3 font-mono text-[10px] opacity-50">
               {preview.pageCount != null ? `${preview.pageCount} pages` : ''}

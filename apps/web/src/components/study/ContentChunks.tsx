@@ -104,7 +104,7 @@ export function ContentChunks({
   if (error) {
     return (
       <div className={className}>
-        <p className="text-xs text-red-500">{error}</p>
+        <p className="text-xs text-err">{error}</p>
       </div>
     );
   }
