@@ -47,11 +47,11 @@ it('opens the lesson that is tapped, and keeps its unsaved text behind the outli
   fireEvent.change(await screen.findByDisplayValue('Text'), { target: { value: 'My text' } });
 
   fireEvent.click(screen.getByRole('button', { name: 'Outline' }));
-  expect(screen.queryByDisplayValue('My text')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Mining' })).toBeInTheDocument();
+  expect(screen.getByDisplayValue('My text')).not.toBeVisible();
+  expect(screen.getByRole('button', { name: 'Mining' })).toBeVisible();
 
   fireEvent.click(screen.getByRole('button', { name: 'Mining' }));
-  await waitFor(() => expect(screen.getByDisplayValue('My text')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByDisplayValue('My text')).toBeVisible());
   expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
 });
 

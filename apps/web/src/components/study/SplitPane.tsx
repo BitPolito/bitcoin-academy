@@ -71,55 +71,48 @@ export function SplitPane({
     [minLeftPercent, maxLeftPercent]
   );
 
-  if (isMobile) {
-    return (
-      <div className="flex flex-col h-full w-full overflow-hidden">
-        {/* Tab bar */}
+  const tabClass = (name: PaneTab) =>
+    `flex-1 py-2 font-mono text-[11px] tracking-[0.14em] uppercase transition-colors ${
+      activeTab === name
+        ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
+        : 'hover:bg-blue-dark/5 dark:hover:bg-white/10'
+    }`;
+
+  // Both panes stay mounted in one tree: closing one would stop the answer it is receiving.
+  const paneProps = (name: PaneTab, percent: number) =>
+    isMobile
+      ? { hidden: activeTab !== name, className: 'flex-1 overflow-auto min-h-0' }
+      : { style: { width: `${percent}%` }, className: 'overflow-auto' };
+
+  return (
+    <div
+      ref={containerRef}
+      className={`flex h-full w-full overflow-hidden ${isMobile ? 'flex-col' : ''}`}
+    >
+      {isMobile && (
         <div className="flex-shrink-0 flex b-thin-b">
-          <button
-            onClick={() => setActiveTab('left')}
-            className={`flex-1 py-2 font-mono text-[11px] tracking-[0.14em] uppercase transition-colors ${
-              activeTab === 'left'
-                ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
-                : 'hover:bg-blue-dark/5 dark:hover:bg-white/10'
-            }`}
-          >
+          <button onClick={() => setActiveTab('left')} className={tabClass('left')}>
             {tabNames[0]}
           </button>
-          <button
-            onClick={() => setActiveTab('right')}
-            className={`flex-1 py-2 font-mono text-[11px] tracking-[0.14em] uppercase transition-colors ${
-              activeTab === 'right'
-                ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
-                : 'hover:bg-blue-dark/5 dark:hover:bg-white/10'
-            }`}
-          >
+          <button onClick={() => setActiveTab('right')} className={tabClass('right')}>
             {tabNames[1]}
           </button>
         </div>
-        {/* Active pane */}
-        <div className="flex-1 overflow-auto min-h-0">{activeTab === 'left' ? left : right}</div>
-      </div>
-    );
-  }
+      )}
 
-  return (
-    <div ref={containerRef} className="flex h-full w-full overflow-hidden">
-      <div style={{ width: `${leftPercent}%` }} className="overflow-auto">
-        {left}
-      </div>
+      <div {...paneProps('left', leftPercent)}>{left}</div>
 
-      <div
-        onMouseDown={onMouseDown}
-        className="flex-shrink-0 w-1.5 cursor-col-resize bg-blue-dark/10 hover:bg-blue-dark/30 active:bg-blue-dark/50 dark:bg-white/10 dark:hover:bg-white/25 dark:active:bg-white/40 transition-colors relative group"
-      >
-        <div className="absolute inset-y-0 -left-1 -right-1" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-8 w-1 rounded-full bg-blue-dark/30 group-hover:bg-blue-dark dark:bg-white/30 dark:group-hover:bg-white transition-colors" />
-      </div>
+      {!isMobile && (
+        <div
+          onMouseDown={onMouseDown}
+          className="flex-shrink-0 w-1.5 cursor-col-resize bg-blue-dark/10 hover:bg-blue-dark/30 active:bg-blue-dark/50 dark:bg-white/10 dark:hover:bg-white/25 dark:active:bg-white/40 transition-colors relative group"
+        >
+          <div className="absolute inset-y-0 -left-1 -right-1" />
+          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-8 w-1 rounded-full bg-blue-dark/30 group-hover:bg-blue-dark dark:bg-white/30 dark:group-hover:bg-white transition-colors" />
+        </div>
+      )}
 
-      <div style={{ width: `${100 - leftPercent}%` }} className="overflow-auto">
-        {right}
-      </div>
+      <div {...paneProps('right', 100 - leftPercent)}>{right}</div>
     </div>
   );
 }

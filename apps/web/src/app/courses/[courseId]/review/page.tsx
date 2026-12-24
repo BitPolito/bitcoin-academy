@@ -133,7 +133,6 @@ export default function CourseReviewPage() {
   const hasUnsavedText =
     !!lesson && lesson.id === selectedLessonId && editedContent !== lesson.content;
   const [tab, setTab] = useState<PaneTab>('left');
-  // Here, because the outline is unmounted while a phone shows the lesson.
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
