@@ -409,6 +409,8 @@ export function OutputPane({
     setLoading(true);
     setActiveAction(null);
     setSessionRestored(false);
+    setShowEvidence(false);
+    setShowInspect(false);
 
     // Add user + empty assistant messages atomically; capture assistant index inside
     // the updater to avoid stale closure values in concurrent-mode React (A6).
@@ -487,6 +489,8 @@ export function OutputPane({
     setLoading(true);
     setActiveAction(action);
     setSessionRestored(false);
+    setShowEvidence(false);
+    setShowInspect(false);
     setMessages((prev) => [
       ...prev,
       { role: 'user', content: `[${action}] ${query}`, request: { action, query } },
@@ -629,10 +633,10 @@ export function OutputPane({
 
   return (
     // On a short screen the thread keeps its minimum height and the pane scrolls under its header
-    // and its question field.
-    <div className="h-full flex flex-col overflow-y-auto scroll-pt-16 scroll-pb-40 ws-scroll bg-white dark:bg-blue-dark">
+    // and its question field. On a very short one, as with a large zoom, these scroll too.
+    <div className="h-full flex flex-col overflow-y-auto tall:scroll-pt-16 tall:scroll-pb-40 ws-scroll bg-white dark:bg-blue-dark">
       {/* Header */}
-      <div className="sticky top-0 z-10 bg-white dark:bg-blue-dark flex-shrink-0 px-5 py-3 b-thin-b flex items-center gap-3">
+      <div className="tall:sticky top-0 z-10 bg-white dark:bg-blue-dark flex-shrink-0 px-5 py-3 b-thin-b flex items-center gap-3">
         <span className="mono text-[10px] tracking-[0.22em] uppercase opacity-70">AI Tutor</span>
         {selectedLesson && (
           <span className="font-medium text-sm truncate">{selectedLesson.title}</span>
@@ -975,7 +979,7 @@ export function OutputPane({
       )}
 
       {/* Input area */}
-      <div className="sticky bottom-0 z-10 bg-white dark:bg-blue-dark flex-shrink-0 b-thin-t p-4">
+      <div className="tall:sticky bottom-0 z-10 bg-white dark:bg-blue-dark flex-shrink-0 b-thin-t p-4">
         {/* Scope chips */}
         <div className="flex items-center gap-2 mb-2">
           <span className="chip text-[10px]" style={{ border: '1px solid currentColor' }}>

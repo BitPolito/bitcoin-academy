@@ -258,7 +258,7 @@ with description, output type and an example query, and is exposed to the fronte
 required actions are implemented, plus `derive` and `compare`.
 
 On a short screen the answer keeps a minimum height and the study actions scroll away; the question
-field stays on the screen.
+field stays on the screen, except on a very short one, such as a phone held sideways.
 
 ---
 

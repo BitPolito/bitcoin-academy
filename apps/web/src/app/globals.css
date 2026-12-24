@@ -27,6 +27,7 @@
 }
 
 @custom-variant dark (&:where(.dark, .dark *));
+@custom-variant tall (@media (min-height: 30rem));
 /* The status colors for text on the blue background of the dark mode. */
 .dark {
   --color-ok: #7ee2a0;
