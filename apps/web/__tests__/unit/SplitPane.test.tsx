@@ -43,13 +43,13 @@ it('resizes by dragging, within the limits, until the button is released', () =>
 
 it('shows one pane at a time on a phone, starting with the answer', () => {
   show(true);
-  expect(screen.getByText('answer')).toBeInTheDocument();
-  expect(screen.queryByText('sources')).not.toBeInTheDocument();
+  expect(screen.getByText('answer')).toBeVisible();
+  expect(screen.getByText('sources')).not.toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
-  expect(screen.getByText('sources')).toBeInTheDocument();
-  expect(screen.queryByText('answer')).not.toBeInTheDocument();
+  expect(screen.getByText('sources')).toBeVisible();
+  expect(screen.getByText('answer')).not.toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Study' }));
-  expect(screen.getByText('answer')).toBeInTheDocument();
+  expect(screen.getByText('answer')).toBeVisible();
 });
 
 it('changes layout when the screen changes', () => {
@@ -72,10 +72,25 @@ it('opens on a phone the tab that the page asks for, under the names of the page
     />
   );
   const { rerender } = render(pane('left'));
-  expect(screen.getByText('chapters')).toBeInTheDocument();
+  expect(screen.getByText('chapters')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Lesson' }));
   expect(onTabChange).toHaveBeenCalledWith('right');
   rerender(pane('right'));
-  expect(screen.getByText('text')).toBeInTheDocument();
-  expect(screen.queryByText('chapters')).not.toBeInTheDocument();
+  expect(screen.getByText('text')).toBeVisible();
+  expect(screen.getByText('chapters')).not.toBeVisible();
+});
+
+it('keeps both panes, and what was typed in them, across tabs and screens', () => {
+  show(true).unmount();
+  render(<SplitPane left={<p>sources</p>} right={<input aria-label="question" />} />);
+  const field = screen.getByLabelText('question');
+  fireEvent.change(field, { target: { value: 'What is a UTXO?' } });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Study' }));
+  act(() => onScreenChange({ matches: false }));
+  act(() => onScreenChange({ matches: true }));
+
+  expect(screen.getByLabelText('question')).toBe(field);
+  expect(field).toHaveValue('What is a UTXO?');
 });
