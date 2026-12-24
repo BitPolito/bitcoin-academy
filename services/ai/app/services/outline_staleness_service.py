@@ -29,23 +29,24 @@ def source_snapshot(db: Session, chunk_ids: list[str]) -> list[dict[str, str]]:
     ]
 
 
-def mark_new_document(db: Session, course_id: str, filename: str) -> None:
+def _mark_outline(db: Session, course_id: str, reason: str) -> None:
+    """Flag the outline of the course, if the course has one."""
     course = db.query(Course).filter(Course.id == course_id).first()
     if course is None or not db.query(Chapter).filter(Chapter.course_id == course_id).first():
         return
     course.outline_stale = True
-    course.outline_stale_reason = f'New source "{filename}" is ready for outline review.'
+    course.outline_stale_reason = reason
     course.outline_stale_at = _now()
+
+
+def mark_new_document(db: Session, course_id: str, filename: str) -> None:
+    _mark_outline(db, course_id, f'New source "{filename}" is ready for outline review.')
 
 
 def mark_document_changed(db: Session, document_id: str, reason: str) -> int:
     document = db.query(CourseDocument).filter(CourseDocument.id == document_id).first()
     if document is not None:
-        course = db.query(Course).filter(Course.id == document.course_id).first()
-        if course is not None:
-            course.outline_stale = True
-            course.outline_stale_reason = reason
-            course.outline_stale_at = _now()
+        _mark_outline(db, document.course_id, reason)
     direct_ids = {row.id for row in db.query(ChunkParent.id).filter(ChunkParent.doc_id == document_id).all()}
     lessons = db.query(Lesson).join(Chapter).all()
     affected: list[Lesson] = []

@@ -1,6 +1,7 @@
 /**
  * Unit tests for login page component
  */
+import { readFileSync } from 'node:fs';
 import '@testing-library/jest-dom';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -63,7 +64,25 @@ describe('LoginPage', () => {
     });
   });
 
+  it('sends the form with POST', () => {
+    render(<LoginPage />);
+    expect(document.forms[0].method).toBe('post');
+  });
+
   describe('Validation', () => {
+    it('keeps a border around a field with an error', () => {
+      const style = document.createElement('style');
+      style.textContent = readFileSync('src/app/globals.css', 'utf8');
+      document.head.append(style);
+      render(<LoginPage />);
+      fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+
+      const email = screen.getByLabelText(/email/i);
+      expect(email).toHaveAttribute('aria-invalid', 'true');
+      expect(getComputedStyle(email).borderTopStyle).toBe('solid');
+      style.remove();
+    });
+
     it('shows error when email is empty', async () => {
       render(<LoginPage />);
 

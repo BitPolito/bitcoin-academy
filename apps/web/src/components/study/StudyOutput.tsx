@@ -54,7 +54,7 @@ export function StudyOutput({ result, courseId }: StudyOutputProps) {
       {!hasCitations && !result.retrieval_used && result.action !== 'retrieve' && hasOutput && (
         <div
           className="b-thin rounded-md px-4 py-3 text-sm"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           No passages from this course matched the request, so no answer was generated. Try a
           specific concept, term or section title from your material.
@@ -64,7 +64,7 @@ export function StudyOutput({ result, courseId }: StudyOutputProps) {
       {!hasOutput && hasCitations && result.action !== 'retrieve' && (
         <div
           className="b-thin rounded-md px-4 py-3 text-sm"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           LLM generation unavailable. Showing source passages below.
         </div>
@@ -189,14 +189,14 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
                     : revealed && isSelected && isWrong
                       ? 'bg-[rgba(179,38,30,0.08)] dark:bg-[rgba(179,38,30,0.15)]'
                       : isSelected
-                        ? 'bg-blue-dark text-white'
+                        ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                         : 'hover:bg-blue-dark/5 dark:hover:bg-white/5'
                 }`}
                 style={
                   revealed && isCorrect
-                    ? { borderColor: '#1a7f3a' }
+                    ? { borderColor: 'var(--color-ok)' }
                     : revealed && isSelected && isWrong
-                      ? { borderColor: '#b3261e' }
+                      ? { borderColor: 'var(--color-err)' }
                       : {}
                 }
               >
@@ -218,8 +218,8 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
                   color: !correctLetter
                     ? undefined
                     : selected === correctLetter
-                      ? '#1a7f3a'
-                      : '#b3261e',
+                      ? 'var(--color-ok)'
+                      : 'var(--color-err)',
                 }}
               >
                 {!correctLetter
@@ -250,9 +250,9 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
           {revealed && correctLetter && (
             <div
               className="mt-2 b-thin rounded-md px-3 py-2"
-              style={{ borderColor: '#1a7f3a', background: 'rgba(26,127,58,0.06)' }}
+              style={{ borderColor: 'var(--color-ok)', background: 'rgba(26,127,58,0.06)' }}
             >
-              <p className="font-mono text-[12px]" style={{ color: '#1a7f3a' }}>
+              <p className="font-mono text-[12px]" style={{ color: 'var(--color-ok)' }}>
                 Answer: {correctLetter}
               </p>
               {explanation && (
@@ -374,9 +374,9 @@ function OralQuestionCard({ q, index }: { q: OralQuestion; index: number }) {
         <div className="space-y-2">
           <div
             className="b-thin rounded-md px-3 py-2"
-            style={{ borderColor: '#1a7f3a', background: 'rgba(26,127,58,0.05)' }}
+            style={{ borderColor: 'var(--color-ok)', background: 'rgba(26,127,58,0.05)' }}
           >
-            <p className="font-mono text-[10px] tracking-[0.18em] uppercase mb-1" style={{ color: '#1a7f3a' }}>
+            <p className="font-mono text-[10px] tracking-[0.18em] uppercase mb-1" style={{ color: 'var(--color-ok)' }}>
               Model answer
             </p>
             <p className="text-[13px] leading-snug">{q.modelAnswer}</p>

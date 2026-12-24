@@ -69,7 +69,8 @@ export function AccountForm({ submitLabel, onSubmit, children }: AccountFormProp
   };
 
   return (
-    <form className="space-y-5" onSubmit={handleSubmit}>
+    // POST keeps the fields out of the address if the form is sent before the page is ready.
+    <form className="space-y-5" method="post" onSubmit={handleSubmit}>
       {error && (
         <p className="form-alert-err text-sm text-red-600 dark:text-red-400" role="alert">
           {error}

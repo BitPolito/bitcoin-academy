@@ -93,11 +93,11 @@ function ScoreBar({ score, rerank }: { score: number; rerank?: number }) {
       <div className="flex-1 h-3 b-thin relative overflow-hidden">
         <div
           className="absolute inset-y-0 left-0 h-full opacity-30"
-          style={{ width: `${score * 100}%`, background: '#001CE0' }}
+          style={{ width: `${score * 100}%`, background: 'currentColor' }}
         />
         <div
           className="absolute inset-y-0 left-0 h-full"
-          style={{ width: `${r * 100}%`, background: '#001CE0' }}
+          style={{ width: `${r * 100}%`, background: 'currentColor' }}
         />
       </div>
       <span className="font-mono text-[10px] opacity-70 w-10 text-right tabular-nums">
@@ -169,7 +169,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
               <span>
                 <span
                   className="inline-block w-2.5 h-2.5 align-middle mr-1"
-                  style={{ background: '#001CE0' }}
+                  style={{ background: 'currentColor' }}
                 />
                 retrieval score
               </span>
@@ -189,7 +189,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
                     <span className="opacity-70 tabular-nums ml-2">{s.pct}%</span>
                   </div>
                   <div className="h-1.5 b-thin overflow-hidden">
-                    <div className="h-full" style={{ width: `${s.pct}%`, background: '#001CE0' }} />
+                    <div className="h-full" style={{ width: `${s.pct}%`, background: 'currentColor' }} />
                   </div>
                 </li>
               ))}
@@ -817,7 +817,7 @@ export function OutputPane({
               <div
                 className={`max-w-[85%] rounded-lg px-4 py-3 ${
                   msg.role === 'user'
-                    ? 'bg-blue-dark text-white'
+                    ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                     : 'b-thin bg-white dark:bg-blue-dark/40'
                 }`}
               >
@@ -935,7 +935,7 @@ export function OutputPane({
               </p>
               <div
                 className="h-1.5 rounded bar-stripes"
-                style={{ background: '#001CE0', opacity: 0.6 }}
+                style={{ background: 'currentColor', opacity: 0.6 }}
               />
               <div className="h-2 rounded bg-blue-dark/10 animate-pulse w-4/5 mt-1" />
               <div className="h-2 rounded bg-blue-dark/10 animate-pulse w-3/5" />

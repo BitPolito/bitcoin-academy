@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
+import httpx
 from arq.connections import ArqRedis
 from arq.jobs import Job, JobStatus
 from redis.exceptions import RedisError
@@ -13,12 +14,29 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError
 from app.db.models import Course, GenerationRun, GenerationRunStatus
+from app.services import qvac_router
+from app.services.qvac_structured import LlmDisabledError
 
 logger = logging.getLogger(__name__)
 
 INTERRUPTED = "Generation was interrupted before it finished. Start it again."
 UNFINISHED = (GenerationRunStatus.QUEUED, GenerationRunStatus.RUNNING)
 SECOND_LOOK_SECONDS = 1
+
+
+def failure_message(exc: BaseException) -> str:
+    """What the reviewer reads when *exc* ended a run. The log has the exception itself."""
+    if isinstance(exc, asyncio.CancelledError):
+        return INTERRUPTED
+    if isinstance(exc, LlmDisabledError):
+        return "The language model is turned off on this server."
+    if isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout):
+        return "The model took too long to answer. Start it again."
+    if isinstance(exc, httpx.TransportError):
+        return "The model service is not reachable. Try again in a few minutes."
+    if isinstance(exc, httpx.HTTPError) and qvac_router.models_not_ready(exc):
+        return "The AI models are not ready yet. Try again in a few minutes."
+    return "Something went wrong during the generation. Start it again."
 
 
 def now_iso() -> str:
@@ -64,8 +82,7 @@ def ends_run(job: Callable[..., Awaitable[None]]) -> Callable[..., Awaitable[Non
             db.rollback()
             run = db.query(GenerationRun).filter(GenerationRun.id == run_id).first()
             if run is not None:
-                interrupted = isinstance(exc, asyncio.CancelledError)
-                update_run(run, db, GenerationRunStatus.ERROR, error=INTERRUPTED if interrupted else str(exc))
+                update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
             raise
 
     return wrapper

@@ -84,7 +84,7 @@ export function SourcePane({
               {isCompleted ? (
                 <div
                   className="flex items-center gap-2 font-mono text-[11px]"
-                  style={{ color: '#1a7f3a' }}
+                  style={{ color: 'var(--color-ok)' }}
                 >
                   <svg
                     className="h-4 w-4"

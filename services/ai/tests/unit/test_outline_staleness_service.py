@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from app.db.models import Chapter, ChunkParent, CourseDocument, Lesson
+from app.db.models import Chapter, ChunkParent, Course, CourseDocument, Lesson, Section
 from app.services.outline_staleness_service import (
     mark_document_changed,
     mark_new_document,
@@ -180,3 +180,14 @@ def test_lessons_of_other_courses_are_not_touched(db):
     move_sources(db, "another course", "doc", [("doc_p0000", "new"), ("doc_p0001", "one")])
 
     assert json.loads(lesson.source_refs_json) == ["doc_p0000"]
+
+
+def test_a_changed_document_flags_no_outline_in_a_course_without_one(db):
+    course = Course(title="Empty course", section=Section(title="S"))
+    db.add(course)
+    db.flush()
+    db.add(CourseDocument(id="doc", course_id=course.id, filename="source.pdf", size=10))
+    db.commit()
+
+    assert mark_document_changed(db, "doc", "Source was deleted") == 0
+    assert not course.outline_stale

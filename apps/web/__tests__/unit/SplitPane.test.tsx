@@ -58,3 +58,24 @@ it('changes layout when the screen changes', () => {
   act(() => onScreenChange({ matches: true }));
   expect(screen.getByRole('button', { name: 'Sources' })).toBeInTheDocument();
 });
+
+it('opens on a phone the tab that the page asks for, under the names of the page', () => {
+  show(true).unmount();
+  const onTabChange = jest.fn();
+  const pane = (tab: 'left' | 'right') => (
+    <SplitPane
+      left={<p>chapters</p>}
+      right={<p>text</p>}
+      tabNames={['Outline', 'Lesson']}
+      tab={tab}
+      onTabChange={onTabChange}
+    />
+  );
+  const { rerender } = render(pane('left'));
+  expect(screen.getByText('chapters')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Lesson' }));
+  expect(onTabChange).toHaveBeenCalledWith('right');
+  rerender(pane('right'));
+  expect(screen.getByText('text')).toBeInTheDocument();
+  expect(screen.queryByText('chapters')).not.toBeInTheDocument();
+});

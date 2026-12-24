@@ -65,15 +65,17 @@ export function TopBar() {
 
   return (
     <header className="sticky top-0 z-40 bg-surface dark:bg-blue-dark b-thin-b">
-      <div className="max-w-8xl mx-auto px-6 h-14 flex items-center gap-6">
-        <BrandMark />
+      <div className="max-w-8xl mx-auto px-3 sm:px-6 h-14 flex items-center gap-2 sm:gap-6">
+        <div className="flex flex-shrink-0">
+          <BrandMark />
+        </div>
 
-        <nav className="flex items-center gap-1 ml-2">
+        <nav className="flex items-center sm:gap-1 sm:ml-2 min-w-0 overflow-x-auto">
           {tabs.map((tab) => (
             <Link
               key={tab.id}
               href={tab.href}
-              className={`px-3 h-8 rounded-md font-mono text-[11px] tracking-[0.14em] uppercase whitespace-nowrap transition-all inline-flex items-center ${
+              className={`px-1.5 sm:px-3 h-8 rounded-md font-mono text-[11px] sm:tracking-[0.14em] uppercase whitespace-nowrap transition-all inline-flex items-center ${
                 tab.active
                   ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                   : 'hover:bg-blue-dark/5 dark:hover:bg-white/10'
@@ -87,7 +89,7 @@ export function TopBar() {
         {process.env.NODE_ENV === 'development' && courseId && (
           <Link
             href={`/courses/${courseId}/debug`}
-            className={`px-3 h-8 rounded-md font-mono text-[11px] tracking-[0.14em] uppercase whitespace-nowrap transition-all inline-flex items-center ${
+            className={`px-3 h-8 rounded-md font-mono text-[11px] tracking-[0.14em] uppercase whitespace-nowrap transition-all hidden lg:inline-flex items-center ${
               isDebug
                 ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                 : 'opacity-50 hover:opacity-100 hover:bg-blue-dark/5 dark:hover:bg-white/10'
@@ -97,7 +99,7 @@ export function TopBar() {
           </Link>
         )}
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex-shrink-0 flex items-center gap-1 sm:gap-2">
           {/* Dark mode toggle */}
           <button
             onClick={toggleDark}
@@ -132,7 +134,7 @@ export function TopBar() {
             <button
               type="button"
               onClick={() => signOut({ callbackUrl: '/login' })}
-              className="h-8 px-2 b-thin rounded-md font-mono text-[11px] whitespace-nowrap hover:bg-blue-dark/5 dark:hover:bg-white/10"
+              className="h-8 px-1.5 sm:px-2 b-thin rounded-md font-mono text-[11px] whitespace-nowrap hover:bg-blue-dark/5 dark:hover:bg-white/10"
             >
               Sign out
             </button>
