@@ -366,6 +366,18 @@ def _password_protected_pdf() -> bytes:
         )
 
 
+def _scan_with_page_numbers() -> bytes:
+    with pymupdf.open() as pdf:
+        for number in range(1, 7):
+            page = pdf.new_page()
+            picture = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 50))
+            picture.set_rect(picture.irect, (200, 220, 240))
+            page.insert_image(pymupdf.Rect(50, 50, 500, 700), pixmap=picture)
+            page.insert_text((290, 800), f"Page {number} of 6")
+        content: bytes = pdf.tobytes()
+    return content
+
+
 def _blank_deck() -> bytes:
     deck = Presentation()
     deck.slides.add_slide(deck.slide_layouts[6])
@@ -413,8 +425,9 @@ def test_file_refused_at_upload_leaves_nothing_behind(api, qvac, tmp_path, filen
     pytest.param("damaged.docx", lambda: _broken_xml("word"), "", id="corrupt-docx"),
     pytest.param("blank.pptx", _blank_deck, "No selectable text", id="pptx-without-text"),
     pytest.param("blank.docx", lambda: _docx_bytes(), "No selectable text", id="docx-without-text"),
-    pytest.param("short.docx", lambda: _docx_bytes(("Normal", "Too short to index.")),
-                 "no section contained enough text", id="docx-with-zero-chunks"),
+    pytest.param("symbols.docx", lambda: _docx_bytes(("Heading 1", "Notes"), ("Normal", "* * *")),
+                 "only numbers, symbols or figure captions", id="docx-without-words"),
+    pytest.param("scan.pdf", _scan_with_page_numbers, "Image-only or scanned PDFs", id="scanned-pdf"),
 ])
 def test_unusable_file_ends_in_error_and_leaves_nothing_indexed(
     api, db, qvac, filename, content, message
@@ -435,13 +448,28 @@ def test_unusable_file_ends_in_error_and_leaves_nothing_indexed(
     assert api.study("What does this document say?").json()["citations"] == []
 
 
-# ---------------------------------------------------------------------------
-# Degraded services
-# ---------------------------------------------------------------------------
-
 NOTES = CASES[2]
 PROBE = NOTES.probes[0]
 
+
+# ---------------------------------------------------------------------------
+# Short texts (#454)
+# ---------------------------------------------------------------------------
+
+def test_file_with_one_short_sentence_is_searchable_and_shown_in_the_preview(api, qvac):
+    definition = "A nonce is a number used once."
+    doc_id = api.upload("nonce.docx", _docx_bytes(("Heading 1", "Nonce"), ("Normal", definition)))
+
+    doc = api.detail(doc_id)
+    assert (doc["status"], doc["chunk_count"]) == ("ready", 1), doc["error_message"]
+    assert definition in api.study("What is a nonce?").json()["citations"][0]["snippet"]
+    [passage] = api.client.get(f"/api/documents/{doc_id}/preview?position=0").json()["sample_chunks"]
+    assert passage["text"] == f"# Nonce\n\n{definition}"
+
+
+# ---------------------------------------------------------------------------
+# Degraded services
+# ---------------------------------------------------------------------------
 
 def test_document_uploaded_while_qvac_is_down_is_recoverable(api, qvac):
     qvac.down = True

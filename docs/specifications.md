@@ -86,7 +86,13 @@ section, page/slide, chunk identifier, chunk type.
 **Implementation.** Parent-child hierarchical chunking with configurable overlap. Child chunks are
 used for retrieval precision; parents provide context at generation time via parent expansion. All
 required metadata fields are carried, plus dedicated chunk types (including formula/code blocks and
-`past_exam`). Paragraph chunks under 25 words are dropped as layout fragments. A slide is kept from 3 words
+`past_exam`). A paragraph, code block or formula under 25 words is joined to the text before it, or after it
+when it opens the section, in the same section and on the same page, so that its citation names the right
+page. The result is a paragraph, or a table when it holds one; both are indexed by meaning. A text
+without such a neighbour, for example a definition of one line, is a passage of its own with its heading.
+When the search passage before a short text is full, the short text is indexed with the last words of that
+passage. Text without a word or an equation, such as separators and page numbers, is dropped, and so is a
+heading without text. A file with nothing else is refused. A slide is kept from 3 words
 besides its title, so short slides stay searchable under their own number; slides with only a title,
 and repeated date, footer and slide number fields, are not indexed.
 
@@ -222,7 +228,9 @@ shows the passages of the cited page, or says that the page has no extracted tex
 
 The preview shows the whole stored text of a document, in groups of 50 passages, with an outline of
 all its sections. It reads the passages saved at ingestion, so documents uploaded earlier need no new
-ingestion. Ingestion does not store paragraphs under 25 words, so these are not shown. A citation
+ingestion. Text without words, such as separators and page numbers, is not stored and not shown.
+Documents ingested before version 1.0 also miss their paragraphs under 25 words until they are
+processed again. A citation
 also carries the id of its passage: "View in source" opens the group that holds it, marks the cited
 words and scrolls to them. When the id is unknown, for example after a new ingestion, or belongs to
 another document, the preview opens at the start. The short samples under "Course material" end at a
