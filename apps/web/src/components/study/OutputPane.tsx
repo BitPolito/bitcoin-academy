@@ -515,7 +515,6 @@ export function OutputPane({
       const resultMessage: ActionMessage = { role: 'action-result', action, query, result: finalResult, durationMs };
       setMessages((prev) => replaceLastStreaming(prev, () => resultMessage));
 
-      if (streamingCitations.length > 0) setShowEvidence(true);
       // Notify parent (lesson progress, analytics) — same contract as buffered path.
       onActionResult?.(finalResult, selectedLesson ?? null);
       setLoading(false);
@@ -531,7 +530,6 @@ export function OutputPane({
         ...prev,
         { role: 'action-result', action, query, result, durationMs },
       ]);
-      if (result.citations.length > 0) setShowEvidence(true);
       onActionResult?.(result, selectedLesson ?? null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Study action failed.';

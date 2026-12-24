@@ -193,7 +193,7 @@ export default function CoursesPage() {
                 Local index · QVAC
               </span>
               <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-60">
-                v0.1 MVP
+                v1.0
               </span>
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -210,7 +210,6 @@ export default function CoursesPage() {
               <span className="font-mono text-[11px] opacity-70">
                 Local-first · all data on device
               </span>
-              <span className="font-mono text-[10px] tracking-[0.2em] uppercase">v0.1</span>
             </div>
           </div>
         </div>
