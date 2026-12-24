@@ -37,7 +37,7 @@ services:
       # Only caddy: the port of web is published below, so anyone can send it a
       # made-up X-Forwarded-For.
       - FORWARDED_ALLOW_IPS=10.203.17.250
-    # The base image runs uvicorn with 4 workers and no reloader, so mounting
+    # The base image runs uvicorn with 2 workers and no reloader, so mounting
     # source over /app changed nothing until the container was restarted.
     # A single worker with --reload is what makes the mount actually useful.
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload

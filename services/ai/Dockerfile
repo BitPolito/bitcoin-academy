@@ -22,4 +22,6 @@ COPY . .
 
 # Initialise the database once before the workers start: each worker's
 # lifespan would otherwise race the others on migrations and seeding.
-CMD ["sh", "-c", "python -m app.db.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4"]
+# Each worker loads its own copy of the ranking models (about 0.35 GB in all):
+# with more than two, raise the memory limit of the api service in Compose.
+CMD ["sh", "-c", "python -m app.db.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"]
