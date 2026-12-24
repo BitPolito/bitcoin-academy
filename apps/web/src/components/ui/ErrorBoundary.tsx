@@ -47,16 +47,16 @@ export class ErrorBoundary extends Component<Props, State> {
               />
             </svg>
             <p className="font-mono text-[11px] tracking-[0.14em] uppercase opacity-70 mb-1">
-              Errore di rendering
+              This part of the page failed
             </p>
             <p className="text-sm opacity-60 mb-4 leading-relaxed">
-              Qualcosa è andato storto in questa sezione.
+              Something went wrong here. The rest of the page still works.
             </p>
             <button
               onClick={this.handleReset}
               className="btn-ghost text-sm"
             >
-              Riprova
+              Try again
             </button>
           </div>
         </div>

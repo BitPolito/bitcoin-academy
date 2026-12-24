@@ -104,11 +104,10 @@ describe('sendChatMessageStream', () => {
     expect(tokens).toEqual(['first']);
   });
 
-  // OutputPane recognises the rate limit by this wording.
   it.each([
-    [429, {}, 'Troppe richieste'],
+    [429, {}, 'Too many requests'],
     [403, { error: { message: 'You cannot open this course.' } }, 'You cannot open this course.'],
-    [502, null, '502'],
+    [502, null, 'The service cannot be reached.'],
   ])('explains a refused request (%s)', async (status, body, message) => {
     mockFetch.mockResolvedValue({
       ok: false,
@@ -149,7 +148,7 @@ describe('sendChatMessageStream', () => {
     mockFetch.mockResolvedValue({ ok: true, body: { getReader: () => ({ read }) } });
 
     await expect(sendChatMessageStream('c1', 'q', jest.fn(), jest.fn())).rejects.toThrow(
-      'network error'
+      'Answer interrupted. Please retry.'
     );
   });
 

@@ -147,7 +147,7 @@ describe('apiFetch', () => {
     );
   });
 
-  it('falls back to a generic message when the error body is unparseable', async () => {
+  it('says in plain words that the service is not reachable', async () => {
     // A 502 from a proxy returns HTML, not JSON — this must not throw a
     // SyntaxError that masks the real status.
     mockFetch.mockResolvedValue({
@@ -158,7 +158,12 @@ describe('apiFetch', () => {
       },
     } as unknown as Response);
 
-    await expect(apiFetch('/courses')).rejects.toThrow('Request failed (502)');
+    await expect(apiFetch('/courses')).rejects.toThrow(
+      'The service cannot be reached. Please try again in a few minutes.'
+    );
+
+    mockFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(apiFetch('/courses')).rejects.toThrow('The service cannot be reached.');
   });
 
   it('exposes the full error body for callers that need it', async () => {

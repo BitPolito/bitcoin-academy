@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useToast } from '@/components/ui/Toast';
 import { sendChatMessageStream, submitFeedback, type Citation, type HistoryEntry } from '@/lib/services/chat';
 import { sendStudyAction, sendStudyActionStream } from '@/lib/services/study';
+import { ApiError } from '@/lib/api';
 import type { ApiCitationOut, ApiStudyResponse, StudyAction } from '@/lib/api/types';
 import type { Lesson } from '@/lib/services/courses';
 import { Markdown } from './Markdown';
@@ -18,6 +19,10 @@ interface ChatMessage {
   content: string;
   citations?: Citation[];
   showSources?: boolean;
+  /** The study action that a user message asked for, or that failed with this answer. */
+  request?: { action: StudyAction; query: string };
+  /** An answer in progress, or one that failed and can be asked again. */
+  state?: 'pending' | 'failed';
 }
 
 interface ActionMessage {
@@ -107,7 +112,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
   const byDoc: Record<string, { label: string; count: number }> = {};
   citations.forEach((c) => {
     const key = c.doc_id || 'unknown';
-    if (!byDoc[key]) byDoc[key] = { label: c.label || c.doc_id || 'Unknown', count: 0 };
+    if (!byDoc[key]) byDoc[key] = { label: c.label || 'Unknown', count: 0 };
     byDoc[key].count++;
   });
   const total = citations.length || 1;
@@ -126,7 +131,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
               <div className="flex items-center gap-3 mb-1.5">
                 <span className="font-mono text-[10px] opacity-70 w-5">[{i + 1}]</span>
                 <span className="text-[12.5px] font-medium truncate flex-1">
-                  {ev.label || ev.doc_id || 'Source'}
+                  {ev.label || 'Source'}
                 </span>
                 {ev.section && (
                   <span className="chip text-[10px]" style={{ border: '1px solid currentColor' }}>
@@ -214,7 +219,7 @@ function InspectDrawer({ msg }: { msg: ActionMessage }) {
       '{',
       `  "action": "${action}",`,
       `  "k": ${result.citations.length},`,
-      `  "sources": [${[...new Set(result.citations.map((c) => c.doc_id || 'unknown'))].map((d) => `"${d}"`).join(', ')}],`,
+      `  "sources": [${[...new Set(result.citations.map((c) => c.label || 'unknown'))].map((d) => `"${d}"`).join(', ')}],`,
       `  "avg_score": ${result.citations.length ? (result.citations.reduce((s, c) => s + c.score, 0) / result.citations.length).toFixed(3) : 0}`,
       '}',
     ],
@@ -229,7 +234,7 @@ function InspectDrawer({ msg }: { msg: ActionMessage }) {
   return (
     <div className="b-thin rounded-lg bg-white dark:bg-blue-dark/20 p-4 mt-2">
       <div className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70 mb-3">
-        Inspect · debug · MVP-only
+        Inspect · debug
       </div>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {Object.entries(lines).map(([title, content]) => (
@@ -268,12 +273,46 @@ const STORAGE_MAX_MESSAGES = 20;
 const MAX_HISTORY_ENTRIES = 10;
 const MAX_HISTORY_CHARS = 2000;
 
+/** The page was closed or reloaded before these answers were complete: say so. */
+function markInterrupted(messages: Message[]): Message[] {
+  // An answer can come after other messages: the student can ask while an action streams.
+  const unanswered: ChatMessage[] = []; // the latest first
+  for (const m of messages) {
+    if (m.role === 'user' && m.request) unanswered.unshift(m);
+    const answered = m.role === 'action-result' ? m : m.role === 'assistant' ? m.request : undefined;
+    if (!answered) continue;
+    const i = unanswered.findIndex(
+      ({ request }) => request?.action === answered.action && request.query === answered.query,
+    );
+    if (i >= 0) unanswered.splice(i, 1);
+  }
+  return messages.flatMap((m, i): Message[] => {
+    if (m.role === 'assistant' && m.state === 'pending') return [failedAnswer(m, INTERRUPTED)];
+    if (m.role !== 'user') return [m];
+    const isCut = unanswered.includes(m) || i === messages.length - 1;
+    return isCut
+      ? [m, { role: 'assistant', content: INTERRUPTED, state: 'failed', request: m.request }]
+      : [m];
+  });
+}
+
+const INTERRUPTED = '⚠ Answer interrupted. Please retry.';
+
+/** Keeps the part of the answer that arrived. */
+function failedAnswer(message: ChatMessage, notice: string): ChatMessage {
+  return {
+    ...message,
+    content: (message.content ? message.content + '\n\n' : '') + notice,
+    state: 'failed',
+  };
+}
+
 function loadStoredMessages(userId: string | undefined, courseId: string): Message[] {
   if (!userId) return [];
   try {
     localStorage.removeItem(`study:${courseId}`); // saved by older versions, for nobody in particular
     const raw = localStorage.getItem(storageKey(userId, courseId));
-    return raw ? (JSON.parse(raw) as Message[]) : [];
+    return raw ? markInterrupted(JSON.parse(raw) as Message[]) : [];
   } catch {
     return [];
   }
@@ -291,6 +330,8 @@ function saveMessages(userId: string, courseId: string, msgs: Message[]) {
     /* storage unavailable */
   }
 }
+
+const isRateLimit = (err: unknown) => err instanceof ApiError && err.status === 429;
 
 export function OutputPane({
   courseId,
@@ -317,8 +358,6 @@ export function OutputPane({
   // Captures the index of the in-flight assistant message inside the functional
   // setMessages updater so it stays correct across React's concurrent-mode batching.
   const assistantIdxRef = useRef(-1);
-  const [retryQuestion, setRetryQuestion] = useState<string | null>(null);
-  const [retryAction, setRetryAction] = useState<{ action: StudyAction; query: string } | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const { showToast } = useToast();
 
@@ -361,8 +400,6 @@ export function OutputPane({
 
     setLoading(true);
     setActiveAction(null);
-    setRetryQuestion(null);
-    setRetryAction(null);
     setSessionRestored(false);
 
     // Add user + empty assistant messages atomically; capture assistant index inside
@@ -370,7 +407,7 @@ export function OutputPane({
     setMessages((prev) => {
       const base = trimFailedPair ? prev.slice(0, -2) : prev;
       assistantIdxRef.current = base.length + 1;
-      return [...base, { role: 'user', content: question }, { role: 'assistant', content: '' }];
+      return [...base, { role: 'user', content: question }, { role: 'assistant', content: '', state: 'pending' }];
     });
 
     try {
@@ -397,25 +434,27 @@ export function OutputPane({
         history,
         signal,
       );
+      setMessages((prev) =>
+        prev.map((m, mi) =>
+          mi === assistantIdxRef.current && m.role === 'assistant'
+            ? m.content.trim()
+              ? { ...m, state: undefined }
+              : failedAnswer(m, '⚠ No response received.')
+            : m
+        )
+      );
     } catch (err) {
       if (signal?.aborted) return;
       const errMsg = err instanceof Error ? err.message : '';
-      const is429 = errMsg.includes('Troppe richieste');
       // Append error notice after any tokens already streamed (A9).
       setMessages((prev) =>
         prev.map((m, mi) =>
           mi === assistantIdxRef.current && m.role === 'assistant'
-            ? {
-                ...m,
-                content:
-                  (m.content ? m.content + '\n\n' : '') +
-                  (errMsg ? `⚠ ${errMsg}` : '⚠ Could not complete response.'),
-              }
+            ? failedAnswer(m, `⚠ ${errMsg || 'Could not complete response.'}`)
             : m
         )
       );
-      showToast(is429 ? 'Troppe richieste — riprova tra qualche secondo.' : 'Connection lost — try again.', 'warn');
-      setRetryQuestion(question);
+      showToast(isRateLimit(err) ? errMsg : 'Connection lost — try again.', 'warn');
     } finally {
       setLoading(false);
     }
@@ -429,23 +468,21 @@ export function OutputPane({
   }
 
   function handleRetry() {
-    if (loading) return;
-    if (retryAction) {
-      void handleAction(retryAction.action, retryAction.query);
-      return;
-    }
-    if (!retryQuestion || loading) return;
-    executeSend(retryQuestion, { trimFailedPair: true });
+    const [question, failed] = messages.slice(-2);
+    if (loading || failed?.role !== 'assistant') return;
+    if (failed.request) void handleAction(failed.request.action, failed.request.query);
+    else if (question.role === 'user') void executeSend(question.content, { trimFailedPair: true });
   }
 
   async function handleAction(action: StudyAction, queryOverride?: string) {
     const query = queryOverride || input.trim() || selectedLesson?.title || 'this course material';
     setLoading(true);
     setActiveAction(action);
-    setRetryQuestion(null);
-    setRetryAction(null);
     setSessionRestored(false);
-    setMessages((prev) => [...prev, { role: 'user', content: `[${action}] ${query}` }]);
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', content: `[${action}] ${query}`, request: { action, query } },
+    ]);
     const t0 = Date.now();
     const signal = leftRef.current?.signal;
 
@@ -485,12 +522,11 @@ export function OutputPane({
       } catch (err) {
         if (signal?.aborted) return;
         const msg = err instanceof Error ? err.message : 'Study action failed.';
-        if (msg.includes('Troppe richieste')) showToast('Troppe richieste — riprova tra qualche secondo.', 'warn');
+        if (isRateLimit(err)) showToast(msg, 'warn');
         setMessages((prev) => [
           ...(answer ? replaceLastStreaming(prev, (m) => ({ ...m, interrupted: true })) : prev),
-          { role: 'assistant', content: `Error: ${msg}` },
+          { role: 'assistant', content: `Error: ${msg}`, state: 'failed', request: { action, query } },
         ]);
-        setRetryAction({ action, query });
         setLoading(false);
         setActiveAction(null);
         return;
@@ -499,7 +535,10 @@ export function OutputPane({
       const durationMs = Date.now() - t0;
 
       if (!answer) {
-        setMessages((prev) => [...prev, { role: 'assistant', content: 'No response received.' }]);
+        setMessages((prev) => [
+          ...prev,
+          { role: 'assistant', content: 'No response received.', state: 'failed', request: { action, query } },
+        ]);
         setLoading(false);
         setActiveAction(null);
         return;
@@ -533,12 +572,10 @@ export function OutputPane({
       onActionResult?.(result, selectedLesson ?? null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Study action failed.';
-      if (err instanceof Error && msg.includes('Troppe richieste')) {
-        showToast('Troppe richieste — riprova tra qualche secondo.', 'warn');
-      }
+      if (isRateLimit(err)) showToast(msg, 'warn');
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: `Error: ${msg}` },
+        { role: 'assistant', content: `Error: ${msg}`, state: 'failed', request: { action, query } },
       ]);
     } finally {
       setLoading(false);
@@ -559,6 +596,8 @@ export function OutputPane({
     // Deferred: StrictMode unmounts once right after mounting, which would abort it.
     const start = setTimeout(() => {
       didAutoFireRef.current = true;
+      // Once only: a reload or "Back" must not find the action in the address again.
+      window.history.replaceState(null, '', window.location.pathname);
       handleAction(initialAction, initialQuery);
     });
     return () => clearTimeout(start);
@@ -589,13 +628,13 @@ export function OutputPane({
           <span className="font-medium text-sm truncate">{selectedLesson.title}</span>
         )}
         {lastActionResult && (
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex flex-shrink-0 items-center gap-1">
             <button
               onClick={() => {
                 setShowEvidence((v) => !v);
                 setShowInspect(false);
               }}
-              className={`font-mono text-[10px] tracking-[0.18em] uppercase px-2.5 h-7 rounded-md transition-all ${
+              className={`font-mono text-[10px] tracking-[0.18em] uppercase whitespace-nowrap px-2.5 h-7 rounded-md transition-all ${
                 showEvidence
                   ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                   : 'b-thin hover:bg-blue-dark/5'
@@ -608,7 +647,7 @@ export function OutputPane({
                 setShowInspect((v) => !v);
                 setShowEvidence(false);
               }}
-              className={`font-mono text-[10px] tracking-[0.18em] uppercase px-2.5 h-7 rounded-md transition-all ${
+              className={`font-mono text-[10px] tracking-[0.18em] uppercase whitespace-nowrap px-2.5 h-7 rounded-md transition-all ${
                 showInspect
                   ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                   : 'b-thin hover:bg-blue-dark/5'
@@ -633,7 +672,7 @@ export function OutputPane({
         {/* Session restored banner */}
         {sessionRestored && messages.length > 0 && (
           <div className="flex items-center gap-3 b-thin rounded-md px-3 py-2 font-mono text-[11px] opacity-70">
-            <span>Sessione precedente ripristinata</span>
+            <span>Previous session restored</span>
             <button
               onClick={() => {
                 setMessages([]);
@@ -642,7 +681,7 @@ export function OutputPane({
               }}
               className="ml-auto underline hover:opacity-100"
             >
-              Ricomincia da zero
+              Start over
             </button>
           </div>
         )}
@@ -667,7 +706,7 @@ export function OutputPane({
             <div className="text-center max-w-xs">
               <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
               <p className="font-mono text-[11px] opacity-60 leading-relaxed mb-4">
-                Scrivi un argomento qui sotto e scegli un&apos;azione di studio — o fai una domanda libera.
+                Type a topic below and pick a study action, or ask any question.
               </p>
               <div className="flex flex-wrap justify-center gap-2">
                 {(['summarize', 'explain', 'quiz'] as const).map((a) => (
@@ -734,7 +773,7 @@ export function OutputPane({
                       });
                     }}
                     className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm flex-shrink-0"
-                    title="Copia risposta"
+                    title="Copy answer"
                   >
                     {copiedIdx === i ? '✓' : '⎘'}
                   </button>
@@ -782,8 +821,11 @@ export function OutputPane({
                     : 'b-thin bg-white dark:bg-blue-dark/40'
                 }`}
               >
-                {/* Chat renders as plain text — the LLM system prompt requests no Markdown. */}
-                <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                {msg.role === 'assistant' ? (
+                  <Markdown>{msg.content}</Markdown>
+                ) : (
+                  <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                )}
                 {msg.role === 'assistant' && msg.citations && msg.citations.length > 0 && (
                   <div className="mt-2">
                     <button
@@ -863,13 +905,13 @@ export function OutputPane({
                         });
                       }}
                       className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm"
-                      title="Copia risposta"
+                      title="Copy answer"
                     >
                       {copiedIdx === i ? '✓' : '⎘'}
                     </button>
                   </div>
                 )}
-                {msg.role === 'assistant' && (retryQuestion !== null || retryAction !== null) && isLast && (
+                {msg.role === 'assistant' && msg.state === 'failed' && isLast && (
                   <div className="mt-2 pt-2 b-thin-t">
                     <button
                       onClick={handleRetry}
@@ -974,7 +1016,7 @@ export function OutputPane({
             </svg>
           </button>
         </div>
-        <p className="mt-1.5 font-mono text-[10px] opacity-50">
+        <p className="hidden lg:block mt-1.5 font-mono text-[10px] opacity-50">
           Enter to send · Shift+Enter for new line
         </p>
       </div>

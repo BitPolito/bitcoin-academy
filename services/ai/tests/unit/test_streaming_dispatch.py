@@ -389,9 +389,8 @@ async def test_chat_stream_serves_a_cache_hit_without_calling_retrieval():
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_reports_retrieval_failure_in_italian_and_stops():
-    """Matches the README's documented failure message — this exact string is
-    what a student sees when QVAC is not running."""
+async def test_chat_stream_reports_retrieval_failure_and_stops():
+    """This is what a student sees when QVAC is not running."""
     with patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
          patch.object(chat_service, "_retrieve_and_rank",
@@ -399,7 +398,7 @@ async def test_chat_stream_reports_retrieval_failure_in_italian_and_stops():
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
     assert len(chunks) == 1
-    assert "non è disponibile" in chunks[0]
+    assert "search service is not available" in chunks[0]
 
 
 @pytest.mark.asyncio
@@ -455,4 +454,4 @@ async def test_chat_stream_falls_back_to_a_raw_source_snippet_when_everything_fa
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
     assert "raw retrieved passage" in chunks[0]
-    assert "non disponibile" in chunks[0]
+    assert "could not be generated" in chunks[0]
