@@ -107,7 +107,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
   const byDoc: Record<string, { label: string; count: number }> = {};
   citations.forEach((c) => {
     const key = c.doc_id || 'unknown';
-    if (!byDoc[key]) byDoc[key] = { label: c.label || c.doc_id || 'Unknown', count: 0 };
+    if (!byDoc[key]) byDoc[key] = { label: c.label || 'Unknown', count: 0 };
     byDoc[key].count++;
   });
   const total = citations.length || 1;
@@ -126,7 +126,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
               <div className="flex items-center gap-3 mb-1.5">
                 <span className="font-mono text-[10px] opacity-70 w-5">[{i + 1}]</span>
                 <span className="text-[12.5px] font-medium truncate flex-1">
-                  {ev.label || ev.doc_id || 'Source'}
+                  {ev.label || 'Source'}
                 </span>
                 {ev.section && (
                   <span className="chip text-[10px]" style={{ border: '1px solid currentColor' }}>
@@ -214,7 +214,7 @@ function InspectDrawer({ msg }: { msg: ActionMessage }) {
       '{',
       `  "action": "${action}",`,
       `  "k": ${result.citations.length},`,
-      `  "sources": [${[...new Set(result.citations.map((c) => c.doc_id || 'unknown'))].map((d) => `"${d}"`).join(', ')}],`,
+      `  "sources": [${[...new Set(result.citations.map((c) => c.label || 'unknown'))].map((d) => `"${d}"`).join(', ')}],`,
       `  "avg_score": ${result.citations.length ? (result.citations.reduce((s, c) => s + c.score, 0) / result.citations.length).toFixed(3) : 0}`,
       '}',
     ],
@@ -229,7 +229,7 @@ function InspectDrawer({ msg }: { msg: ActionMessage }) {
   return (
     <div className="b-thin rounded-lg bg-white dark:bg-blue-dark/20 p-4 mt-2">
       <div className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70 mb-3">
-        Inspect · debug · MVP-only
+        Inspect · debug
       </div>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {Object.entries(lines).map(([title, content]) => (
@@ -782,8 +782,11 @@ export function OutputPane({
                     : 'b-thin bg-white dark:bg-blue-dark/40'
                 }`}
               >
-                {/* Chat renders as plain text — the LLM system prompt requests no Markdown. */}
-                <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                {msg.role === 'assistant' ? (
+                  <Markdown>{msg.content}</Markdown>
+                ) : (
+                  <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                )}
                 {msg.role === 'assistant' && msg.citations && msg.citations.length > 0 && (
                   <div className="mt-2">
                     <button
