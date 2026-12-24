@@ -146,7 +146,7 @@ export function ContentChunks({
                   <h4 className="text-red-800 dark:text-red-300 font-semibold text-xs mb-1">
                     Not available for study
                   </h4>
-                  <p className="text-red-600 dark:text-red-400 text-[11px] leading-relaxed">
+                  <p className="text-err text-[11px] leading-relaxed">
                     {doc.errorMessage || 'This document could not be processed.'}
                   </p>
                 </div>

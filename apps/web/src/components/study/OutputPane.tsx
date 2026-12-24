@@ -817,7 +817,7 @@ export function OutputPane({
               <div
                 className={`max-w-[85%] rounded-lg px-4 py-3 ${
                   msg.role === 'user'
-                    ? 'bg-blue-dark text-white'
+                    ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                     : 'b-thin bg-white dark:bg-blue-dark/40'
                 }`}
               >

@@ -284,7 +284,7 @@ function StudyContent() {
               aria-valuenow={courseProgress.percent}
               aria-valuemin={0}
               aria-valuemax={100}
-              className="h-full bg-blue-dark transition-all"
+              className="h-full bg-blue-dark dark:bg-white transition-all"
               style={{ width: `${courseProgress.percent}%` }}
             />
           </div>

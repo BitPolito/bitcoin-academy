@@ -21,7 +21,7 @@ function isPdfFilename(name: string) {
 
 function Spinner() {
   return (
-    <div className="h-[calc(100vh-48px)] flex items-center justify-center">
+    <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center">
       <div className="w-5 h-5 rounded-full border-2 border-blue-dark border-t-transparent animate-spin" />
     </div>
   );
@@ -363,7 +363,7 @@ function PreviewContent() {
 
   if (error || !preview) {
     return (
-      <div className="h-[calc(100vh-48px)] flex items-center justify-center p-8">
+      <div className="h-[calc(100vh-3.5rem)] flex items-center justify-center p-8">
         <div className="b-thin rounded-lg p-6 text-center max-w-sm w-full">
           <p className="font-mono text-[11px] opacity-70 mb-4">
             {error ?? 'Preview not available'}
@@ -399,7 +399,7 @@ function PreviewContent() {
   const canShowPdf = isPdfFilename(preview.filename);
 
   return (
-    <div className="h-[calc(100vh-48px)] flex flex-col">
+    <div className="h-[calc(100vh-3.5rem)] flex flex-col">
       {/* Header */}
       <div className="flex-shrink-0 b-thin-b px-5 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 bg-white dark:bg-blue-dark/30">
         <button

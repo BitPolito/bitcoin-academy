@@ -189,7 +189,7 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
                     : revealed && isSelected && isWrong
                       ? 'bg-[rgba(179,38,30,0.08)] dark:bg-[rgba(179,38,30,0.15)]'
                       : isSelected
-                        ? 'bg-blue-dark text-white'
+                        ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                         : 'hover:bg-blue-dark/5 dark:hover:bg-white/5'
                 }`}
                 style={
