@@ -107,6 +107,9 @@ the RAG pipeline and local execution constraints.
 per-course QVAC workspace with a sidecar metadata map.
 QVAC runs one ingestion batch at a time. If the upload worker retries an indexing request
 while that same batch is running, both requests receive the result of the original batch.
+When a document is processed again, its passages, keyword index and vectors are replaced by those of the
+last run. A failed run does not remove passages. While QVAC is unreachable, the earlier vectors stay
+until the semantic index is retried.
 Documents with a pending or failed semantic index are shown as keyword-only in the workspace.
 
 ---

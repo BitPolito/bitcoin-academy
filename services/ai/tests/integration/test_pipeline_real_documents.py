@@ -28,9 +28,10 @@ from sqlalchemy.orm import sessionmaker
 from app.api import documents_api
 from app.core.config import create_access_token, settings
 from app.db import session as app_session
-from app.db.models import ChunkParent, UserRole
+from app.db.models import ChunkParent, Lesson, UserRole
 from app.schemas.study_schemas import StudyAction
 from app.services import cache_service, hybrid_search, reranker
+from app.services.outline_staleness_service import source_snapshot
 from app.workers import arq_worker, pipeline
 from tests.conftest import make_course_with_lessons, make_user
 from tests.integration.test_pipeline_e2e import PDF_PATH, PPTX_PATH
@@ -70,8 +71,12 @@ class FakeQvac:
         path = request.url.path
         if path == "/ingest":
             lines = Path(body["jsonlPath"]).read_text(encoding="utf-8").splitlines()
-            kept = [] if body["rebuild"] else self.rows.get(body["workspace"], [])
-            self.rows[body["workspace"]] = kept + [json.loads(line) for line in lines]
+            rows = [json.loads(line) for line in lines]
+            doc_ids = {row["doc_id"] for row in rows}
+            kept = [] if body["rebuild"] else [
+                row for row in self.rows.get(body["workspace"], []) if row["doc_id"] not in doc_ids
+            ]
+            self.rows[body["workspace"]] = kept + rows
             return httpx.Response(200, json={"ok": True})
         if path == "/retrieve":
             return httpx.Response(200, json={"chunks": [
@@ -453,7 +458,7 @@ PROBE = NOTES.probes[0]
 
 
 # ---------------------------------------------------------------------------
-# Short texts (#454)
+# Short texts and repeated processing (#454)
 # ---------------------------------------------------------------------------
 
 def test_file_with_one_short_sentence_is_searchable_and_shown_in_the_preview(api, qvac):
@@ -465,6 +470,75 @@ def test_file_with_one_short_sentence_is_searchable_and_shown_in_the_preview(api
     assert definition in api.study("What is a nonce?").json()["citations"][0]["snippet"]
     [passage] = api.client.get(f"/api/documents/{doc_id}/preview?position=0").json()["sample_chunks"]
     assert passage["text"] == f"# Nonce\n\n{definition}"
+
+
+def _stored_text(db, qvac, api, tmp_path, doc_id: str) -> dict[str, str]:
+    """All the text that each store holds for a document."""
+    index = tmp_path / "index"
+    corpus = json.loads((index / f"{api.course_id}_corpus.json").read_text(encoding="utf-8"))
+    loaded = hybrid_search.load_bm25_index(api.course_id)
+    assert loaded is not None
+    assert loaded[1] == list(corpus)
+    db.expire_all()
+    parents = db.query(ChunkParent).filter_by(doc_id=doc_id)
+    return {
+        "parents": " ".join(p.text for p in parents),
+        "vectors": " ".join(r["text"] for r in qvac.rows[api.course_id] if r["doc_id"] == doc_id),
+        "keywords": " ".join(c["text"] for c in corpus.values() if c["doc_id"] == doc_id),
+        "file": (index / f"{doc_id}_contingency.jsonl").read_text(encoding="utf-8"),
+    }
+
+
+def _replace_upload(tmp_path, api, doc_id: str, content: bytes) -> None:
+    [upload] = (tmp_path / "uploads" / api.course_id).glob(f"{doc_id}_*")
+    upload.write_bytes(content)
+
+
+def test_document_processed_again_keeps_only_the_parts_of_the_last_run(api, db, qvac, tmp_path):
+    other_id = api.upload("other.docx", _docx_bytes(("Normal", "Another file about block headers.")))
+    doc_id = api.upload(NOTES.filename, NOTES.read())
+    before = _stored_text(db, qvac, api, tmp_path, doc_id)
+    assert all("watchtower" in text for text in before.values())
+    gone = db.query(ChunkParent).filter(
+        ChunkParent.doc_id == doc_id, ChunkParent.citation_section == "Watchtowers").one().id
+    [lesson, *_] = db.query(Lesson).all()
+    lesson_id = lesson.id
+    lesson.source_refs_json = json.dumps([gone])
+    lesson.source_snapshot_json = json.dumps(source_snapshot(db, [gone]))
+    db.commit()
+
+    _replace_upload(tmp_path, api, doc_id, _docx_bytes(("Heading 1", "Fees"), ("Normal", "Miners earn fees.")))
+    assert api.client.post(f"/api/documents/{doc_id}/retry").status_code == 200
+
+    after = _stored_text(db, qvac, api, tmp_path, doc_id)
+    assert after["parents"] == after["vectors"] == after["keywords"] == "# Fees\n\nMiners earn fees."
+    assert "watchtower" not in after["file"]
+    assert "block headers" in _stored_text(db, qvac, api, tmp_path, other_id)["parents"]
+
+    # A lesson made from a part that is gone asks for a review, and still opens.
+    lesson = db.get(Lesson, lesson_id)
+    assert (lesson.is_stale, lesson.content) == (True, "Content.")
+    assert api.client.get(f"/api/lessons/{lesson_id}/content").json()["source_refs"] == [gone]
+    outline = api.client.get(f"/api/courses/{api.course_id}/outline")
+    assert outline.status_code == 200, outline.text
+    preview = api.client.get(f"/api/documents/{doc_id}/preview", params={"chunk_id": gone})
+    assert preview.json()["first_passage"] == 0
+
+
+@pytest.mark.parametrize("failure", ["_write_jsonl", "build_section_tree"])
+def test_failed_run_keeps_the_parts_that_only_the_earlier_run_had(
+    api, db, qvac, tmp_path, monkeypatch, failure
+):
+    doc_id = api.upload(NOTES.filename, NOTES.read())
+    last = max(p.id for p in db.query(ChunkParent).filter_by(doc_id=doc_id))
+    _replace_upload(tmp_path, api, doc_id, _docx_bytes(("Normal", "Miners earn fees.")))
+    monkeypatch.setattr(pipeline, failure, Mock(side_effect=OSError("No space")))
+
+    api.client.post(f"/api/documents/{doc_id}/retry")
+
+    assert api.detail(doc_id)["status"] == "error"
+    db.expire_all()
+    assert db.get(ChunkParent, last) is not None
 
 
 # ---------------------------------------------------------------------------

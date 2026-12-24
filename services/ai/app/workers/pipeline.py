@@ -1280,6 +1280,15 @@ def _save_parents_to_db(parents: list[dict], course_id: str, db) -> None:
     logger.debug("Saved %d parent chunks to DB for course '%s'", len(parents), course_id)
 
 
+def _delete_old_parents(document_id: str, parents: list[dict], db) -> None:
+    """Remove the parents that only an earlier run of the document had. The caller commits."""
+    current = {p["id"] for p in parents}
+    for row in db.query(ChunkParent).filter_by(doc_id=document_id):
+        if row.id not in current:
+            db.delete(row)
+    db.flush()  # the session does not autoflush
+
+
 # ---------------------------------------------------------------------------
 # JSONL helpers
 # ---------------------------------------------------------------------------
@@ -1526,6 +1535,8 @@ def run(
             doc.sections_json = json.dumps(sections)
             doc.section_tree_json = json.dumps(build_section_tree(section_events))
             doc.sample_chunks_json = json.dumps(sample)
+            # Only here: a run that fails before this point keeps the earlier parents.
+            _delete_old_parents(document_id, parent_chunks, db)
             from app.services.outline_staleness_service import mark_overlapping_new_source
             mark_overlapping_new_source(db, document_id)
             db.commit()
