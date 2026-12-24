@@ -131,6 +131,7 @@ it('gives another try after a failed one, and counts it only when it is sent', a
 
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Saved lesson quiz' })).toHaveFocus();
   expect(screen.getByRole('button', { name: /submit answers/i })).toBeDisabled();
   expect(submitQuizAttempt).toHaveBeenCalledTimes(1);
 

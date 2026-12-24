@@ -21,7 +21,7 @@ interface CourseCardProps {
 function Mini({ n, k, warn }: { n: number; k: string; warn?: boolean }) {
   return (
     <div className="text-center">
-      <div className="text-xl tnum font-medium" style={warn ? { color: '#a55a00' } : {}}>
+      <div className="text-xl tnum font-medium" style={warn ? { color: 'var(--color-warn)' } : {}}>
         {n}
       </div>
       <div className="font-mono text-[9px] tracking-[0.18em] uppercase opacity-70 mt-0.5">{k}</div>
@@ -36,12 +36,12 @@ export function CourseCard({ course, stats = null, onEnrol, enrolling }: CourseC
   const processing = stats?.processing ?? 0;
   const statusDot =
     failed > 0
-      ? { color: '#b3261e', label: `${failed} failed` }
+      ? { color: 'var(--color-err)', label: `${failed} failed` }
       : processing > 0
-        ? { color: '#a55a00', label: `${processing} processing` }
+        ? { color: 'var(--color-warn)', label: `${processing} processing` }
         : stats
-          ? { color: '#1a7f3a', label: 'all indexed' }
-          : { color: '#001CE0', label: 'ready' };
+          ? { color: 'var(--color-ok)', label: 'all indexed' }
+          : { color: 'currentColor', label: 'ready' };
 
   const content = (
     <>

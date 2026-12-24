@@ -19,6 +19,7 @@
   --color-ok: #1a7f3a;
   --color-warn: #a55a00;
   --color-err: #b3261e;
+  --color-idle: #7a7f9a;
   --color-bitcoin: #F7931A;
   --font-sans: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -26,6 +27,13 @@
 }
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* The status colors for text on the blue background of the dark mode. */
+.dark {
+  --color-ok: #7ee2a0;
+  --color-warn: #ffc46b;
+  --color-err: #ffb4ab;
+  --color-idle: #c3c8e8;
+}
 /* ── Base ─────────────────────────────────────────────────────────── */
 html {
   scroll-behavior: smooth;
@@ -272,7 +280,7 @@ button:not(.btn-primary):not(.btn-ghost):active:not(:disabled) {
   font-size: 11px; letter-spacing: 0.05em;
   color: rgba(0, 28, 224, 0.40);
 }
-.dark .form-divider-text { background: #0f0f0f; color: rgba(255, 255, 255, 0.30); }
+.dark .form-divider-text { background: #0f0f0f; color: rgba(255, 255, 255, 0.60); }
 
 /* ── Auth form shared classes ───────────────────────────────────── */
 .form-label {

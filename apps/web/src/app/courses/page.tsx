@@ -226,7 +226,7 @@ export default function CoursesPage() {
       {error ? (
         <div
           className="b-hard rounded-lg p-6 text-center"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           <p className="text-sm">{error}</p>
           <button
@@ -294,7 +294,7 @@ function StatBox({ n, k, warn }: { n: string; k: string; warn?: boolean }) {
     <div className="b-thin rounded-md p-3">
       <div
         className={`text-2xl font-medium tnum ${warn ? '' : ''}`}
-        style={warn ? { color: '#a55a00' } : {}}
+        style={warn ? { color: 'var(--color-warn)' } : {}}
       >
         {n}
       </div>

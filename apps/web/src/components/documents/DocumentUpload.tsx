@@ -237,7 +237,7 @@ function JobRow({
         )}
         {isFailed && (
           <svg
-            className="h-4 w-4 flex-shrink-0 text-red-500 dark:text-red-400"
+            className="h-4 w-4 flex-shrink-0 text-err"
             fill="none"
             viewBox="0 0 24 24"
             strokeWidth={2}
@@ -294,7 +294,7 @@ function JobRow({
         <span
           className={`font-mono text-[10px] flex-shrink-0 ${
             isFailed
-              ? 'text-red-500 dark:text-red-400'
+              ? 'text-err'
               : job.status === 'indexed'
                 ? 'text-green-600 dark:text-green-400'
                 : 'opacity-50'
@@ -307,7 +307,7 @@ function JobRow({
         {isFailed && job.errorKind !== 'validation' && onRetry && (
           <button
             onClick={onRetry}
-            className="flex-shrink-0 font-mono text-[10px] underline text-red-500 dark:text-red-400 hover:opacity-70 transition-opacity"
+            className="flex-shrink-0 font-mono text-[10px] underline text-err hover:opacity-70 transition-opacity"
           >
             Retry
           </button>
@@ -345,7 +345,7 @@ function JobRow({
 
       {/* Error message */}
       {isFailed && job.errorMessage && (
-        <p className="font-mono text-[10px] text-red-500 dark:text-red-400 opacity-75 truncate pl-6">
+        <p className="font-mono text-[10px] text-err opacity-75 truncate pl-6">
           {job.errorMessage}
         </p>
       )}

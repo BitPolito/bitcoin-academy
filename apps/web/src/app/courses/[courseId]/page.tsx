@@ -38,10 +38,10 @@ function formatSize(bytes: number) {
 }
 
 const STATE_DOT: Record<string, string> = {
-  ready: '#1a7f3a',
-  processing: '#a55a00',
-  uploading: '#a55a00',
-  error: '#b3261e',
+  ready: 'var(--color-ok)',
+  processing: 'var(--color-warn)',
+  uploading: 'var(--color-warn)',
+  error: 'var(--color-err)',
 };
 
 const LIFECYCLE_STAGES = ['uploading', 'processing', 'ready'] as const;
@@ -106,7 +106,7 @@ function Lifecycle({
           );
         })}
         {failed && (
-          <span className="ml-2 chip" style={{ color: '#b3261e', border: '1px solid #b3261e' }}>
+          <span className="ml-2 chip" style={{ color: 'var(--color-err)', border: '1px solid var(--color-err)' }}>
             FAILED
           </span>
         )}
@@ -134,7 +134,7 @@ function Lifecycle({
                     {subHere && (
                       <span
                         className="inline-block w-1 h-1 rounded-full dotpulse mr-1 flex-shrink-0"
-                        style={{ background: '#a55a00' }}
+                        style={{ background: 'var(--color-warn)' }}
                       />
                     )}
                     {sub}
@@ -168,7 +168,7 @@ function Lifecycle({
         <div className="mt-2 flex items-center gap-2 font-mono text-[11px] opacity-70">
           <span
             className="inline-block w-1.5 h-1.5 rounded-full dotpulse flex-shrink-0"
-            style={{ background: '#a55a00' }}
+            style={{ background: 'var(--color-warn)' }}
           />
           <span>Uploading…</span>
           {elapsedMin > 0 && <span className="opacity-60">· {elapsedMin} min</span>}
@@ -366,7 +366,7 @@ export default function CourseWorkspacePage() {
       <main className="max-w-8xl mx-auto px-6 py-6">
         <div
           className="b-hard rounded-lg p-6 text-center"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           <p className="text-sm">{error || 'Course not found'}</p>
           <button
@@ -401,7 +401,7 @@ export default function CourseWorkspacePage() {
       {pollTimedOut && (
         <div
           className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex items-center gap-3"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           <span>
             Processing is taking longer than expected, so this page stopped checking for progress.
@@ -481,7 +481,7 @@ export default function CourseWorkspacePage() {
                 className="btn-ghost"
                 onClick={handleDelete}
                 disabled={deleting}
-                style={{ color: '#b3261e' }}
+                style={{ color: 'var(--color-err)' }}
                 title="Delete course and all its documents"
               >
                 {deleting ? 'Deleting…' : 'Delete'}
@@ -651,7 +651,7 @@ export default function CourseWorkspacePage() {
                       <div
                         role="status"
                         className="b-hard-1 rounded-md p-3"
-                        style={{ borderColor: '#b26a00', color: '#b26a00' }}
+                        style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
                       >
                         <div className="font-mono text-[10px] tracking-[0.2em] uppercase mb-1">
                           Warning
@@ -665,7 +665,7 @@ export default function CourseWorkspacePage() {
                   {selected.status === 'error' && selected.errorMessage && (
                     <div
                       className="b-hard-1 rounded-md p-3"
-                      style={{ borderColor: '#b3261e', color: '#b3261e' }}
+                      style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
                     >
                       <div className="font-mono text-[10px] tracking-[0.2em] uppercase mb-1">
                         Error
@@ -767,7 +767,7 @@ function DocRow({
     ? INDEXING_WARNINGS[doc.indexingStatus]
     : undefined;
   const statusLabel = indexingWarning ? 'Keyword only' : doc.status;
-  const dot = indexingWarning ? '#9a6400' : STATE_DOT[doc.status] || '#7a7f9a';
+  const dot = indexingWarning ? 'var(--color-warn)' : STATE_DOT[doc.status] || 'var(--color-idle)';
   const animated = doc.status === 'processing' || doc.status === 'uploading';
 
   async function handleDelete(e: React.MouseEvent) {
