@@ -68,11 +68,11 @@ export function StudyActionBar({
         <span className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
           Study action
         </span>
-        <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-60">
+        <span className="hidden lg:inline font-mono text-[10px] tracking-[0.18em] uppercase opacity-60">
           ⌘E/S/R/O/Q/L/D/C
         </span>
       </div>
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         {ACTIONS.map((a) => {
           const isActive = activeAction === a.id;
           const isRunning = isActive && loading;
@@ -113,11 +113,13 @@ export function StudyActionBar({
                   <span className="mono text-base leading-none w-5 flex-shrink-0">{a.glyph}</span>
                 )}
                 <span className="text-[12px] font-medium leading-tight truncate">{a.label}</span>
-                <span className="ml-auto mono text-[9px] opacity-60 flex-shrink-0">
+                <span className="hidden lg:inline ml-auto mono text-[9px] opacity-60 flex-shrink-0">
                   ⌘{a.shortcut}
                 </span>
               </div>
-              <div className="font-mono text-[10px] opacity-70 mt-1.5 leading-snug">{a.sub}</div>
+              <div className="hidden lg:block font-mono text-[10px] opacity-70 mt-1.5 leading-snug">
+                {a.sub}
+              </div>
             </button>
           );
         })}

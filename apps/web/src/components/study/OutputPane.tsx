@@ -589,13 +589,13 @@ export function OutputPane({
           <span className="font-medium text-sm truncate">{selectedLesson.title}</span>
         )}
         {lastActionResult && (
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex flex-shrink-0 items-center gap-1">
             <button
               onClick={() => {
                 setShowEvidence((v) => !v);
                 setShowInspect(false);
               }}
-              className={`font-mono text-[10px] tracking-[0.18em] uppercase px-2.5 h-7 rounded-md transition-all ${
+              className={`font-mono text-[10px] tracking-[0.18em] uppercase whitespace-nowrap px-2.5 h-7 rounded-md transition-all ${
                 showEvidence
                   ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                   : 'b-thin hover:bg-blue-dark/5'
@@ -608,7 +608,7 @@ export function OutputPane({
                 setShowInspect((v) => !v);
                 setShowEvidence(false);
               }}
-              className={`font-mono text-[10px] tracking-[0.18em] uppercase px-2.5 h-7 rounded-md transition-all ${
+              className={`font-mono text-[10px] tracking-[0.18em] uppercase whitespace-nowrap px-2.5 h-7 rounded-md transition-all ${
                 showInspect
                   ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                   : 'b-thin hover:bg-blue-dark/5'
@@ -974,7 +974,7 @@ export function OutputPane({
             </svg>
           </button>
         </div>
-        <p className="mt-1.5 font-mono text-[10px] opacity-50">
+        <p className="hidden lg:block mt-1.5 font-mono text-[10px] opacity-50">
           Enter to send · Shift+Enter for new line
         </p>
       </div>
