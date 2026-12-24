@@ -30,6 +30,8 @@ def failure_message(exc: BaseException) -> str:
         return INTERRUPTED
     if isinstance(exc, LlmDisabledError):
         return "The language model is turned off on this server."
+    if isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout):
+        return "The model took too long to answer. Start it again."
     if isinstance(exc, httpx.TransportError):
         return "The model service is not reachable. Try again in a few minutes."
     if isinstance(exc, httpx.HTTPError) and qvac_router.models_not_ready(exc):

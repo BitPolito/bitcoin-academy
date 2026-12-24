@@ -428,6 +428,7 @@ async def generate_outline(
                 "outline map: doc %s → %d candidates", doc.id, len(candidates)
             )
         except LlmDisabledError as exc:
+            logger.warning("outline map: language model turned off (%s)", exc)
             _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
             return
         except Exception as exc:
@@ -455,6 +456,7 @@ async def generate_outline(
     try:
         outline = await _reduce(candidates)
     except LlmDisabledError as exc:
+        logger.warning("outline reduce: language model turned off (%s)", exc)
         _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
         return
     except StructuredGenerationError as exc:

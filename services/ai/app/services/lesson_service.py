@@ -497,6 +497,7 @@ async def generate_course_content(
             else:
                 skipped += 1
         except LlmDisabledError as exc:
+            logger.warning("lesson %s: language model turned off (%s)", lesson_id, exc)
             _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))
             return
         except Exception as exc:
