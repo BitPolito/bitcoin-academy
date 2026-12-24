@@ -731,6 +731,18 @@ describe('OutputPane', () => {
       return user;
     }
 
+    it('leaves a failed question out of the conversation sent with the next one', async () => {
+      mockSend
+        .mockRejectedValueOnce(new Error('Network error'))
+        .mockImplementationOnce(async (_c, _m, onToken) => onToken('A chain of blocks.'));
+      const user = await ask('What is Bitcoin?');
+      await screen.findByRole('button', { name: /retry/i });
+      await user.type(screen.getByRole('textbox', { name: /message input/i }), 'What is a block?{Enter}');
+
+      await screen.findByText('A chain of blocks.');
+      expect(mockSend.mock.calls[1][5]).toEqual([]);
+    });
+
     it('retries a failed question in place of the failed answer', async () => {
       mockSend
         .mockRejectedValueOnce(new Error('Network error'))
