@@ -9,7 +9,7 @@ const pendingIngests = new Map();
 let ingestTail = Promise.resolve();
 
 function metaPath(workspace) {
-  return path.join(INGEST_DIR, `${workspace}_meta.json`);
+  return path.join(INGEST_DIR, `${workspace}_turbovec.json`);
 }
 
 function loadMeta(workspace) {
@@ -38,13 +38,13 @@ function enqueue(task) {
 
 /**
  * Reads a JSONL file from the Python ingestion pipeline and indexes
- * paragraph-level chunks into a QVAC HyperDB workspace.
+ * paragraph-level chunks into a QVAC workspace.
  *
  * Only PARAGRAPH chunks are indexed — SECTION and MICRO chunks exist for
  * context expansion in the Python side but are not retrieval units here.
  * This matches the behavior of the old VerilocalEmbedder with ChromaDB.
  *
- * A sidecar `{workspace}_meta.json` file in QVAC_INGEST_DIR stores the
+ * A sidecar `{workspace}_turbovec.json` file in QVAC_INGEST_DIR stores the
  * mapping from QVAC-assigned IDs to citation metadata (page, slide, section,
  * label, doc_id) so that query results can carry full citation information.
  *
@@ -77,6 +77,8 @@ export function deleteDocument(docId, workspace) {
 }
 
 async function removeDocument(docId, workspace) {
+  // An index made before TurboVec: nothing can cite it, and it still has the text to delete.
+  if (!existsSync(metaPath(workspace))) await dropWorkspace(workspace);
   const meta = loadMeta(workspace);
   const ids = [];
   for (const [id, { shared_with = [], ...owner }] of Object.entries(meta)) {
@@ -126,8 +128,12 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
   );
 
   if (!rebuild) {
-    // Citations of an index that is gone would be given to the wrong passages.
-    if (!(await workspaceExists(workspace))) saveMeta(workspace, {});
+    // Without its metadata, the index is one made before TurboVec: the SDK would keep using
+    // it. Without its index, the metadata would be given to the wrong passages.
+    if (!existsSync(metaPath(workspace)) || !(await workspaceExists(workspace))) {
+      await dropWorkspace(workspace);
+      saveMeta(workspace, {});
+    }
     // A reindexed document may be parsed differently: a text it no longer has must not be
     // cited, and a text it kept must get the ids and the page of its new chunk.
     for (const docId of new Set(lines.map((c) => c.doc_id))) {
