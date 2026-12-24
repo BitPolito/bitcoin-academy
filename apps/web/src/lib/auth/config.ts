@@ -92,6 +92,7 @@ export const authOptions: AuthOptions = {
             }
             // NextAuth reports null as CredentialsSignin, the code the login page explains.
             if (res.status === 401) return null;
+            if (res.status >= 500) throw new Error('ServiceUnavailable');
             throw new Error('Authentication failed');
           }
 

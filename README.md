@@ -117,9 +117,6 @@ Runs Postgres, Redis, QVAC, API, frontend, and Caddy reverse proxy as containers
 cp services/ai/.env.example services/ai/.env
 cp apps/web/.env.example     apps/web/.env.local
 
-# Create root .env with the Postgres URL used by docker-compose variable substitution
-echo "DATABASE_URL=postgresql+psycopg2://bitcoin_academy:bitcoin_academy@postgres:5432/bitcoin_academy" > .env
-
 # Start (dev mode — hot reload, ports exposed)
 docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml up --build
 ```
@@ -131,7 +128,7 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml 
 > View progress with `docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml logs -f qvac`.
 > If the download is interrupted, rerun the startup command with the same Compose project
 > and model volume. If you already cached the default models via the QVAC registry, set
-> `QVAC_MODEL_TRANSPORT=registry` in the root `.env` to reuse that cache.
+> `QVAC_MODEL_TRANSPORT=registry` in `infra/.env` to reuse that cache.
 
 | Service | URL |
 |---|---|
@@ -143,12 +140,17 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml 
 
 Production base only (no dev overrides):
 ```bash
+cp .env.example infra/.env   # then set your own values
 docker compose -f infra/docker-compose.yml up --build
 ```
 
 The production base needs `SECRET_KEY`, `NEXTAUTH_SECRET`, `POSTGRES_PASSWORD` and `DATABASE_URL`
-in the root `.env`, with values of your own: the API and the web app do not start with the
+in `infra/.env`, with values of your own: the API and the web app do not start with the
 published defaults. See `.env.example`.
+
+The site is then at http://localhost, where Caddy is the only entrance. To use another address, set
+`NEXT_PUBLIC_API_BASE_URL`, `NEXTAUTH_URL`, `CORS_ORIGINS` and `ALLOWED_HOSTS` in `infra/.env` before
+the build, and the domain in `infra/Caddyfile`.
 
 The production base does not publish the QVAC port: only the API reaches it, over the Compose
 network. The dev command above (with `docker-compose.override.yml`) maps it to `localhost:3001`,
@@ -163,7 +165,7 @@ cp services/ai/.env.example services/ai/.env
 cp apps/web/.env.example     apps/web/.env.local
 ```
 
-Docker Compose also needs a root-level `.env` with `DATABASE_URL` (used in variable substitution — see the Docker quick start above).
+Docker Compose reads its own variables from `infra/.env`, next to the Compose files, and from nowhere else. In development every variable has a default. See [`.env.example`](.env.example).
 
 Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
 
@@ -188,7 +190,7 @@ these in the root `.env`.
 | `QVAC_MODEL_TRANSPORT` | `https` in Docker, `registry` otherwise | Source for the default model downloads; HTTPS uses pinned copies of the same models |
 | `QVAC_EMB_SRC` | unset | Optional override of the embedding model source |
 | `QVAC_INGEST_DIR` | `./qvac_ingest` | Where the pipeline writes JSONL files for QVAC |
-| `QVAC_STALL_TIMEOUT` | `600`, set in the root `.env` | Seconds without a token after which the QVAC service gives up on a generation; raise it if long prompts fail on slow hardware |
+| `QVAC_STALL_TIMEOUT` | `600`, set in `infra/.env` | Seconds without a token after which the QVAC service gives up on a generation; raise it if long prompts fail on slow hardware |
 | `QVAC_INGEST_TIMEOUT` | `300` | Timeout (s) for the QVAC `/ingest` call |
 | `RAG_TOP_K` | `5` | Chunks passed to the LLM after reranking |
 | `RAG_RETRIEVE_K` | `20` | Candidates fetched from the dense + sparse pool |

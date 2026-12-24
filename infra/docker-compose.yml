@@ -8,7 +8,7 @@
 #
 # With the development overrides every setting has a working default, so
 # `docker compose up` succeeds on a fresh clone with no .env file present.
-# Override anything via the root .env — see .env.example. For a real deployment
+# Override anything in infra/.env — see .env.example. For a real deployment
 # you MUST set SECRET_KEY, NEXTAUTH_SECRET, POSTGRES_PASSWORD and the password in
 # DATABASE_URL to values of your own: in production the API and the web app do
 # not start with the defaults.
@@ -103,7 +103,7 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://bitcoin_academy:bitcoin_academy@postgres:5432/bitcoin_academy}
       - SECRET_KEY=${SECRET_KEY:-CHANGE-ME-INSECURE-DEFAULT-32-CHARS!!}
       - ENVIRONMENT=${ENVIRONMENT:-production}
-      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost}
       # localhost is the health check below, api is the web container.
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost},localhost,api
       # Password recovery by email: off without SMTP_HOST and SMTP_FROM.
@@ -143,7 +143,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 1g
           cpus: '2'
 
   arq-worker:
@@ -197,17 +197,17 @@ services:
         # Baked into the browser bundle at build time — see apps/web/Dockerfile.
         # Changing NEXT_PUBLIC_API_BASE_URL requires rebuilding the image, not
         # just restarting the container.
-        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api}
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost/api}
     restart: unless-stopped
     env_file:
       - path: ../apps/web/.env.local
         required: false
     environment:
       # Baked into the browser bundle: must be an address the browser can reach.
-      - NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api}
+      - NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL:-http://localhost/api}
       # Used for server-side rendering inside the container network.
       - API_BASE_URL=http://api:8000/api
-      - NEXTAUTH_URL=${NEXTAUTH_URL:-http://localhost:3000}
+      - NEXTAUTH_URL=${NEXTAUTH_URL:-http://localhost}
       - NEXTAUTH_SECRET=${NEXTAUTH_SECRET:-CHANGE-ME-INSECURE-DEFAULT}
     networks:
       default:

@@ -1,12 +1,10 @@
 /**
  * Schema-validated JSON generation on the local LLM.
  *
- * Validity is enforced service-side (the SDK's `responseFormat` grammar
- * constraint, available since 0.23, is not used yet): low-temperature
- * prompting, robust JSON extraction (code fences, <think> blocks,
- * surrounding prose), validation against a
- * JSON-Schema subset, and bounded retries that feed the validation errors
- * back to the model. Callers (course builder outline/lesson jobs) get either
+ * The SDK turns the schema into a grammar, so the model can only write JSON of
+ * that shape. The answer is still extracted and validated here, because a
+ * generation can stop half way, with bounded retries that feed the validation
+ * errors back to the model. Callers (course builder outline/lesson jobs) get either
  * a schema-conformant object or a typed error — never a string to regex.
  *
  * Supported schema subset (mirrors the SDK's JsonSchema type): type, enum,
@@ -214,13 +212,17 @@ export async function generateJson({
   ];
   // Low temperature favours format compliance; callers may override.
   const params = { temp: 0.1, ...generationParams };
+  const responseFormat = { type: "json_schema", json_schema: { name: "answer", schema } };
 
   let lastRaw = "";
   let lastErrors = [];
   const attemptsTotal = 1 + Math.max(0, maxRetries);
 
   for (let attempt = 1; attempt <= attemptsTotal; attempt++) {
-    lastRaw = await completeText({ modelId: llmId, history, generationParams: params }, signal);
+    lastRaw = await completeText(
+      { modelId: llmId, history, generationParams: params, responseFormat },
+      signal,
+    );
 
     let value;
     try {

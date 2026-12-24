@@ -43,5 +43,6 @@ it('runs on pages but not on static assets', () => {
   const matcher = new RegExp(`^${config.matcher[0]}$`);
   expect(matcher.test('/courses/c1')).toBe(true);
   expect(matcher.test('/_next/static/chunk.js')).toBe(false);
+  expect(matcher.test('/icon.svg')).toBe(false);
   expect(matcher.test('/favicon.ico')).toBe(false);
 });

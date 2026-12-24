@@ -450,12 +450,6 @@ async def generate_outline(
             len(all_candidates), MAX_CANDIDATES_TOTAL,
         )
 
-    # Documents with no clear section structure (or no extractable content), and
-    # those past the cap, contribute nothing to the outline. Skipping them is
-    # correct, but it must be visible to the reviewer, not just a server log.
-    covered_doc_ids = {c["source_doc_id"] for c in candidates}
-    skipped_docs = [doc.filename for doc in docs if doc.id not in covered_doc_ids]
-
     # ---- REDUCE ----
     _update_run(run, db, GenerationRunStatus.RUNNING, "reduce")
     try:
@@ -474,12 +468,29 @@ async def generate_outline(
         _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
         return
 
-    if not outline.get("chapters"):
+    # The model sometimes cites a topic that does not exist. A lesson left without
+    # sources could never be generated.
+    for chapter in outline.get("chapters", []):
+        chapter["lessons"] = [
+            lesson for lesson in chapter.get("lessons", [])
+            if any(0 <= i < len(candidates) for i in lesson.get("candidate_indices", []))
+        ]
+    outline["chapters"] = [ch for ch in outline.get("chapters", []) if ch["lessons"]]
+    if not outline["chapters"]:
         _update_run(
             run, db, GenerationRunStatus.ERROR,
-            error="The model returned no chapters. The previous outline was kept.",
+            error="The model returned no usable chapters. The previous outline was kept.",
         )
         return
+
+    # A document can be missing from the outline because it has no clear structure,
+    # is past the cap, or was left out by the model. The reviewer has to know.
+    covered_doc_ids = {
+        candidates[i]["source_doc_id"]
+        for chapter in outline["chapters"] for lesson in chapter["lessons"]
+        for i in lesson["candidate_indices"] if 0 <= i < len(candidates)
+    }
+    skipped_docs = [doc.filename for doc in docs if doc.id not in covered_doc_ids]
 
     if run.started_at and _drafts_edited_since(course_id, run.started_at, db):
         _update_run(
@@ -501,7 +512,8 @@ async def generate_outline(
     warning = (
         f"{len(skipped_docs)} of {len(docs)} documents contributed no lesson "
         f"candidates (no usable section structure, extraction returned "
-        f"nothing, or the outline was already full) and are not reflected in this outline: "
+        f"nothing, the outline was already full, or the model left them out) "
+        f"and are not reflected in this outline: "
         f"{', '.join(skipped_docs)}. Review these documents before relying on "
         f"this outline to cover them."
         if skipped_docs

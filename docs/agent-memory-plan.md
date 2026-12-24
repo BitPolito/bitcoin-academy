@@ -151,7 +151,7 @@ Per ciascuna è definito il fallback se non disponibile.
 | **Prefix/KV caching** | TTFT quasi azzerato sui turni successivi: system prompt + tool defs statici in testa, history append-only in coda | locale + server | ridurre lunghezza system prompt |
 | **KV cache quantization** (q8_0) | −50% memoria KV → contesti più lunghi su VRAM piccola | Tier B/C | ridurre context budget |
 | **Streaming** (`/generate`) | latenza percepita: primo token visibile in ~1 s anche se la risposta completa richiede 5 s | fast path chat | nessuno, obbligatorio averlo |
-| **Constrained decoding** (JSON schema → grammar) | zero JSON malformato = zero retry sull'agent loop dei modelli piccoli | locale, quando l'SDK lo aggiungerà | retry loop attuale di `/generate_json` + few-shot nel prompt |
+| **Constrained decoding** (JSON schema → grammar) | zero JSON malformato = zero retry sull'agent loop dei modelli piccoli | fatto: `/generate_json` passa lo schema all'SDK (`responseFormat`) | il retry resta per le risposte troncate |
 | **Continuous batching** | throughput sul course builder: sezioni MAP processate in parallelo | server | parallelismo a livello ARQ (N job concorrenti) |
 | **Temperature bassa su JSON** (0.1–0.2) | meno variance = meno retry + migliore acceptance dello spec. decoding | ovunque | già in uso |
 

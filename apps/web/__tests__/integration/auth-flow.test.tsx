@@ -6,6 +6,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { signIn, useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { openPage } from '@/lib/openPage';
 
 // Mock modules
 jest.mock('next-auth/react', () => {
@@ -18,6 +19,7 @@ jest.mock('next-auth/react', () => {
   };
 });
 
+jest.mock('@/lib/openPage', () => ({ openPage: jest.fn() }));
 jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
   useSearchParams: jest.fn(),
@@ -109,7 +111,7 @@ describe('Authentication Flow Integration', () => {
 
       // Verify redirect
       await waitFor(() => {
-        expect(mockRouter.push).toHaveBeenCalledWith('/courses');
+        expect(openPage).toHaveBeenCalledWith('/courses');
       });
     });
 
@@ -139,7 +141,7 @@ describe('Authentication Flow Integration', () => {
 
       // Verify redirect
       await waitFor(() => {
-        expect(mockRouter.push).toHaveBeenCalledWith('/courses');
+        expect(openPage).toHaveBeenCalledWith('/courses');
       });
     });
   });
@@ -163,7 +165,7 @@ describe('Authentication Flow Integration', () => {
       });
 
       // Should not redirect
-      expect(mockRouter.push).not.toHaveBeenCalled();
+      expect(openPage).not.toHaveBeenCalled();
     });
 
     it('explains an account lockout without suggesting a retry in seconds', async () => {
@@ -176,7 +178,7 @@ describe('Authentication Flow Integration', () => {
       fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
       expect(await screen.findByText(/account is temporarily locked/i)).toBeInTheDocument();
       expect(screen.queryByText(/few seconds|qualche secondo/i)).not.toBeInTheDocument();
-      expect(mockRouter.push).not.toHaveBeenCalled();
+      expect(openPage).not.toHaveBeenCalled();
     });
 
     it('handles registration failure for duplicate email', async () => {

@@ -142,12 +142,14 @@ async def test_generate_one_includes_feedback_in_prompt_when_repairing():
 
 
 @pytest.mark.asyncio
-async def test_generate_one_returns_none_on_structured_generation_error():
+async def test_generate_one_logs_why_the_model_gave_no_question(caplog):
     with patch("app.services.quiz_harness.generate_json", new_callable=AsyncMock) as mock_gj:
-        mock_gj.side_effect = StructuredGenerationError("bad schema")
+        mock_gj.side_effect = StructuredGenerationError("bad schema", errors=["$.options: 3 items"])
         question = await _generate_one(_TARGET, _CONTEXT)
 
     assert question is None
+    assert "bad schema" in caplog.text
+    assert "$.options: 3 items" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -311,6 +313,31 @@ async def test_run_retry_limit_reached_drops_the_question_with_reasons():
     assert result["trace"]["rejected"][0]["reasons"] == ["entailed"]
     # Exactly one repair attempt — no third generate/critique pass.
     assert result["trace"]["calls_used"] == 1 + 2 + 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first, second, kept", [
+    (["requires_course_material"], ["requires_course_material"], "repaired"),
+    (["requires_course_material"], ["entailed"], "first"),
+    (["requires_course_material"], None, "first"),  # the repair wrote no question
+    (["entailed"], ["requires_course_material"], "repaired"),
+    (["entailed"], None, None),
+    (["entailed"], ["entailed", "requires_course_material"], None),
+    (["requires_course_material", "duplicate"], ["critic unavailable"], None),
+])
+async def test_run_keeps_a_correct_question_that_general_knowledge_can_answer(first, second, kept):
+    """The critic said so of every question on introductory lessons, which got no quiz."""
+    with patch("app.services.quiz_harness._plan_targets", new_callable=AsyncMock) as mock_plan, \
+         patch("app.services.quiz_harness._generate_one", new_callable=AsyncMock) as mock_gen, \
+         patch("app.services.quiz_harness._critique_one", new_callable=AsyncMock) as mock_crit:
+        mock_plan.return_value = [{"chunk_id": "c1", "cognitive_level": "recall"}]
+        mock_gen.side_effect = [{**_QUESTION, "prompt": "first"}, second and {**_QUESTION, "prompt": "repaired"}]
+        mock_crit.side_effect = [{"passed": False, "failed_criteria": criteria} for criteria in (first, second)]
+
+        result = await run("UTXO model", _CONTEXT, target_count=1)
+
+    assert [q["prompt"] for q in result["questions"]] == ([kept] if kept else [])
+    assert len(result["trace"]["rejected"]) == (0 if kept else 1)
 
 
 @pytest.mark.asyncio

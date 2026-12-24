@@ -110,7 +110,7 @@ module.exports = (phase) => {
   const secret = process.env.NEXTAUTH_SECRET;
   if (phase === PHASE_PRODUCTION_SERVER && (!secret || /change-me/i.test(secret))) {
     throw new Error(
-      'Set NEXTAUTH_SECRET to a random value of your own (openssl rand -base64 32), with Docker Compose in the root .env: it is missing or a published example value.',
+      'Set NEXTAUTH_SECRET to a random value of your own (openssl rand -base64 32), with Docker Compose in infra/.env: it is missing or a published example value.',
     );
   }
   return nextConfig;

@@ -9,7 +9,7 @@ import { getCourse } from '@/lib/services/courses';
 import { fetchHealthStatus } from '@/lib/services/health';
 import StudyPage from '@/app/courses/[courseId]/study/page';
 
-jest.mock('next-auth/react', () => ({ useSession: () => ({ data: null }) }));
+jest.mock('next-auth/react', () => ({ useSession: () => ({ data: { user: { accessToken: 'tok' } } }) }));
 jest.mock('next/navigation', () => ({
   useParams: () => ({ courseId: 'course-123' }),
   useSearchParams: () => ({ get: () => null }),

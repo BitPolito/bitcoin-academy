@@ -7,6 +7,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { signIn } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { openPage } from '@/lib/openPage';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const SignupPage = require('../../src/app/(auth)/signup/page').default;
@@ -17,6 +18,7 @@ jest.mock('next-auth/react', () => ({
 }));
 
 // Mock next/navigation
+jest.mock('@/lib/openPage', () => ({ openPage: jest.fn() }));
 jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
   useSearchParams: jest.fn(),
@@ -246,7 +248,7 @@ describe('SignupPage', () => {
     ])('after registration, callbackUrl %j leads to %s', async (callbackUrl, target) => {
       (signIn as jest.Mock).mockResolvedValue({ ok: true });
       await signUpFrom(callbackUrl);
-      await waitFor(() => expect(mockRouter.push).toHaveBeenCalledWith(target));
+      await waitFor(() => expect(openPage).toHaveBeenCalledWith(target));
     });
 
     it('keeps the requested page when the first sign-in fails', async () => {
@@ -307,7 +309,7 @@ describe('SignupPage', () => {
       fireEvent.click(screen.getByRole('button', { name: /create account/i }));
 
       await waitFor(() => {
-        expect(mockRouter.push).toHaveBeenCalledWith('/courses');
+        expect(openPage).toHaveBeenCalledWith('/courses');
       });
     });
 

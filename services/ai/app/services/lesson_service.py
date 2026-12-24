@@ -504,7 +504,17 @@ async def generate_course_content(
             _update_run(run, db, GenerationRunStatus.ERROR, error=str(exc))
             return
 
-    _update_run(run, db, GenerationRunStatus.DONE, "done")
+    without_quiz = [
+        title
+        for (title,) in db.query(Lesson.title)
+        .filter(Lesson.id.in_(pending_ids), Lesson.content != "", ~Lesson.quizzes.any())
+        .order_by(Lesson.order_index)
+    ]
+    _update_run(
+        run, db, GenerationRunStatus.DONE, "done",
+        error=f"No quiz could be written for: {', '.join(without_quiz)}. Regenerate these lessons to try again."
+        if without_quiz else None,
+    )
     logger.info(
         "content generation done: course=%s published=%d needs_review=%d skipped=%d",
         course_id, published, needs_review, skipped,

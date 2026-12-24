@@ -7,6 +7,7 @@ import { FormEvent, Suspense, useState } from 'react';
 
 import { API_BASE_URL } from '@/lib/api';
 import { localPath, withCallback } from '@/lib/auth/callback';
+import { openPage } from '@/lib/openPage';
 
 interface FormErrors {
   email?: string;
@@ -114,8 +115,7 @@ function SignupForm() {
           withCallback('/login?message=Registration successful. Please log in.', requestedPage)
         );
       } else if (result?.ok) {
-        router.push(callbackUrl);
-        router.refresh();
+        openPage(callbackUrl);
       }
     } catch {
       setErrors({ general: 'An unexpected error occurred. Please try again.' });

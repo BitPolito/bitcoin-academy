@@ -194,6 +194,14 @@ describe("generateJson", () => {
     assert.match(history[1].content, /\/nothink/);
   });
 
+  it("lets the model write only JSON of that schema", async () => {
+    completionOutputs = ['{"answer": "ok"}'];
+    await generateJson({ prompt: "say ok", schema: SIMPLE_SCHEMA });
+    const { responseFormat } = mockCompletion.mock.calls.at(-1).arguments[0];
+    assert.equal(responseFormat.type, "json_schema");
+    assert.deepEqual(responseFormat.json_schema.schema, SIMPLE_SCHEMA);
+  });
+
   it("retries with validation feedback and succeeds", async () => {
     completionOutputs = ["not json at all", '{"answer": 42}', '{"answer": "fixed"}'];
     const { json, attempts } = await generateJson({

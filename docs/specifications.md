@@ -556,7 +556,9 @@ schema-validated model call. For a target of `N` questions, the harness runs:
    failed.
 4. **Repair** (up to `2N` calls) — a question that fails critique is
    regenerated once, with the failed criteria fed back as explicit feedback,
-   then re-critiqued; whatever that second verdict is, it is final.
+   then re-critiqued. A question whose only fault is that general knowledge can
+   answer it is kept: introductory lessons would have no quiz otherwise. Any other
+   failure is final.
 
 The loop is bounded by construction at `4*N + 1` calls (17 for the default
 `N=4`), never unbounded. Every returned question carries a resolvable source
@@ -564,7 +566,9 @@ chunk id, now persisted on the `Question` row as well as in the API payload.
 If the harness cannot reach the target count, it returns fewer questions
 (or none) rather than malformed output, and reports why in a `trace` object
 (targets planned, generated, rejected with reasons, repaired, final count,
-calls used/budget). `POST /courses/{course_id}/quizzes/generate` returns this
+calls used/budget), and the worker logs why the model gave no question. When a content run
+leaves lessons without a quiz, the review page names them, so they can be regenerated before the
+course is published. `POST /courses/{course_id}/quizzes/generate` returns this
 `trace` as an additive field alongside the generated quiz; the course-builder
 path logs it instead of surfacing it in the UI. A manual review of 20
 generated questions against real course material is a follow-up to this
@@ -638,7 +642,8 @@ Document changes invalidate the outline without deleting it. Lessons retain sour
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.
 Affected lessons and chapters are marked stale, reviewers can accept them or regenerate them, and
 human-edited content requires explicit overwrite confirmation. Edits made while a generation run is
-in progress are kept, and a run that fails leaves the existing outline unchanged. Stale lessons block publication,
+in progress are kept, and a run that fails leaves the existing outline unchanged. A lesson that the model bases on no
+existing topic is left out. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
 
 A course has one generation run at a time: a second request is refused until the first run ends.

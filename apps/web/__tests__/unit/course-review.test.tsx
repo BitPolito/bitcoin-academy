@@ -160,6 +160,20 @@ describe('course review page', () => {
     );
   });
 
+  it('names the lessons that a finished run left without a quiz', async () => {
+    (generateContent as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
+    (getGenerationRun as jest.Mock).mockResolvedValue({
+      status: 'done',
+      error_message: 'No quiz could be written for: Mining.',
+    });
+    render(<CourseReviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate content' }));
+    // The page asks for the state of the run every 2.5 seconds or so.
+    expect(
+      await screen.findByText(/No quiz could be written for: Mining/, {}, { timeout: 4_000 })
+    ).toBeInTheDocument();
+  });
+
   it('follows a run that takes hours until it ends', async () => {
     (generateContent as jest.Mock).mockResolvedValue({ run_id: 'run-2' });
     (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'running', stage: 'lesson_1/60' });
