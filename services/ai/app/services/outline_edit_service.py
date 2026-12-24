@@ -40,6 +40,14 @@ def _lesson(db: Session, course_id: str, lesson_id: str | None) -> Lesson:
     return row
 
 
+def _require_same_status(source: Chapter, target: Chapter) -> None:
+    """Moving lessons between a published and a draft chapter would hide or publish them unnoticed."""
+    if source.status != target.status:
+        raise ValidationError_(
+            "One chapter is published and the other is a draft. Publish the draft one first."
+        )
+
+
 def normalize_chapters(db: Session, course_id: str) -> None:
     for index, chapter in enumerate(_chapters(db, course_id)):
         chapter.order_index = index
@@ -109,6 +117,7 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
         target = _chapter(db, course_id, body.target_chapter_id)
         if source.id == target.id:
             raise ValidationError_("Target chapter must be different.")
+        _require_same_status(source, target)
         # Count before changing the relationship: a query after assignment can
         # autoflush and include the moved lesson, leaving a gap in order_index.
         target_index = db.query(Lesson).filter(Lesson.chapter_id == target.id).count()
@@ -125,6 +134,7 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
         target = _chapter(db, course_id, body.target_chapter_id)
         if source.id == target.id:
             raise ValidationError_("A chapter cannot be merged into itself.")
+        _require_same_status(source, target)
         next_index = db.query(Lesson).filter(Lesson.chapter_id == target.id).count()
         for lesson in sorted(source.lessons, key=lambda item: item.order_index):
             lesson.chapter = target
@@ -143,7 +153,7 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
             if chapter.order_index > source.order_index:
                 chapter.order_index += 1
         new = Chapter(id=str(uuid.uuid4()), course_id=course_id, title=body.title or f"{source.title} (split)",
-                      description=body.description, status="draft", order_index=source.order_index + 1)
+                      description=body.description, status=source.status, order_index=source.order_index + 1)
         mark_edited(source)
         mark_edited(new)
         db.add(new)
@@ -172,6 +182,7 @@ def apply_action(db: Session, course_id: str, body: OutlineActionBody) -> None:
             target = _chapter(db, course_id, body.target_chapter_id)
             if target.id == chapter.id:
                 raise ValidationError_("Target chapter must be different.")
+            _require_same_status(chapter, target)
             next_index = len(target.lessons)
             for lesson in sorted(chapter.lessons, key=lambda item: item.order_index):
                 lesson.chapter = target

@@ -8,7 +8,7 @@
  */
 import { describe, it, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -219,7 +219,7 @@ describe("retrieveChunks", () => {
   it("names the other documents that have the same text", async () => {
     const shared_with = [{ doc_id: "b", chunk_id: "b_c0" }];
     writeFileSync(
-      join(process.env.QVAC_INGEST_DIR, "SHARED_meta.json"),
+      join(process.env.QVAC_INGEST_DIR, "SHARED_turbovec.json"),
       JSON.stringify({ v1: { doc_id: "a", chunk_id: "a_c0", shared_with }, v2: { doc_id: "a" } }),
     );
     mockRagSearch.mock.mockImplementationOnce(async () => [{ id: "v1" }, { id: "v2" }]);
@@ -332,4 +332,9 @@ describe("queryRag — LLM-enabled path contract", () => {
     // The assertion is enforced by the token-stream test above.
     assert.ok(true, "LLM path tested via token-stream concatenation test");
   });
+});
+
+it("the vectors are in the index that gives the same results at every ingestion", () => {
+  const config = readFileSync(new URL("../qvac.config.json", import.meta.url), "utf-8");
+  assert.equal(JSON.parse(config).ragTurbovec, true);
 });

@@ -133,6 +133,12 @@ compression and the context token budget stay in the chat layer. For `compare` a
 question that names two sides ("A vs B", "difference between A and B") gives one search for each
 side, and each side gets half of the evidence budget.
 
+QVAC keeps the vectors in a TurboVec index (`workers/qvac-service/qvac.config.json`), which gives the
+same results every time the same documents are ingested. The index `@qvac/rag` uses without this
+setting searches 3 groups of vectors out of 16, formed from a random start. The old index
+of a course is not used after the change and is deleted at the first ingest or deletion, so keyword
+search works alone until "Reindex all".
+
 The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
 change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
 one, so courses need no reindex.
@@ -624,7 +630,9 @@ outline without regenerating it. They can rename, reorder, create and delete cha
 move lessons between chapters; and merge or split chapters from the course review page. Every
 operation is persisted immediately.
 
-**Implementation.** Outline actions, open to those reviewers only, are applied transactionally.
+**Implementation.** The review page shows draft and published chapters, so lessons can still be corrected
+and chapter tests built after publishing. Outline actions, open to those reviewers only, are applied
+transactionally.
 Moving a lesson keeps its generated content, quiz relationship and source references intact. Destructive
 operations require explicit UI confirmation, and deleting a non-empty chapter requires the API
 caller to either confirm cascading deletion or identify a destination chapter. Chapters and

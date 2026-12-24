@@ -7,7 +7,7 @@ import { completeText, streamCompletion } from "./completion.js";
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
 
 function loadMeta(workspace) {
-  const p = path.join(INGEST_DIR, `${workspace}_meta.json`);
+  const p = path.join(INGEST_DIR, `${workspace}_turbovec.json`);
   if (!existsSync(p)) return {};
   try {
     return JSON.parse(readFileSync(p, "utf-8"));
