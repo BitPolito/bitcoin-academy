@@ -19,7 +19,7 @@ interface ChatMessage {
   content: string;
   citations?: Citation[];
   showSources?: boolean;
-  /** The study action that a user message asked for. */
+  /** The study action that a user message asked for, or that failed with this answer. */
   request?: { action: StudyAction; query: string };
   /** An answer in progress, or one that failed and can be asked again. */
   state?: 'pending' | 'failed';
@@ -273,16 +273,27 @@ const STORAGE_MAX_MESSAGES = 20;
 const MAX_HISTORY_ENTRIES = 10;
 const MAX_HISTORY_CHARS = 2000;
 
-/** The page was closed or reloaded before the last answer was complete: say so and offer Retry. */
+/** The page was closed or reloaded before these answers were complete: say so. */
 function markInterrupted(messages: Message[]): Message[] {
-  const last = messages.at(-1);
-  if (last?.role === 'user') {
-    return [...messages, { role: 'assistant', content: INTERRUPTED, state: 'failed' }];
+  // An answer can come after other messages: the student can ask while an action streams.
+  const unanswered: ChatMessage[] = []; // the latest first
+  for (const m of messages) {
+    if (m.role === 'user' && m.request) unanswered.unshift(m);
+    const answered = m.role === 'action-result' ? m : m.role === 'assistant' ? m.request : undefined;
+    if (!answered) continue;
+    const i = unanswered.findIndex(
+      ({ request }) => request?.action === answered.action && request.query === answered.query,
+    );
+    if (i >= 0) unanswered.splice(i, 1);
   }
-  if (last?.role === 'assistant' && last.state === 'pending') {
-    return [...messages.slice(0, -1), failedAnswer(last, INTERRUPTED)];
-  }
-  return messages;
+  return messages.flatMap((m, i): Message[] => {
+    if (m.role === 'assistant' && m.state === 'pending') return [failedAnswer(m, INTERRUPTED)];
+    if (m.role !== 'user') return [m];
+    const isCut = unanswered.includes(m) || i === messages.length - 1;
+    return isCut
+      ? [m, { role: 'assistant', content: INTERRUPTED, state: 'failed', request: m.request }]
+      : [m];
+  });
 }
 
 const INTERRUPTED = '⚠ Answer interrupted. Please retry.';
@@ -425,7 +436,11 @@ export function OutputPane({
       );
       setMessages((prev) =>
         prev.map((m, mi) =>
-          mi === assistantIdxRef.current && m.role === 'assistant' ? { ...m, state: undefined } : m
+          mi === assistantIdxRef.current && m.role === 'assistant'
+            ? m.content.trim()
+              ? { ...m, state: undefined }
+              : failedAnswer(m, '⚠ No response received.')
+            : m
         )
       );
     } catch (err) {
@@ -453,10 +468,10 @@ export function OutputPane({
   }
 
   function handleRetry() {
-    const question = [...messages].reverse().find((m): m is ChatMessage => m.role === 'user');
-    if (loading || !question) return;
-    if (question.request) void handleAction(question.request.action, question.request.query);
-    else void executeSend(question.content, { trimFailedPair: true });
+    const [question, failed] = messages.slice(-2);
+    if (loading || failed?.role !== 'assistant') return;
+    if (failed.request) void handleAction(failed.request.action, failed.request.query);
+    else if (question.role === 'user') void executeSend(question.content, { trimFailedPair: true });
   }
 
   async function handleAction(action: StudyAction, queryOverride?: string) {
@@ -510,7 +525,7 @@ export function OutputPane({
         if (isRateLimit(err)) showToast(msg, 'warn');
         setMessages((prev) => [
           ...(answer ? replaceLastStreaming(prev, (m) => ({ ...m, interrupted: true })) : prev),
-          { role: 'assistant', content: `Error: ${msg}`, state: 'failed' },
+          { role: 'assistant', content: `Error: ${msg}`, state: 'failed', request: { action, query } },
         ]);
         setLoading(false);
         setActiveAction(null);
@@ -520,7 +535,10 @@ export function OutputPane({
       const durationMs = Date.now() - t0;
 
       if (!answer) {
-        setMessages((prev) => [...prev, { role: 'assistant', content: 'No response received.', state: 'failed' }]);
+        setMessages((prev) => [
+          ...prev,
+          { role: 'assistant', content: 'No response received.', state: 'failed', request: { action, query } },
+        ]);
         setLoading(false);
         setActiveAction(null);
         return;
@@ -557,7 +575,7 @@ export function OutputPane({
       if (isRateLimit(err)) showToast(msg, 'warn');
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: `Error: ${msg}`, state: 'failed' },
+        { role: 'assistant', content: `Error: ${msg}`, state: 'failed', request: { action, query } },
       ]);
     } finally {
       setLoading(false);

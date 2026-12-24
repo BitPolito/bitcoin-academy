@@ -197,8 +197,8 @@ Oral generation, the UI shows a progress message and displays the practice cards
 on completion. Interrupted Quiz and Oral streams display the interruption and
 retry option without exposing unfinished questions or answers.
 
-After a reload in the middle of an answer the Study page keeps the thread, marks the last answer
-as interrupted and offers Retry. An action started from the document preview is taken out of the
+After a reload in the middle of an answer the Study page keeps the thread, marks every unfinished
+answer as interrupted and offers Retry for the last one. An action started from the document preview is taken out of the
 address when it starts, so a reload or "Back" does not run it again. If the course cannot be
 loaded, the page shows the error with Retry.
 
