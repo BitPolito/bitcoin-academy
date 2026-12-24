@@ -63,6 +63,7 @@ jobs:
       - name: Run the tests
         working-directory: infra/release-test
         run: |
+          ./record-memory.sh "$GITHUB_WORKSPACE/release-test-logs/memory.tsv" &
           uv run --no-project --python 3.11 --with-requirements requirements.txt \
             pytest -v --tb=short -p no:cacheprovider --screenshot only-on-failure --full-page-screenshot \
             --tracing retain-on-failure --output "$GITHUB_WORKSPACE/release-test-logs/browser" \
