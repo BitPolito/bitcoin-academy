@@ -191,7 +191,6 @@ async def test_cache_key_separates_actions_for_the_same_question():
 async def test_retrieval_failure_reports_service_unavailability():
     """A failed search must not look like a successful search with no matches."""
     with patch("httpx.AsyncClient.post", new=AsyncMock(side_effect=httpx.ConnectError("refused"))), \
-         patch("app.rag.retriever._chroma_retrieve", return_value=[]), \
          patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.services.cache_service.set_cached", side_effect=lambda *a, **k: None), \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)):

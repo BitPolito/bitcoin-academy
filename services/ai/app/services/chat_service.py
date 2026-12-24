@@ -103,7 +103,7 @@ async def _retrieve_and_rank(
     """Shared hybrid retrieval, then chat-specific compression and token budget.
 
     Retrieval itself lives in app.rag.retriever so the study actions run the
-    same pipeline. Raises httpx.HTTPError only when every dense source fails.
+    same pipeline. Raises httpx.HTTPError when the dense search fails.
     """
     from app.rag.compressor import compress_passages  # noqa: PLC0415
 

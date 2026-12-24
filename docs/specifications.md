@@ -98,8 +98,7 @@ Chunks must be indexed to support semantic retrieval and metadata-aware filterin
 the RAG pipeline and local execution constraints.
 
 **Implementation.** Chunks are written as JSONL to the QVAC ingest directory and indexed into a
-per-course QVAC workspace with a sidecar metadata map. ChromaDB remains a passive fallback,
-disabled by default.
+per-course QVAC workspace with a sidecar metadata map.
 QVAC runs one ingestion batch at a time. If the upload worker retries an indexing request
 while that same batch is running, both requests receive the result of the original batch.
 Documents with a pending or failed semantic index are shown as keyword-only in the workspace.
@@ -126,7 +125,7 @@ deduplication, action-specific boosting, cross-encoder reranking, MMR diversific
 truncation, parent expansion, and contextual compression.
 
 Both the study actions and the conversational path run one shared pipeline
-(`app/rag/retriever.py`): dense QVAC retrieval (ChromaDB fallback) and BM25 sparse retrieval over a
+(`app/rag/retriever.py`): dense QVAC retrieval and BM25 sparse retrieval over a
 `RAG_RETRIEVE_K` candidate pool, normalised fusion, cross-encoder reranking, MMR down to `RAG_TOP_K`,
 and parent expansion. Action-specific boosting and two-hop retrieval stay in the study layer;
 compression and the context token budget stay in the chat layer. For `compare` and `derive`, a
@@ -173,13 +172,13 @@ generation runs: the action answers "No relevant content found." with no citatio
 result is not cached, so material uploaded later can answer the same request.
 
 Retrieval failure is distinct from a successful search with no matches. If
-retrieval fails after attempting the QVAC/ChromaDB fallback path, buffered Study requests return
+retrieval fails, buffered Study requests return
 HTTP 503 using the standard error envelope, with `RETRIEVAL_UNAVAILABLE`,
 `RETRIEVAL_TIMEOUT`, or `RETRIEVAL_FAILED`. Streaming requests emit an `[ERROR]`
 frame followed by `[DONE]`. The Study UI displays the service error and retry
 guidance instead of claiming that no course passages matched. Neither failure
-path generates an answer or caches the failure. Useful fallback evidence is
-still accepted; retrieval, ranking, and evidence-pack structure are unchanged.
+path generates an answer or caches the failure. A question in two parts keeps
+the evidence of the part that succeeded.
 
 If Study generation fails after streaming begins, the server emits an `[ERROR]`
 frame with "Answer interrupted. Please retry." followed by `[DONE]`. A QVAC stream
@@ -682,6 +681,5 @@ Selected behaviours are configurable and their defaults matter when reading this
 | Contextual chunking | off | Prepends generated context prefixes at ingest time |
 | Semantic cache | on | Requires Redis |
 | Docling parser | off | Opt-in higher-quality PDF parsing with fallback |
-| ChromaDB indexing | skipped | QVAC-only indexing by default |
 
 The full variable reference lives in the README and the configuration document.

@@ -87,22 +87,6 @@ async def test_two_hop_keeps_useful_evidence_but_does_not_hide_failure(
                 )
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_qvac_connection_error_still_accepts_chroma_fallback():
-    from tests.unit.test_study_service import _make_chunk
-
-    chunk = _make_chunk()
-    with patch.object(study_service._qvac_client, "post", side_effect=httpx.ConnectError("down")), \
-         patch("app.rag.retriever._chroma_retrieve", return_value=[chunk]), \
-         patch("app.services.hybrid_search.bm25_search", return_value=[]), \
-         patch("app.services.reranker.rerank", side_effect=lambda q, chunks: chunks), \
-         patch("app.services.reranker.mmr_select", side_effect=lambda chunks, k: chunks), \
-         patch("app.services.parent_expansion.expand_to_parents", side_effect=lambda chunks: chunks):
-        _, pack = await study_service._retrieve("Bitcoin", "course-1", StudyAction.EXPLAIN)
-    assert pack.chunks[0].chunk_id == chunk.chunk_id
-
-
 @pytest.mark.integration
 @pytest.mark.parametrize("stream", [False, True])
 def test_successful_empty_search_remains_a_normal_result(client, db, stream):

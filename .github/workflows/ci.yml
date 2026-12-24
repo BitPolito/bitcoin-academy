@@ -132,7 +132,7 @@ jobs:
 
       # Unit tests only: they catch path and encoding bugs without Postgres.
       - name: Run unit tests
-        # The 76% coverage ratchet applies to the full Linux run, not to this subset.
+        # The coverage ratchet applies to the full Linux run, not to this subset.
         run: uv run --no-sync pytest tests/unit/ --no-cov
 
   frontend:

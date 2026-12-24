@@ -24,22 +24,12 @@ const customJestConfig = {
   ],
   // Ratchet, not a target: raise these when coverage rises, never lower them to
   // make a build pass. A drop means new code arrived untested.
-  //
-  // statements, lines and functions were raised here (32→33, 33→35, 25→27) after
-  // the service-layer and SSE-streaming tests landed.
-  //
-  // `branches` is the one exception, and it is a deliberate, one-off adjustment
-  // rather than a concession: 36 was calibrated on master, and this line carries
-  // roughly twice the component code (OutputPane, StudyOutput, the course review
-  // page), nearly all of it branch-heavy and untested. Writing shallow component
-  // tests purely to reach 36 would buy the number without buying confidence.
-  // Raising it properly is tracked as frontend coverage work.
   coverageThreshold: {
     global: {
-      statements: 33,
-      branches: 33,
-      functions: 27,
-      lines: 35,
+      statements: 93,
+      branches: 87,
+      functions: 91,
+      lines: 94,
     },
   },
 };

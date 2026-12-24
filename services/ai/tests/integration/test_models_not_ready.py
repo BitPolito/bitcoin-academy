@@ -85,7 +85,6 @@ def test_study_says_the_models_are_not_ready_and_caches_nothing(client, db, path
     )
     with retrieval, \
          patch.object(study_service, "_qvac_gen_client", _worker_not_ready()), \
-         patch("app.rag.retriever._chroma_retrieve", return_value=[]), \
          patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.services.cache_service.set_cached") as cache:
         response = client.post(

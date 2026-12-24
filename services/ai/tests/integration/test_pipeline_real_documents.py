@@ -120,7 +120,6 @@ def qvac(monkeypatch, engine, tmp_path) -> FakeQvac:
     monkeypatch.setattr(hybrid_search, "_QVAC_INGEST_DIR", tmp_path / "index")
     monkeypatch.setattr(pipeline, "_RAG_CONTEXTUAL_CHUNKS", False)
     monkeypatch.setattr(pipeline, "_USE_DOCLING", False)
-    monkeypatch.delenv("CHROMA_DB_PATH", raising=False)
     monkeypatch.setattr(cache_service, "_ENABLED", False)
     for model, attempted in (
         ("_flashrank_ranker", "_flashrank_attempted"),
