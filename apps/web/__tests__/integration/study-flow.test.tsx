@@ -260,6 +260,43 @@ describe('Study Flow Integration', () => {
     });
   });
 
+  it('asks the server again when the student returns to the tab', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    (useSession as jest.Mock).mockReturnValue({ data: null, status: 'unauthenticated' });
+    render(<StudyPage />);
+    await act(async () => {});
+    expect(openPage).not.toHaveBeenCalled();
+
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({}) });
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(openPage).toHaveBeenCalledWith(expect.stringMatching(/^\/login\?callbackUrl=/));
+    global.fetch = originalFetch;
+  });
+
+  it('shows nothing of the first user when another one signs in and the course fails to load', async () => {
+    const signIn = (id: string, accessToken: string) =>
+      (useSession as jest.Mock).mockReturnValue({ data: { user: { id, accessToken } } });
+    (getMyCertificates as jest.Mock).mockResolvedValue([
+      { id: 'cert-1', course_id: 'course-123', code: 'CODE-OF-ANN' },
+    ]);
+    signIn('ann', 'token-a');
+    const { rerender } = render(<StudyPage />);
+    await screen.findByText('CODE-OF-ANN');
+    fireEvent.click(screen.getByText('How Mining Works'));
+
+    (useSession as jest.Mock).mockReturnValue({ data: null });
+    rerender(<StudyPage />);
+    expect(screen.getByText('Mining is the process...')).toBeInTheDocument();
+
+    [getCourse, getCourseProgress].forEach((f) => (f as jest.Mock).mockRejectedValue(new Error('down')));
+    signIn('bob', 'token-b');
+    rerender(<StudyPage />);
+    expect(await screen.findByText('This course could not be loaded.')).toBeInTheDocument();
+    expect(screen.queryByText('CODE-OF-ANN')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+  });
+
   describe('lesson selection', () => {
     it('updates the selected lesson when clicking a different lesson', async () => {
       render(<StudyPage />);
@@ -279,12 +316,14 @@ describe('Study Flow Integration', () => {
     });
 
     it('keeps the selected lesson when the session is renewed', async () => {
+      (useSession as jest.Mock).mockReturnValue({ data: { user: { id: 'ann', accessToken: 'test-token' } } });
       const { rerender } = render(<StudyPage />);
       fireEvent.click(await screen.findByText('How Mining Works'));
 
-      (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'renewed-token' } } });
+      (useSession as jest.Mock).mockReturnValue({ data: { user: { id: 'ann', accessToken: 'renewed-token' } } });
       rerender(<StudyPage />);
 
+      expect(document.querySelector('.animate-spin')).not.toBeInTheDocument();
       await waitFor(() => expect(getCourseLessons).toHaveBeenLastCalledWith('course-123', 'renewed-token'));
       await act(async () => {});
       expect(screen.getByRole('button', { name: /How Mining Works/ })).toHaveAttribute('aria-current', 'true');

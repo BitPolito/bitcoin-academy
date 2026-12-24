@@ -41,6 +41,14 @@ const QVAC_NOTICES: Partial<Record<HealthStatus['qvac'], string>> = {
 };
 
 export default function StudyPage() {
+  const userId = useSession().data?.user?.id;
+  const [lastUserId, setLastUserId] = useState(userId);
+  // A lost connection also ends the session for a moment: only another user starts a new page.
+  if (userId && userId !== lastUserId) setLastUserId(userId);
+  return <StudyContent key={lastUserId} />;
+}
+
+function StudyContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const courseId = params.courseId as string;
@@ -94,12 +102,19 @@ export default function StudyPage() {
         const { user } = await response.json();
         openPage(user ? window.location.pathname + window.location.search : loginFromHere());
       } catch {
-        /* asked again when the connection is back */
+        /* asked again when the connection is back or the student returns to this tab */
       }
     }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void leave();
+    };
     void leave();
     window.addEventListener('online', leave);
-    return () => window.removeEventListener('online', leave);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', leave);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [status]);
 
   // Poll /health every 30 s; the banner follows the QVAC state and clears by itself.
