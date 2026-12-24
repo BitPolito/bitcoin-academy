@@ -504,6 +504,138 @@ def test_pdf_preview_shows_the_cited_page(client, db, auth_headers):
     assert empty["extracted_text_preview"] is None
 
 
+def _handbook(db, tmp_path, monkeypatch, course_id: str, doc_id: str, pages: list[dict], name="long.docx"):
+    """A document stored as the pipeline leaves it: passages in the DB, cited parts in a file."""
+    monkeypatch.setattr(pipeline, "QVAC_INGEST_DIR", tmp_path)
+    parents, children, _ = pipeline.build_parent_child_chunks(pages, doc_id)
+    pipeline._write_jsonl(children, doc_id)
+    sample = [{"text": c["text"][:300], "label": "p. 1", "section": c["citation_section"]} for c in children[:5]]
+    db.add(CourseDocument(
+        id=doc_id, course_id=course_id, filename=name, size=1, status=DocumentStatus.READY,
+        extracted_text_preview=pages[0]["text"][:500], sample_chunks_json=json.dumps(sample),
+    ))
+    pipeline._save_parents_to_db(parents, course_id, db)
+    return parents, children
+
+
+def _sections(count: int, sentences: int = 20) -> list[dict]:
+    text = "\n\n".join(
+        f"## Section {i}\n\n" + "\n\n".join(
+            f"Sentence {j} of section {i} explains how wallets choose the outputs they spend." for j in range(sentences)
+        )
+        for i in range(count)
+    )
+    return [{"page": 1, "text": text}]
+
+
+@pytest.mark.integration
+def test_the_whole_text_of_a_document_can_be_read(client, db, auth_headers, tmp_path, monkeypatch):
+    course, _ = make_course_with_lessons(db)
+    pages = _sections(120)
+    _handbook(db, tmp_path, monkeypatch, course.id, "long", pages)
+
+    read, position = [], 0
+    while True:
+        body = client.get(f"/api/documents/long/preview?position={position}", headers=auth_headers).json()
+        assert body["first_passage"] == position
+        read += [chunk["text"] for chunk in body["sample_chunks"]]
+        position = len(read)
+        if position == body["passage_count"]:
+            break
+    assert "\n\n".join(read) == pages[0]["text"]
+    # A Word file has no pages, so no passage claims to be on page 1.
+    assert {chunk["label"] for chunk in body["sample_chunks"]} == {None}
+    # The outline names every section, also those of the passages that were not sent.
+    assert body["outline"] == [{"title": f"Section {i}", "position": i} for i in range(120)]
+
+
+@pytest.mark.integration
+def test_passages_keep_their_order_after_the_ten_thousandth(client, db, auth_headers):
+    course, _ = make_course_with_lessons(db)
+    db.add(CourseDocument(id="d", course_id=course.id, filename="a.txt", size=1, status=DocumentStatus.READY))
+    for number in (10000, 9999, 2):
+        db.add(ChunkParent(id=f"d_p{number:04d}", doc_id="d", course_id=course.id, text=str(number)))
+    db.commit()
+
+    body = client.get("/api/documents/d/preview?position=0", headers=auth_headers).json()
+    assert [chunk["text"] for chunk in body["sample_chunks"]] == ["2", "9999", "10000"]
+
+
+@pytest.mark.integration
+def test_a_citation_opens_its_own_part_of_the_document(client, db, auth_headers, tmp_path, monkeypatch):
+    course, _ = make_course_with_lessons(db)
+    _, children = _handbook(db, tmp_path, monkeypatch, course.id, "long", _sections(60, sentences=40))
+
+    def cited(chunk: str) -> tuple[int, list[dict]]:
+        response = client.get(f"/api/documents/long/preview?chunk={chunk}", headers=auth_headers)
+        assert response.status_code == 200
+        body = response.json()
+        return body["first_passage"], [c for c in body["sample_chunks"] if "cited_text" in c]
+
+    # Two parts of the same passage, after the first group of passages.
+    in_section = [c for c in children if c["citation_section"] == "Section 55"]
+    assert len(in_section) >= 2
+    for child in in_section[0], in_section[-1]:
+        first, chunks = cited(child["id"])
+        assert first == 50
+        assert [c["section"] for c in chunks] == ["Section 55"]
+        assert chunks[0]["cited_text"].split() == child["text"].split()
+        assert chunks[0]["cited_text"] in chunks[0]["text"]
+
+    # A lesson source names the whole passage. Without the file of the parts, so does a citation.
+    first, chunks = cited("long_p0055")
+    assert first == 50 and chunks[0]["cited_text"] == chunks[0]["text"]
+    (tmp_path / "long_contingency.jsonl").unlink()
+    assert cited(in_section[0]["id"]) == (first, chunks)
+
+
+@pytest.mark.integration
+def test_an_unknown_or_foreign_citation_opens_the_document_and_nothing_else(
+    client, db, auth_headers, tmp_path, monkeypatch
+):
+    course, _ = make_course_with_lessons(db)
+    other_course, _ = make_course_with_lessons(db)
+    _handbook(db, tmp_path, monkeypatch, course.id, "mine", _sections(3))
+    secret = [{"page": 1, "text": "The exam solutions are secret. " * 20}]
+    _handbook(db, tmp_path, monkeypatch, course.id, "same_course", secret)
+    _handbook(db, tmp_path, monkeypatch, other_course.id, "other_course", secret)
+
+    start = client.get("/api/documents/mine/preview?position=0", headers=auth_headers).json()
+    assert len(start["sample_chunks"]) == 3
+    # The first id was valid before a new ingestion.
+    for chunk in "mine_p0900_c0000", "same_course_p0000_c0000", "other_course_p0000_c0000", "other_course_p0000":
+        response = client.get(f"/api/documents/mine/preview?chunk={chunk}", headers=auth_headers)
+        assert response.status_code == 200
+        assert response.json() == start
+
+
+@pytest.mark.integration
+def test_a_document_without_stored_passages_shows_its_sample(client, db, auth_headers):
+    course, _ = make_course_with_lessons(db)
+    sample = [{"text": "Introduction", "label": "p. 1", "section": "Start"}]
+    db.add(CourseDocument(
+        id="old", course_id=course.id, filename="old.md", size=1, status=DocumentStatus.READY,
+        sample_chunks_json=json.dumps(sample),
+    ))
+    db.commit()
+    body = client.get("/api/documents/old/preview?position=0", headers=auth_headers).json()
+    assert body["sample_chunks"] == sample
+    assert body["outline"] == [{"title": "Start", "position": 0}]
+
+
+@pytest.mark.integration
+def test_a_cut_sample_ends_at_a_word_and_says_that_it_is_cut(client, db, auth_headers, tmp_path, monkeypatch):
+    """Also for documents stored before: they were cut at 300 characters inside a word."""
+    course, _ = make_course_with_lessons(db)
+    pages = _sections(2)
+    _handbook(db, tmp_path, monkeypatch, course.id, "long", pages)
+    body = client.get("/api/documents/long/preview", headers=auth_headers).json()
+    for text in [body["extracted_text_preview"], body["sample_chunks"][0]["text"]]:
+        assert text.endswith("…")
+        words = text[:-1].split()
+        assert words == pages[0]["text"].split()[:len(words)]
+
+
 def _wrong_offset(archive: bytes) -> bytes:
     """The position of the first part becomes negative."""
     record = archive.rindex(b"PK\5\6") + 16

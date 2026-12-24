@@ -1,6 +1,7 @@
 """Document service - business logic for document upload, status, and preview."""
 import json
 import logging
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -10,8 +11,11 @@ from sqlalchemy.orm import Session
 from app.db.models import ChunkParent, CourseDocument, DocumentProcessingStage, DocumentStatus
 from app.repositories import document_repo
 from app.schemas.pagination import encode_cursor
+from app.services.parent_expansion import _parent_id_from_child
 
 logger = logging.getLogger(__name__)
+
+_PREVIEW_PASSAGES = 50
 
 
 def list_documents(db: Session, course_id: str) -> List[CourseDocument]:
@@ -155,7 +159,34 @@ def delete_document(db: Session, document_id: str, commit: bool = True) -> bool:
     return True
 
 
-def get_preview(db: Session, document_id: str, page: int | None = None) -> Optional[Dict[str, Any]]:
+def _mark_cut(text: str, limit: int) -> str:
+    """The pipeline stores samples cut at `limit` characters: end them at a word, with "…"."""
+    return text if len(text) < limit else re.sub(r"\s+\S*$", "", text[:limit]) + "…"
+
+
+def _cited_text(parent: ChunkParent, chunk_id: str) -> str:
+    """The part of a passage that a citation refers to, or all of it when that is not known."""
+    from app.workers import pipeline  # noqa: PLC0415
+
+    try:
+        with (pipeline.QVAC_INGEST_DIR / f"{parent.doc_id}_contingency.jsonl").open(encoding="utf-8") as f:
+            chunks = (json.loads(line) for line in f if chunk_id in line)
+            text = next((c["text"] for c in chunks if c["id"] == chunk_id), "")
+    except (OSError, ValueError):
+        text = ""
+    # Splitting a passage changes only its white space.
+    match = re.search(r"\s*".join(map(re.escape, text.split())), parent.text)
+    return (match and match.group()) or parent.text
+
+
+def get_preview(
+    db: Session,
+    document_id: str,
+    page: int | None = None,
+    chunk_id: str | None = None,
+    position: int | None = None,
+) -> Optional[Dict[str, Any]]:
+    """Return the passages of a page or slide, those around a citation or position, or a short sample."""
     doc = document_repo.get_by_id(db, document_id)
     if doc is None:
         return None
@@ -173,16 +204,41 @@ def get_preview(db: Session, document_id: str, page: int | None = None) -> Optio
             sample_chunks = json.loads(doc.sample_chunks_json)
         except json.JSONDecodeError:
             sample_chunks = None
+    for sample in sample_chunks or []:
+        sample["text"] = _mark_cut(sample["text"], 300)
 
-    text_preview = doc.extracted_text_preview
+    text_preview = _mark_cut(doc.extracted_text_preview or "", 500) or None
     page_label = {".pptx": "Slide", ".pdf": "p."}.get(Path(doc.filename).suffix.lower())
+    # A citation names a part of a passage, a lesson source the whole passage.
+    cited_id = _parent_id_from_child(chunk_id or "") or chunk_id
+    parents: List[ChunkParent] | None = None
+    passages: List[tuple[str, str]] = []
+    first = 0
     if page is not None and page_label is not None:
         # Only the cited page: the stored samples come from the start of the document.
         text_preview = None
+        parents = document_repo.list_parents_on_page(db, document_id, page)
+    elif chunk_id is not None or position is not None:
+        passages = document_repo.list_parent_sections(db, document_id)
+        ids = [passage_id for passage_id, _ in passages]
+        start = ids.index(cited_id) if cited_id in ids else min(position or 0, max(len(ids) - 1, 0))
+        first = start - start % _PREVIEW_PASSAGES
+        if passages:
+            parents = document_repo.list_parents(
+                db, document_id, offset=first, limit=_PREVIEW_PASSAGES
+            )
+
+    if parents is not None:
         sample_chunks = [
-            {"text": parent.text, "label": f"{page_label} {page}", "section": parent.citation_section}
-            for parent in document_repo.list_parents_on_page(db, document_id, page)
+            {
+                "text": parent.text,
+                "label": f"{page_label} {parent.citation_page}" if page_label else None,
+                "section": parent.citation_section,
+                **({"cited_text": _cited_text(parent, chunk_id)} if chunk_id and parent.id == cited_id else {}),
+            }
+            for parent in parents
         ]
+    shown = [section for _, section in passages] or [c.get("section") for c in sample_chunks or []]
 
     return {
         "id": doc.id,
@@ -192,6 +248,13 @@ def get_preview(db: Session, document_id: str, page: int | None = None) -> Optio
         "chunk_count": doc.chunk_count,
         "sections": sections,
         "sample_chunks": sample_chunks,
+        "first_passage": first,
+        "passage_count": len(passages) or None,
+        "outline": [
+            {"title": section or "", "position": i}
+            for i, section in enumerate(shown)
+            if i == 0 or section != shown[i - 1]
+        ],
     }
 
 
