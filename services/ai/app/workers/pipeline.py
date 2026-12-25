@@ -10,6 +10,7 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 from collections.abc import Iterable, Iterator
+from threading import Lock
 from typing import IO, Any
 import httpx
 
@@ -1351,6 +1352,11 @@ def _write_jsonl(chunks: list[dict], document_id: str) -> Path:
 # QVAC ingest
 # ---------------------------------------------------------------------------
 
+# The model service indexes one document at a time. Waiting here, a document spends its time
+# limit on its own indexing and not in the queue behind the others.
+_qvac_turn = Lock()
+
+
 def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str:
     """POST the JSONL path to QVAC for embedding + indexing.
 
@@ -1358,12 +1364,12 @@ def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str
     "qvac_pending" when QVAC is unreachable or its models are not ready
     (BM25-only until a reindex),
     "qvac_failed" when QVAC rejected the batch.
-    Timeout configurable via QVAC_INGEST_TIMEOUT env (default 300s).
+    Timeout configurable via QVAC_INGEST_TIMEOUT env (default 3600s: a whole book on a CPU).
     """
     try:
-        timeout = float(os.getenv("QVAC_INGEST_TIMEOUT", "300"))
+        timeout = float(os.getenv("QVAC_INGEST_TIMEOUT", "3600"))
         base_url = qvac_router.resolve("retrieval").base_url
-        with httpx.Client(timeout=timeout) as client:
+        with _qvac_turn, httpx.Client(timeout=timeout) as client:
             resp = client.post(
                 f"{base_url}/ingest",
                 json={"jsonlPath": str(jsonl_path), "workspace": workspace, "rebuild": rebuild},

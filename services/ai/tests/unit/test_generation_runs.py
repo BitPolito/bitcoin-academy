@@ -351,11 +351,21 @@ def worker() -> Worker:
                   redis_pool=AsyncMock(), handle_signals=False)
 
 
+def _time_limit(worker: Worker, job: str) -> float:
+    return worker.functions[job].timeout_s or worker.job_timeout_s
+
+
 def test_a_whole_course_fits_in_the_time_limit(worker):
     """On a CPU a lesson takes minutes; one model call alone may wait for five."""
     sixty_lessons = 60 * 15 * 60
-    assert worker.functions["generate_course_content"].timeout_s > sixty_lessons
-    assert worker.functions["generate_course_outline"].timeout_s > sixty_lessons
+    assert _time_limit(worker, "generate_course_content") > sixty_lessons
+    assert _time_limit(worker, "generate_course_outline") > sixty_lessons
+
+
+@pytest.mark.parametrize("job", ["ingest_document", "reindex_document_qvac"])
+def test_a_document_can_wait_behind_the_others_of_a_reindexed_course(worker, job):
+    ten_books = 10 * 60 * 60
+    assert _time_limit(worker, job) > ten_books
 
 
 def test_the_queue_does_not_restart_a_closed_run(worker):

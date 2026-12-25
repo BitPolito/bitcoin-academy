@@ -33,7 +33,6 @@ jobs:
       DATABASE_URL: sqlite:///${{ github.workspace }}/.rag/rag-eval.db
       QVAC_SERVICE_URL: http://localhost:3001
       QVAC_LLM_ENABLED: "false"
-      QVAC_INGEST_TIMEOUT: "3600"
       SECRET_KEY: CI-AUTH-JWT-KEY-FOR-PIPELINE-ONLY-32!
       ENVIRONMENT: development
 

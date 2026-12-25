@@ -5,6 +5,8 @@ Tests that require rank_bm25 are skipped automatically if it is not installed.
 """
 import json
 import pickle
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -197,6 +199,28 @@ def test_qvac_ingest_rebuild_true_when_passed(tmp_path):
         pipeline_mod._qvac_ingest(tmp_path / "doc.jsonl", "WS1", rebuild=True)
     body = instance.post.call_args[1]["json"]
     assert body["rebuild"] is True
+
+
+@pytest.mark.unit
+def test_documents_waiting_for_their_turn_keep_their_whole_time_limit(tmp_path):
+    """The model service indexes one document at a time."""
+    at_work, most = 0, 0
+
+    def index(*_args, **_kwargs):
+        nonlocal at_work, most
+        at_work += 1
+        most = max(most, at_work)
+        time.sleep(0.02)
+        at_work -= 1
+        return MagicMock(status_code=200)
+
+    MockClient, instance = _httpx_client_mock()
+    instance.post.side_effect = index
+    with patch("httpx.Client", MockClient), ThreadPoolExecutor(5) as pool:
+        results = list(pool.map(lambda n: pipeline_mod._qvac_ingest(tmp_path / f"{n}.jsonl", "WS1"), range(5)))
+
+    assert results == ["indexed"] * 5
+    assert most == 1
 
 
 @pytest.mark.unit
