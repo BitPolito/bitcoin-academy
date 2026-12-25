@@ -5,6 +5,7 @@ must not cost the reviewer the course they already had.
 """
 import asyncio
 import json
+import threading
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -351,11 +352,35 @@ def worker() -> Worker:
                   redis_pool=AsyncMock(), handle_signals=False)
 
 
+def _time_limit(worker: Worker, job: str) -> float:
+    return worker.functions[job].timeout_s or worker.job_timeout_s
+
+
 def test_a_whole_course_fits_in_the_time_limit(worker):
     """On a CPU a lesson takes minutes; one model call alone may wait for five."""
     sixty_lessons = 60 * 15 * 60
-    assert worker.functions["generate_course_content"].timeout_s > sixty_lessons
-    assert worker.functions["generate_course_outline"].timeout_s > sixty_lessons
+    assert _time_limit(worker, "generate_course_content") > sixty_lessons
+    assert _time_limit(worker, "generate_course_outline") > sixty_lessons
+
+
+@pytest.mark.parametrize("job", ["ingest_document", "reindex_document_qvac"])
+def test_a_document_can_wait_behind_the_others_of_a_reindexed_course(worker, job):
+    hundred_books = 100 * 60 * 60
+    assert _time_limit(worker, job) > hundred_books
+
+
+async def test_a_reindexed_library_leaves_threads_and_places_to_a_generation(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(arq_worker.pipeline, "run", lambda **_: release.wait(5))
+    documents = [asyncio.ensure_future(arq_worker.ingest_document({}, f"d{n}", "c1", "a.pdf", "a.pdf"))
+                 for n in range(40)]  # more than the default threads of any host (32)
+    await asyncio.sleep(0.05)
+    try:
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), timeout=1)
+    finally:
+        release.set()
+        await asyncio.gather(*documents)
+    assert arq_worker.WorkerSettings.max_jobs > len(documents)
 
 
 def test_the_queue_does_not_restart_a_closed_run(worker):

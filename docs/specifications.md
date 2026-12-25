@@ -376,7 +376,8 @@ that the service itself is gone.
 
 The embedding model takes one job at a time too. Searches and ingests share its queue, and an ingest
 gives the model back after every 8 texts, so a search made meanwhile waits for one batch and not for
-the whole document. At the end the index of
+the whole document. A document has an hour for its indexing (`QVAC_INGEST_TIMEOUT`), which starts when
+its turn comes. At the end the index of
 the course is rebuilt, and a search waits for that too: about 2 seconds for 1,500 texts and 10 for
 8,000.
 
