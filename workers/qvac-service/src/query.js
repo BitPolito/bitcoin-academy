@@ -1,8 +1,8 @@
 import { readFileSync, existsSync } from "fs";
 import path from "path";
 import { ragSearch } from "@qvac/sdk";
-import { getEmbeddingModelId, getLlmModelId } from "./models.js";
-import { withEmbeddingModel } from "./embedding-queue.js";
+import { getLlmModelId } from "./models.js";
+import { requireEmbeddingModel, withEmbeddingModel } from "./embedding-queue.js";
 import { completeText, streamCompletion } from "./completion.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
@@ -12,7 +12,10 @@ function loadMeta(workspace) {
   if (!existsSync(p)) return {};
   try {
     return JSON.parse(readFileSync(p, "utf-8"));
-  } catch {
+  } catch (err) {
+    // Not an error for the student: the API drops passages without a citation and
+    // still has the keyword search. The next ingest reports the damage.
+    console.error(`[query] cannot read the citation data of '${workspace}':`, err.message);
     return {};
   }
 }
@@ -27,7 +30,7 @@ function loadMeta(workspace) {
  * @returns {{ chunks: { id, chunk_id, content, score, label, page, slide, section, doc_id, parent_id, shared_with }[] }}
  */
 export async function retrieveChunks(question, workspace, topK = 20) {
-  if (!getEmbeddingModelId()) throw new Error("Embedding model not loaded — call initModels() first.");
+  requireEmbeddingModel();
 
   const results = await withEmbeddingModel((modelId) =>
     ragSearch({ modelId, workspace, query: question, topK }),
