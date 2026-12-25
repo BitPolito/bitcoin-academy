@@ -21,6 +21,7 @@ import {
   patchLesson,
   publishCourse,
   type ChapterDraft,
+  type GenerationRun,
   type LessonContent,
   type LessonDraft,
   type OutlineResponse,
@@ -70,45 +71,69 @@ function StatusChip({ status }: { status?: string }) {
 }
 
 // ---------------------------------------------------------------------------
-// Run polling — reused for outline generation and content generation
+// Run polling — a course has one generation run at a time, of its outline or of its content
 // ---------------------------------------------------------------------------
 
-function usePollRun(accessToken: string | undefined, onEnd: (succeeded: boolean) => void) {
-  const [runId, setRunId] = useState<string | null>(null);
-  const [run, setRun] = useState<{ status: string; stage?: string; error_message?: string } | null>(
-    null
-  );
+type RunKind = 'outline' | 'content';
+type FollowedRun = Pick<GenerationRun, 'id' | 'status' | 'stage' | 'error_message'> & {
+  kind?: RunKind;
+};
+
+const isUnfinished = (run?: Pick<GenerationRun, 'status'> | null) =>
+  run?.status === 'queued' || run?.status === 'running';
+
+/** What a run generates: only its stages tell, and not the first ("init") or the last ("done"). */
+function kindOfStage(stage?: string): RunKind | undefined {
+  if (stage?.startsWith('lesson_')) return 'content';
+  return /^(map_|reduce|persist)/.test(stage ?? '') ? 'outline' : undefined;
+}
+
+const RUN_NAME = { outline: 'Outline generation', content: 'Content generation' };
+const runName = (run: FollowedRun) => (run.kind ? RUN_NAME[run.kind] : 'Generation');
+
+function usePollRun(accessToken: string | undefined, onEnd: (run: FollowedRun) => void) {
+  const [run, setRun] = useState<FollowedRun | null>(null);
   // The run can end long after it starts: call what the page needs then, not at the start.
   const onEndRef = useRef(onEnd);
   useEffect(() => {
     onEndRef.current = onEnd;
   });
 
-  const start = useCallback((id: string) => {
-    setRunId(id);
-    setRun({ status: 'queued' });
+  /** Follows *next*, unless another run is still being followed. */
+  const follow = useCallback((next: FollowedRun) => {
+    const kind = next.kind ?? kindOfStage(next.stage);
+    setRun((current) => (isUnfinished(current) ? current : { ...next, kind }));
   }, []);
 
+  const runId = run?.id;
+  const runKind = run?.kind;
+  const isRunning = isUnfinished(run);
   useEffect(() => {
-    if (!runId) return;
-    if (run?.status === 'done' || run?.status === 'error') return;
+    if (!runId || !isRunning) return;
 
-    const id = setInterval(async () => {
+    let isStopped = false;
+    const stop = () => {
+      isStopped = true;
+      clearInterval(timer);
+    };
+    const timer = setInterval(async () => {
       try {
-        const updated = await getGenerationRun(runId, accessToken);
+        const latest = await getGenerationRun(runId, accessToken);
+        if (isStopped) return;
+        const updated = { ...latest, id: runId, kind: runKind ?? kindOfStage(latest.stage) };
         setRun(updated);
-        if (updated.status === 'done' || updated.status === 'error') {
-          clearInterval(id);
-          onEndRef.current(updated.status === 'done');
+        if (!isUnfinished(updated)) {
+          stop();
+          onEndRef.current(updated);
         }
       } catch {
         /* transient — keep polling */
       }
     }, POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [runId, run?.status, accessToken]);
+    return stop;
+  }, [runId, runKind, isRunning, accessToken]);
 
-  return { runId, run, start };
+  return { run, isRunning, follow };
 }
 
 export default function CourseReviewPage() {
@@ -146,15 +171,15 @@ export default function CourseReviewPage() {
     }
   }, [courseId, accessToken, showToast]);
 
-  const outlinePoll = usePollRun(accessToken, (succeeded) => {
-    if (!succeeded) return;
-    showToast('Outline generated.', 'ok');
+  const { run, isRunning, follow } = usePollRun(accessToken, (ended) => {
+    const succeeded = ended.status === 'done';
+    if (succeeded)
+      showToast(
+        ended.kind === 'outline' ? 'Outline generated.' : `${runName(ended)} finished.`,
+        'ok'
+      );
     refreshOutline();
-  });
-  const contentPoll = usePollRun(accessToken, (succeeded) => {
-    if (succeeded) showToast('Content generation finished.', 'ok');
-    refreshOutline();
-    if (!selectedLessonId) return;
+    if (ended.kind === 'outline' || !selectedLessonId) return;
     // A run that fails may have written this lesson already. Unsaved text gives way only to
     // the regeneration of this lesson, and only if it is what the reviewer agreed to replace.
     const replaced = regenerated.current;
@@ -162,6 +187,17 @@ export default function CourseReviewPage() {
       succeeded && replaced?.lessonId === selectedLessonId && replaced.text === editedContent;
     loadLesson(selectedLessonId, { keepText: hasUnsavedText && !replaceText });
   });
+
+  // A run started before this page opened, or elsewhere. An outline read before the end of a
+  // run still shows it as running: do not follow that one again.
+  const lastRun = outline?.generation_run;
+  const runId = run?.id;
+  useEffect(() => {
+    if (lastRun && isUnfinished(lastRun) && lastRun.id !== runId) {
+      regenerated.current = null;
+      follow(lastRun);
+    }
+  }, [lastRun, runId, follow]);
 
   useEffect(() => {
     async function load() {
@@ -223,7 +259,7 @@ export default function CourseReviewPage() {
       return;
     try {
       const { run_id } = await generateOutline(courseId, accessToken, !!hasHumanEdits);
-      outlinePoll.start(run_id);
+      follow({ id: run_id, status: 'queued', kind: 'outline' });
       showToast('Outline generation started…', 'ok');
     } catch (err) {
       showToast(startErrorMessage(err, 'Could not start outline generation.'), 'err');
@@ -234,7 +270,7 @@ export default function CourseReviewPage() {
     try {
       const { run_id } = await generateContent(courseId, undefined, accessToken);
       regenerated.current = null;
-      contentPoll.start(run_id);
+      follow({ id: run_id, status: 'queued', kind: 'content' });
       showToast('Content generation started…', 'ok');
     } catch (err) {
       showToast(
@@ -263,7 +299,7 @@ export default function CourseReviewPage() {
         accessToken,
         !!selected?.is_human_modified
       );
-      contentPoll.start(run_id);
+      follow({ id: run_id, status: 'queued', kind: 'content' });
       regenerated.current = { lessonId: selectedLessonId, text: editedContent };
       showToast('Regenerating lesson…', 'ok');
     } catch (err) {
@@ -361,10 +397,10 @@ export default function CourseReviewPage() {
 
   const hasChapters = (outline?.chapters.length ?? 0) > 0;
   const hasDrafts = !!outline?.chapters.some((chapter) => chapter.status === 'draft');
-  const lastRun = outline?.generation_run;
+  const lastRunStatus = lastRun && (run?.id === lastRun.id ? run : lastRun).status;
   const lastRunTime = lastRun?.finished_at ?? lastRun?.started_at;
-  const isOutlineRunning = outlinePoll.run && !['done', 'error'].includes(outlinePoll.run.status);
-  const isContentRunning = contentPoll.run && !['done', 'error'].includes(contentPoll.run.status);
+  const isOutlineRunning = isRunning && run?.kind === 'outline';
+  const isContentRunning = isRunning && run?.kind === 'content';
 
   return (
     <main className="page-fade max-w-8xl mx-auto px-6 py-6 md:h-[calc(100dvh-5rem)] flex flex-col">
@@ -387,10 +423,10 @@ export default function CourseReviewPage() {
           <button
             className="btn-ghost"
             onClick={handleGenerateOutline}
-            disabled={!!isOutlineRunning}
+            disabled={isRunning}
           >
             {isOutlineRunning
-              ? `Generating outline…${progress(outlinePoll.run?.stage)}`
+              ? `Generating outline…${progress(run?.stage)}`
               : hasChapters
                 ? '↺ Regenerate outline'
                 : 'Generate outline'}
@@ -398,10 +434,10 @@ export default function CourseReviewPage() {
           <button
             className="btn-ghost"
             onClick={handleGenerateContent}
-            disabled={!hasDrafts || !!isContentRunning}
+            disabled={!hasDrafts || isRunning}
           >
             {isContentRunning
-              ? `Generating content…${progress(contentPoll.run?.stage)}`
+              ? `Generating content…${progress(run?.stage)}`
               : 'Generate content'}
           </button>
           <button
@@ -417,37 +453,21 @@ export default function CourseReviewPage() {
         </div>
       </div>
 
-      {outlinePoll.run?.status === 'error' && (
+      {run?.status === 'error' && (
         <div
           className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
           style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
-          Outline generation failed: {outlinePoll.run.error_message}
+          {runName(run)} failed: {run.error_message}
         </div>
       )}
-      {contentPoll.run?.status === 'error' && (
-        <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
-          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
-        >
-          Content generation failed: {contentPoll.run.error_message}
-        </div>
-      )}
-      {outlinePoll.run?.status === 'done' && outlinePoll.run.error_message && (
-        <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
-          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
-        >
-          {outlinePoll.run.error_message}
-        </div>
-      )}
-      {contentPoll.run?.status === 'done' && contentPoll.run.error_message && (
+      {run?.status === 'done' && run.error_message && (
         <div
           role="status"
           className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
           style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
-          {contentPoll.run.error_message}
+          {run.error_message}
         </div>
       )}
       {outline?.is_stale && hasChapters && (
@@ -461,7 +481,7 @@ export default function CourseReviewPage() {
       {lastRun && (
         <div className="mb-3 font-mono text-[10px] opacity-60 flex-shrink-0">
           Last generation: {lastRunTime && `${new Date(lastRunTime).toLocaleString()} · `}
-          {RUN_RESULT[lastRun.status] ?? lastRun.status}
+          {lastRunStatus && (RUN_RESULT[lastRunStatus] ?? lastRunStatus)}
         </div>
       )}
 
@@ -496,7 +516,8 @@ export default function CourseReviewPage() {
                 onApprove={handleApprove}
                 onRegenerate={handleRegenerateLesson}
                 saving={saving}
-                regenerating={!!isContentRunning}
+                regenerating={isRunning && !isOutlineRunning}
+                generating={isRunning}
               />
             }
           />
@@ -887,6 +908,7 @@ function LessonPanel({
   onRegenerate,
   saving,
   regenerating,
+  generating,
 }: {
   lesson: LessonContent | null;
   loading: boolean;
@@ -896,7 +918,10 @@ function LessonPanel({
   onApprove: () => void;
   onRegenerate: () => void;
   saving: boolean;
+  /** The run may replace this lesson. */
   regenerating: boolean;
+  /** Any run is in progress: another one cannot start. */
+  generating: boolean;
 }) {
   if (loading) {
     return (
@@ -983,7 +1008,7 @@ function LessonPanel({
         <button className="btn-ghost" onClick={onApprove} disabled={!canApprove || regenerating}>
           Approve
         </button>
-        <button className="btn-ghost" onClick={onRegenerate} disabled={regenerating}>
+        <button className="btn-ghost" onClick={onRegenerate} disabled={generating}>
           {regenerating ? 'Regenerating…' : '↺ Regenerate'}
         </button>
         {!lesson.quiz && lesson.content && (

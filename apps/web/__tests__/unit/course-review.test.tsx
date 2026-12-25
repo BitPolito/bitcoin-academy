@@ -305,6 +305,109 @@ describe('course review page', () => {
     expect(await screen.findByRole('button', { name: 'Regenerating…' })).toBeDisabled();
   });
 
+  describe('a generation already running when the page opens', () => {
+    const running = (stage?: string) => ({
+      ...outline,
+      generation_run: {
+        ...outline.generation_run,
+        status: stage ? 'running' : 'queued',
+        stage,
+        finished_at: undefined,
+      },
+    });
+    const wait = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    async function open(stage?: string) {
+      (getOutline as jest.Mock).mockResolvedValue(running(stage));
+      const page = render(<CourseReviewPage />);
+      await wait(0);
+      return page;
+    }
+
+    it.each([
+      ['lesson_2/60', 'Generating content… (2/60)', '↺ Regenerate outline', 'Content generation finished.'],
+      ['map_1/3', 'Generating outline… (1/3)', 'Generate content', 'Outline generated.'],
+    ])('%s: shows it, allows no second start and updates at the end', async (stage, busy, other, end) => {
+      await open(stage);
+      fireEvent.click(screen.getByRole('button', { name: 'What is Bitcoin?' }));
+      await wait(0);
+
+      expect(screen.getByRole('button', { name: busy })).toBeDisabled();
+      expect(screen.getByRole('button', { name: other })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /^(↺ Regenerate|Regenerating…)$/ })).toBeDisabled();
+
+      (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'done', stage: 'done' });
+      (getOutline as jest.Mock).mockResolvedValue({
+        ...outline,
+        chapters: [{ ...outline.chapters[0], title: 'New chapter' }],
+      });
+      await wait(3_000);
+
+      expect(getGenerationRun).toHaveBeenCalledWith('run-1', 'token');
+      expect(showToast).toHaveBeenCalledWith(end, 'ok');
+      expect(screen.getByText('New chapter')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Generate content' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: '↺ Regenerate outline' })).toBeEnabled();
+      await wait(9_000);
+      expect(getGenerationRun).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for a queued run, then shows what it generates', async () => {
+      await open();
+      expect(screen.getByRole('button', { name: '↺ Regenerate outline' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Generate content' })).toBeDisabled();
+      expect(screen.getByText(/Last generation/)).toHaveTextContent('queued');
+
+      (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'running', stage: 'lesson_1/60' });
+      await wait(3_000);
+      expect(screen.getByRole('button', { name: 'Generating content… (1/60)' })).toBeDisabled();
+      expect(screen.getByText(/Last generation/)).toHaveTextContent('running');
+    });
+
+    it('says why it failed', async () => {
+      await open('lesson_2/60');
+      (getGenerationRun as jest.Mock).mockResolvedValue({
+        status: 'error', stage: 'lesson_2/60', error_message: 'Model stopped.',
+      });
+      (getOutline as jest.Mock).mockResolvedValue(outline);
+      await wait(3_000);
+      expect(screen.getByText('Content generation failed: Model stopped.')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Generate content' })).toBeEnabled();
+    });
+
+    it('asks for its state once per interval after the session is renewed', async () => {
+      const page = await open('lesson_2/60');
+      (getGenerationRun as jest.Mock).mockResolvedValue({ status: 'running', stage: 'lesson_2/60' });
+      (useSession as jest.Mock).mockReturnValue({
+        data: { user: { accessToken: 'token-2', role: 'instructor' } },
+      });
+      page.rerender(<CourseReviewPage />);
+      await wait(0);
+      expect(getOutline).toHaveBeenCalledTimes(2);
+
+      await wait(9_000);
+      expect(getGenerationRun).toHaveBeenCalledTimes(3);
+      page.unmount();
+      await wait(9_000);
+      expect(getGenerationRun).toHaveBeenCalledTimes(3);
+    });
+
+    it('reports the end once when the last answer is slow', async () => {
+      await open('lesson_2/60');
+      let answer: (run: object) => void = () => {};
+      const slow = new Promise((resolve) => (answer = resolve));
+      (getGenerationRun as jest.Mock).mockReturnValue(slow);
+      await wait(6_000);
+      (getOutline as jest.Mock).mockResolvedValue(outline);
+      answer({ status: 'done', stage: 'done' });
+      await wait(0);
+      expect(showToast).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('reports a publication that failed and allows another try', async () => {
     (publishCourse as jest.Mock).mockRejectedValue(new ApiError(500, 'Internal error'));
     render(<CourseReviewPage />);

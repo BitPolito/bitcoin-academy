@@ -46,7 +46,7 @@ function refresh(sent: string) {
   issued++;
   validAccess = `access-${issued}`;
   validRefresh = `refresh-${issued}`;
-  return json({ access_token: validAccess, refresh_token: validRefresh });
+  return json({ access_token: validAccess, refresh_token: validRefresh, expires_in: 1800 });
 }
 
 global.fetch = jest.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
