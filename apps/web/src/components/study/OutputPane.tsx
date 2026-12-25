@@ -211,7 +211,6 @@ function InspectDrawer({ msg }: { msg: ActionMessage }) {
       `query_length: ${query.length} chars`,
       `retrieval_used: ${result.retrieval_used}`,
       `chunks_found: ${result.citations.length}`,
-      `generation: ${result.citations.length > 0 ? 'ran' : 'fallback'}`,
       `output_length: ${result.answer.length} chars`,
       durationMs != null ? `duration: ${durationMs}ms` : '(duration not tracked)',
     ],

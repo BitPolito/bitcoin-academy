@@ -1,7 +1,6 @@
 /**
- * A study result without citations means retrieval found no course passages;
- * the backend no longer generates in that case. The notice must say so instead
- * of claiming the retrieval service is down.
+ * A study result without citations means that retrieval found no passages, or
+ * that the model cited none. The notice must be true in both cases.
  */
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -17,11 +16,19 @@ describe('StudyOutput without evidence', () => {
     action: 'explain' as const,
   };
 
-  it('explains that no course passages matched and suggests a specific topic', () => {
+  it('says that no passage is cited and suggests a specific topic', () => {
     render(<StudyOutput result={noEvidence} courseId="course-1" />);
 
-    expect(screen.getByText(/no passages from this course matched/i)).toBeInTheDocument();
+    expect(screen.getByText(/cites no passage of the course/i)).toBeInTheDocument();
     expect(screen.getByText(/specific concept, term or section/i)).toBeInTheDocument();
+  });
+
+  it('does not deny an answer that the model wrote without citations', () => {
+    render(<StudyOutput result={{ ...noEvidence, answer: 'Miners build blocks.' }} courseId="course-1" />);
+
+    expect(screen.getByText('Miners build blocks.')).toBeInTheDocument();
+    expect(screen.getByText(/cites no passage of the course/i)).toBeInTheDocument();
+    expect(screen.queryByText(/no answer was generated/i)).not.toBeInTheDocument();
   });
 
   it('does not claim the retrieval service is unavailable', () => {

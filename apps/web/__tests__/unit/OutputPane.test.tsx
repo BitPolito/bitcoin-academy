@@ -476,7 +476,7 @@ describe('OutputPane', () => {
         fireEvent.click(screen.getAllByRole('button', { name: new RegExp(action, 'i') })[0]);
 
         expect(await screen.findByText(`Error: ${message}`)).toBeInTheDocument();
-        expect(screen.queryByText(/no passages from this course matched/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/cites no passage of the course/i)).not.toBeInTheDocument();
         expect(screen.queryByText(/no response received/i)).not.toBeInTheDocument();
         expect(screen.queryByLabelText(/loading response/i)).not.toBeInTheDocument();
         expect(onActionResult).not.toHaveBeenCalled();
