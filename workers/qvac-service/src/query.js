@@ -83,8 +83,8 @@ const DEFAULT_SYSTEM_PROMPT =
   "Be concise: at most 4 sentences unless the question is exceptionally complex.";
 
 const ITALIAN_WORDS = new Set(
-  ("il gli di del dello della dei degli delle dal dalla alla una nel nella è sono si tra " +
-    "chi che cosa cos quando quanti quante quanto quale quali qual perché perchè dove " +
+  ("il gli di del dello della dei degli delle dal dalla alla una nel nella è sono tra " +
+    "che cosa quando quanti quante quanto quale quali qual perché perchè dove " +
     "funziona funzionano significa spiega spiegami descrivi").split(" "),
 );
 

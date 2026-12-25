@@ -176,10 +176,16 @@ describe("the language of a typed question (#476)", () => {
     });
   }
 
-  it("does not take an English question for Italian", async () => {
-    const question = "What purpose does a Merkle tree serve, and how many transactions per block?";
-    assert.ok((await ask("/generate", { question })).includes(SAME));
-  });
+  for (const question of [
+    "What purpose does a Merkle tree serve, and how many transactions per block?",
+    "What is a satoshi in SI prefixes?",
+    "How is a chi-squared test used on block times?",
+    "Is mining wasteful, cos it uses so much energy?",
+  ]) {
+    it(`does not take "${question}" for Italian`, async () => {
+      assert.ok((await ask("/generate", { question })).includes(SAME));
+    });
+  }
 
   it("is left to the callers that send their own instruction", async () => {
     const prompt = await ask("/generate", { question: "Che cos'è un UTXO?", systemPrompt: "Explain." });
