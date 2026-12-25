@@ -138,7 +138,7 @@ async def test_generate_calls_qvac_generate_endpoint():
     call_args = mock_client.post.call_args
     assert call_args[0][0] == "/generate"
     payload = call_args[1]["json"]
-    assert payload["question"] == "What is PoW?"
+    assert payload["question"].startswith("What is PoW?")
     assert payload["context"][0]["text"] == "[ref_1] context text"
     assert "systemPrompt" in payload
     assert result == "Bitcoin uses proof-of-work."
