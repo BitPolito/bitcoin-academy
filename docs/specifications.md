@@ -648,8 +648,8 @@ Beyond explicit study actions, the system must support free-form follow-up quest
 conversational context.
 
 **Implementation.** A chat endpoint accepts conversation history and answers through the full
-hybrid retrieval pipeline, with token streaming to the client. See the consolidation note in
-requirement 8.
+hybrid retrieval pipeline, with token streaming to the client. The answer is in the
+language of the question. See the consolidation note in requirement 8.
 
 ---
 
