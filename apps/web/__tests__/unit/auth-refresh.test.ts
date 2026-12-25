@@ -65,6 +65,22 @@ describe('sign-out', () => {
     await signOut(0);
     expectLogoutWith('access-2');
   });
+
+  it('renews first when the lifetime set in the API has passed since the sign-in', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+    const token = await authOptions.callbacks!.jwt!({
+      token: {},
+      user: { accessToken: 'access-1', refreshToken: 'refresh-1', expiresIn: 300 },
+    } as never);
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 300 }),
+    });
+    now.mockReturnValue(6 * 60_000);
+    await signOut(token.accessTokenExpires!);
+    now.mockRestore();
+    expectLogoutWith('access-2');
+  });
 });
 
 describe('login rate-limit feedback', () => {

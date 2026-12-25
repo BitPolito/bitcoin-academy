@@ -9,8 +9,10 @@ import CourseWorkspacePage from '@/app/courses/[courseId]/page';
 import {
   deleteDocument,
   getDocumentDetailView,
-  getDocumentListPage,
+  getDocumentListRows,
   reindexCourse,
+  retryDocument,
+  uploadDocumentWithProgress,
 } from '@/lib/api/documents';
 import { deleteCourse, getCourse, updateCourse } from '@/lib/services/courses';
 
@@ -33,13 +35,15 @@ jest.mock('@/lib/services/courses', () => ({
   deleteCourse: jest.fn(),
 }));
 jest.mock('@/lib/api/documents', () => ({
-  getDocumentListPage: jest.fn(),
+  getDocumentListRows: jest.fn(),
   getDocumentDetailView: jest.fn(),
   deleteDocument: jest.fn(),
   reindexCourse: jest.fn(),
+  retryDocument: jest.fn(),
+  uploadDocumentWithProgress: jest.fn(),
 }));
 
-const mockDocs = getDocumentListPage as jest.Mock;
+const mockDocs = getDocumentListRows as jest.Mock;
 const mockDetail = getDocumentDetailView as jest.Mock;
 const confirm = jest.fn();
 
@@ -56,7 +60,7 @@ const row = (id: string, over = {}) => ({
   ...over,
 });
 const active = (id: string) => row(id, { status: 'processing', processingStage: 'parsing' });
-const list = (...items: unknown[]) => ({ items, next_cursor: null });
+const list = (...items: unknown[]) => items;
 
 /** Render and let the first requests finish. */
 const open = async () => {
@@ -70,6 +74,15 @@ const click = (element: HTMLElement) =>
 // In steps of one poll: React applies updates only when each act() ends.
 const wait = async (ms: number) => {
   for (let t = 0; t < ms; t += 5_000) await act(() => jest.advanceTimersByTimeAsync(5_000));
+};
+const upload = async (filename: string) => {
+  (uploadDocumentWithProgress as jest.Mock).mockResolvedValue({ id: 'new' });
+  Object.defineProperty(global.crypto, 'randomUUID', { value: () => 'job-1', configurable: true });
+  await act(async () => {
+    fireEvent.change(document.querySelector('input[type="file"]')!, {
+      target: { files: [new File(['x'], filename, { type: 'application/pdf' })] },
+    });
+  });
 };
 const inList = (filename: string) => screen.queryByText(filename, { selector: '.text-sm' });
 
@@ -168,6 +181,25 @@ describe('documents', () => {
     expect(screen.getByText('No documents in this view.')).toBeInTheDocument();
   });
 
+  it.each([
+    ['ready', 'indexed', 'ready'],
+    ['processing', null, 'processing'],
+    ['error', null, 'error'],
+    ['ready', 'qvac_pending', 'Keyword only'],
+  ])('shows the status %s (%s) on a phone too', async (status, indexingStatus, label) => {
+    mockDocs.mockResolvedValue(list(row('alpha', { status, indexingStatus })));
+    await open();
+    expect(screen.getByText(`· ${label}`)).toHaveClass('sm:hidden');
+  });
+
+  it('shows the first document of an empty course as soon as it is uploaded', async () => {
+    mockDocs.mockResolvedValueOnce(list()).mockResolvedValue(list(active('alpha')));
+    await open();
+    await upload('alpha.pdf');
+    expect(inList('alpha.pdf')).toBeInTheDocument();
+    expect(screen.queryByText('No documents yet')).not.toBeInTheDocument();
+  });
+
   it('invites to upload when the course has none', async () => {
     mockDocs.mockResolvedValue(list());
     await open();
@@ -184,102 +216,6 @@ describe('documents', () => {
     expect(inList('alpha.pdf')).toBeInTheDocument();
   });
 
-  it('appends the next page, and keeps the first when it fails', async () => {
-    mockDocs
-      .mockResolvedValueOnce({ items: [row('alpha')], next_cursor: 'next' })
-      .mockRejectedValueOnce(new Error('down'))
-      .mockResolvedValueOnce(list(row('beta')));
-    await open();
-    await click(screen.getByText('Load more documents'));
-    expect(showToast).toHaveBeenCalledWith(expect.any(String), 'err');
-    expect(inList('alpha.pdf')).toBeInTheDocument();
-
-    await click(screen.getByText('Load more documents'));
-    expect(mockDocs).toHaveBeenLastCalledWith('course-1', 'tok', 'next');
-    expect(inList('alpha.pdf')).toBeInTheDocument();
-    expect(inList('beta.pdf')).toBeInTheDocument();
-    expect(screen.queryByText('Load more documents')).not.toBeInTheDocument();
-  });
-
-  describe('with a second page open', () => {
-    const openTwoPages = async () => {
-      mockDocs
-        .mockResolvedValueOnce({ items: [active('alpha')], next_cursor: 'next' })
-        .mockResolvedValueOnce({ items: [active('beta')], next_cursor: 'third' });
-      await open();
-      await click(screen.getByText('Load more documents'));
-    };
-
-    it('a refresh updates both pages and leaves the third for later', async () => {
-      await openTwoPages();
-      mockDocs.mockImplementation(async (_course, _token, cursor?: string) =>
-        cursor === 'next'
-          ? { items: [row('beta', { status: 'error' })], next_cursor: 'third' }
-          : { items: [row('alpha')], next_cursor: 'next' }
-      );
-      await wait(5_000);
-
-      expect(inList('alpha.pdf')).toBeInTheDocument();
-      expect(inList('beta.pdf')).toBeInTheDocument();
-      expect(screen.queryByText('Parsing…')).not.toBeInTheDocument();
-      await click(inList('beta.pdf')!);
-      expect(screen.getByText('FAILED')).toBeInTheDocument();
-      expect(mockDocs).not.toHaveBeenCalledWith('course-1', 'tok', 'third');
-
-      mockDocs.mockResolvedValue(list(row('gamma')));
-      await click(screen.getByText('Load more documents'));
-      expect(mockDocs).toHaveBeenLastCalledWith('course-1', 'tok', 'third');
-      expect(inList('beta.pdf')).toBeInTheDocument();
-      expect(inList('gamma.pdf')).toBeInTheDocument();
-    });
-
-    it('a page that could not be opened stays closed after a refresh', async () => {
-      await openTwoPages();
-      mockDocs.mockRejectedValueOnce(new Error('down'));
-      await click(screen.getByText('Load more documents'));
-      mockDocs.mockImplementation(async (_course, _token, cursor?: string) =>
-        cursor === 'next'
-          ? { items: [row('beta')], next_cursor: 'third' }
-          : cursor === 'third'
-            ? list(row('gamma'))
-            : { items: [row('alpha')], next_cursor: 'next' }
-      );
-      await wait(5_000);
-      expect(inList('beta.pdf')).toBeInTheDocument();
-      expect(inList('gamma.pdf')).not.toBeInTheDocument();
-    });
-
-    it('a refresh that fails halfway keeps both pages', async () => {
-      await openTwoPages();
-      mockDocs
-        .mockResolvedValueOnce({ items: [row('alpha')], next_cursor: 'next' })
-        .mockRejectedValueOnce(new Error('down'));
-      await wait(5_000);
-      expect(screen.getByRole('alert')).toHaveTextContent('Could not load the documents.');
-      expect(inList('alpha.pdf')).toBeInTheDocument();
-      expect(inList('beta.pdf')).toBeInTheDocument();
-    });
-  });
-
-  it('shows each document once when a page is opened during a refresh', async () => {
-    const first = { items: [active('alpha')], next_cursor: 'next' };
-    let finishRefresh!: (page: unknown) => void;
-    let finishMore!: (page: unknown) => void;
-    mockDocs
-      .mockResolvedValueOnce(first)
-      .mockReturnValueOnce(new Promise((resolve) => (finishRefresh = resolve)))
-      .mockReturnValueOnce(new Promise((resolve) => (finishMore = resolve)))
-      .mockResolvedValue(list(row('beta')));
-    await open();
-    await wait(5_000);
-    await click(screen.getByText('Load more documents'));
-    await act(async () => finishRefresh(first));
-    await act(async () => finishMore(list(row('beta'))));
-
-    expect(inList('alpha.pdf')).toBeInTheDocument();
-    expect(screen.getAllByText('beta.pdf', { selector: '.text-sm' })).toHaveLength(1);
-  });
-
   it('is deleted after a confirmation, and the list is read again', async () => {
     confirm.mockReturnValueOnce(false);
     await open();
@@ -289,6 +225,20 @@ describe('documents', () => {
     mockDocs.mockResolvedValue(list(row('alpha')));
     await click(screen.getAllByTitle('Delete document')[1]);
     expect(deleteDocument).toHaveBeenCalledWith('beta', 'tok');
+    expect(inList('beta.pdf')).not.toBeInTheDocument();
+  });
+
+  it('does not come back when a refresh that started before the deletion ends after it', async () => {
+    let finishPoll!: (rows: unknown[]) => void;
+    mockDocs
+      .mockResolvedValueOnce(list(active('alpha'), row('beta')))
+      .mockReturnValueOnce(new Promise((resolve) => (finishPoll = resolve)))
+      .mockResolvedValueOnce(list(active('alpha')));
+    await open();
+    await wait(5_000);
+    await click(screen.getAllByTitle('Delete document')[1]);
+    expect(inList('beta.pdf')).not.toBeInTheDocument();
+    await act(async () => finishPoll(list(active('alpha'), row('beta'))));
     expect(inList('beta.pdf')).not.toBeInTheDocument();
   });
 
@@ -379,6 +329,27 @@ describe('processing', () => {
     expect(screen.queryByText('Check again')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['an upload', () => upload('new.pdf')],
+    ['a retry', () => click(screen.getByText('Retry processing'))],
+    ['a reindex', () => click(screen.getByText('↺ Reindex all'))],
+  ])('follows the documents again after %s', async (_name, change) => {
+    (reindexCourse as jest.Mock).mockResolvedValue({ enqueued: 2, skipped: 0 });
+    mockDocs.mockResolvedValue(list(row('alpha', { status: 'error' }), active('stuck')));
+    await open();
+    await wait(16 * 60_000);
+    expect(screen.getByText('Check again')).toBeInTheDocument();
+
+    await change();
+    expect(screen.queryByText('Check again')).not.toBeInTheDocument();
+    const calls = mockDocs.mock.calls.length;
+    await wait(60_000);
+    expect(mockDocs.mock.calls.length).toBeGreaterThanOrEqual(calls + 12);
+    // The limit still applies, from the last change.
+    await wait(15 * 60_000);
+    expect(screen.getByText('Check again')).toBeInTheDocument();
+  });
+
   it('shows why a document failed', async () => {
     mockDocs.mockResolvedValue(
       list(row('alpha', { status: 'error', errorMessage: 'The file is encrypted' }))
@@ -386,5 +357,28 @@ describe('processing', () => {
     await open();
     expect(screen.getByText('The file is encrypted')).toBeInTheDocument();
     expect(screen.getByText('FAILED')).toBeInTheDocument();
+  });
+
+  it('offers a retry only for a failed document, and follows it again', async () => {
+    mockDocs.mockResolvedValueOnce(list(row('alpha', { status: 'error' }), row('beta'), active('gamma')));
+    await open();
+    mockDocs.mockResolvedValue(list(active('alpha'), row('beta'), active('gamma')));
+    await click(screen.getByText('Retry processing'));
+    expect(retryDocument).toHaveBeenCalledWith('alpha', 'tok');
+    expect(screen.getByText('Parsing…')).toBeInTheDocument();
+    for (const name of ['alpha.pdf', 'beta.pdf', 'gamma.pdf']) {
+      await click(inList(name)!);
+      expect(screen.queryByText('Retry processing')).not.toBeInTheDocument();
+    }
+  });
+
+  it('explains a retry that the server refuses, and reads the list again', async () => {
+    mockDocs.mockResolvedValue(list(row('alpha', { status: 'error' })));
+    (retryDocument as jest.Mock).mockRejectedValue(new Error('Please re-upload the document.'));
+    await open();
+    await click(screen.getByText('Retry processing'));
+    expect(showToast).toHaveBeenCalledWith('Please re-upload the document.', 'err');
+    expect(mockDocs).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Retry processing')).toBeEnabled();
   });
 });

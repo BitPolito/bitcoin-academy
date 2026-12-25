@@ -167,6 +167,7 @@ describe('uploadDocumentWithProgress', () => {
     const result = upload();
     xhr.respond(status, JSON.stringify(body));
     await expect(result).rejects.toThrow(message);
+    await expect(result).rejects.toMatchObject({ status });
   });
 
   it('reports a proxy error page and an unreadable success', async () => {

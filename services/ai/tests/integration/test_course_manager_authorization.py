@@ -64,7 +64,7 @@ def _headers(user) -> dict:
 
 
 def _seed_course(db, tmp_path, owner_id):
-    """A draft chapter with a published and a draft lesson, a quiz and an ingested document."""
+    """A draft chapter with a published and a draft lesson, a quiz, an ingested and a failed document."""
     course, (lesson, draft) = make_course_with_lessons(db)
     course.owner_id = owner_id
     draft.status = "draft"
@@ -76,14 +76,17 @@ def _seed_course(db, tmp_path, owner_id):
     option = OptionChoice(id=str(uuid.uuid4()), question_id=question.id, label="A", is_correct=True)
     document = CourseDocument(id=str(uuid.uuid4()), course_id=course.id, filename="source.pdf",
                               mime_type="application/pdf", size=13, status="ready")
-    db.add_all([quiz, question, option, document])
+    failed = CourseDocument(id=str(uuid.uuid4()), course_id=course.id, filename="source.pdf",
+                            mime_type="application/pdf", size=13, status="error")
+    db.add_all([quiz, question, option, document, failed])
     db.commit()
 
     (tmp_path / course.id).mkdir()
-    (tmp_path / course.id / f"{document.id}_source.pdf").write_bytes(b"%PDF-1.4 test")
+    for doc in (document, failed):
+        (tmp_path / course.id / f"{doc.id}_source.pdf").write_bytes(b"%PDF-1.4 test")
     (tmp_path / f"{document.id}_contingency.jsonl").write_text("{}\n")
-    return SimpleNamespace(course_id=course.id, document_id=document.id, chapter_id=chapter.id,
-                           lesson_id=lesson.id, draft_id=draft.id)
+    return SimpleNamespace(course_id=course.id, document_id=document.id, failed_id=failed.id,
+                           chapter_id=chapter.id, lesson_id=lesson.id, draft_id=draft.id)
 
 
 @pytest.fixture
@@ -104,6 +107,8 @@ def seed(db, tmp_path, monkeypatch):
 
 
 def _call(client, method, path, ids, headers, kwargs):
+    if path.startswith("/api/documents/{document_id}/retry"):  # only a failed document can be retried
+        path = path.replace("{document_id}", "{failed_id}")
     return client.request(method, path.format(**vars(ids)), headers=headers, **kwargs)
 
 

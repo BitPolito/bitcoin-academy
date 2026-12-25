@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.core.config import get_password_hash
+from app.core.config import get_password_hash, settings
 from app.core.rate_limit import limiter
 from app.repositories.user_repo import UserRepository
 
@@ -268,6 +268,7 @@ class TestTokenRefresh:
         data = response.json()
         assert "access_token" in data
         assert "refresh_token" in data
+        assert data["expires_in"] == settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
 
     def test_refresh_invalid_token(self):
         """Test refresh with invalid token returns 401."""

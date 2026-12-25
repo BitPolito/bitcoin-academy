@@ -21,9 +21,9 @@ Redis is optional in development but required in production for background inges
 
 **Windows:** use `start.ps1` instead of `start.sh` (see [Windows Quick Start](#windows-quick-start) below), or use [Docker](#docker-full-stack) which works the same on all platforms.
 
-**Disk and RAM:** plan for ~4 GB of disk (embedding model ~670 MB + Qwen3-4B ~2.5 GB, downloaded on first run) and at least 8 GB RAM (~5 GB at runtime with the LLM loaded). 16 GB is more comfortable.
+**Disk and RAM:** plan for ~4 GB of disk (embedding model ~670 MB + Qwen3-4B ~2.5 GB, downloaded on first run) and at least 12 GB RAM for the whole app in Docker (~6 GB of it for the AI models). 16 GB is more comfortable. Docker Desktop has a memory limit of its own: raise it to match.
 
-If you're on a machine with less than 8 GB free, set `QVAC_LLM_ENABLED=false`. The system will run in retrieval-only mode (~670 MB total): all study actions still return source passages, but there's no prose generation.
+If you're on a machine with less than 12 GB, set `QVAC_LLM_ENABLED=false`. The system will run in retrieval-only mode (~670 MB total): all study actions still return source passages, but there's no prose generation.
 
 Each model also runs one warmup inference right after loading, so the first real question isn't the one paying for KV-cache allocation and similar first-call overhead — this adds a few seconds to startup (`QVAC_WARMUP_ENABLED=false` to skip it).
 
@@ -261,6 +261,7 @@ CPU-only torch build, because `uv.lock` resolves the CUDA wheels on Linux (#175)
 | Study page says "The AI models could not be loaded" | A model failed to load, often an interrupted download | QVAC retries every 30 seconds; the reason is in `.logs/qvac.log` (in Docker, the `qvac` container log). Models are cached in `~/.qvac/models` (the `qvac_models` volume in Docker) after the first successful download |
 | `/health` returns `database: disconnected` | `DATABASE_URL` missing or wrong | Check `services/ai/.env`; confirm PostgreSQL is running (or use the SQLite default for dev) |
 | Document stuck in `processing` forever | Without `REDIS_URL`: in-process background task failed. With `REDIS_URL`: ARQ worker not started, or Redis lost the queued job. If Redis is unreachable when a job is requested, the API logs a warning and runs it in-process | Without `REDIS_URL`: check `.logs/backend.log` for errors. With `REDIS_URL`: start Redis (`docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml up -d redis`), then start the ARQ worker (`./start.sh` / `.\start.ps1` or `cd services/ai && uv run --no-sync arq app.workers.arq_worker.WorkerSettings`) |
+| A document ends with "The keyword index of this course is damaged" | `<course id>_corpus.json` in `QVAC_INGEST_DIR` was left half written by an earlier version or a disk fault | First delete `<course id>_corpus.json` and `<course id>_bm25.pkl`, then press "Reindex all" on the course page. Lessons built on those documents are marked as changed |
 | Frontend CORS error | `CORS_ORIGINS` missing the frontend origin | Add the frontend URL to `CORS_ORIGINS` in `services/ai/.env` |
 | Chat returns "The search service is not available" | QVAC service not running | `cd workers/qvac-service && node src/server.js` |
 | SSR API calls fail in Docker (`ECONNREFUSED localhost:8000`) | Next.js server-side calls resolve to the wrong host | `infra/docker-compose.yml` sets `API_BASE_URL=http://api:8000/api` for SSR; make sure the web container env is current |

@@ -1,18 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  uploadDocumentWithProgress,
-  fetchDocumentStatus,
-  retryDocument,
-} from '@/lib/api/documents';
+import { useCallback, useRef, useState } from 'react';
+import { uploadDocumentWithProgress } from '@/lib/api/documents';
 import { ApiError } from '@/lib/api';
-import type { MaterialType, ProcessingStage } from '@/lib/api/types';
+import type { MaterialType } from '@/lib/api/types';
 import { useToast } from '@/components/ui/Toast';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
 const MAX_CONCURRENT = 2;
+// The API counts uploads per minute.
+const RATE_LIMIT_WAIT_MS = 60_000;
 const ALLOWED_EXTS = ['.pdf', '.pptx', '.docx', '.md', '.txt'];
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
@@ -32,19 +30,9 @@ const MATERIAL_TYPE_LABELS: Record<MaterialType, string> = {
   supplement: 'Supplement',
 };
 
-const STAGE_LABELS: Partial<Record<ProcessingStage, string>> = {
-  parsing: 'Parsing',
-  normalizing: 'Normalizing',
-  chunking: 'Chunking',
-  indexing: 'Indexing',
-  done: 'Indexed',
-  error: 'Error',
-};
-
 // ── Types ──────────────────────────────────────────────────────────────────
 
-type UploadStatus = 'queued' | 'uploading' | 'processing' | 'indexed' | 'failed';
-type ErrorKind = 'validation' | 'upload' | 'processing' | 'timeout';
+type UploadStatus = 'queued' | 'uploading' | 'uploaded' | 'failed';
 
 interface UploadJob {
   id: string;
@@ -52,11 +40,8 @@ interface UploadJob {
   documentType: MaterialType;
   status: UploadStatus;
   uploadPct: number;
-  processingStage?: ProcessingStage;
-  docId?: string;
-  errorKind?: ErrorKind;
   errorMessage?: string;
-  retryCount: number;
+  limitReached?: boolean;
 }
 
 interface DocumentUploadProps {
@@ -80,40 +65,7 @@ function validateFile(file: File): string | null {
   return null;
 }
 
-// ── Standalone async runners (no stale closures) ───────────────────────────
-
-/** Follow a document until it is processed, fails, or `isActive` turns false. */
-async function followProcessing(
-  docId: string,
-  accessToken: string | undefined,
-  patch: (p: Partial<UploadJob>) => void,
-  isActive: () => boolean
-): Promise<void> {
-  for (let i = 0; i < 120; i++) {
-    if (!isActive()) return;
-    try {
-      const s = await fetchDocumentStatus(docId, accessToken);
-      patch({ processingStage: s.processing_stage });
-      if (s.status === 'ready') {
-        patch({ status: 'indexed' });
-        return;
-      }
-      if (s.status === 'error') {
-        patch({
-          status: 'failed',
-          errorKind: 'processing',
-          errorMessage: s.error_message ?? 'Processing failed',
-        });
-        return;
-      }
-    } catch (err) {
-      // Processing continues on the server through an outage: only a refusal is final.
-      if (err instanceof ApiError && err.status < 500) throw err;
-    }
-    await new Promise((r) => setTimeout(r, 5000));
-  }
-  patch({ status: 'failed', errorKind: 'timeout', errorMessage: 'Processing timed out' });
-}
+// ── Standalone async runner (no stale closures) ────────────────────────────
 
 async function runUpload(
   jobId: string,
@@ -122,7 +74,6 @@ async function runUpload(
   courseId: string,
   accessToken: string | undefined,
   setJobs: React.Dispatch<React.SetStateAction<UploadJob[]>>,
-  isActive: () => boolean,
   onRelease: () => void,
   onComplete?: () => void
 ): Promise<void> {
@@ -130,16 +81,24 @@ async function runUpload(
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...p } : j)));
 
   try {
-    const doc = await uploadDocumentWithProgress(courseId, file, accessToken, documentType, (pct) =>
-      patch({ uploadPct: pct })
-    );
-    patch({ docId: doc.id, status: 'processing', uploadPct: 100 });
-    await followProcessing(doc.id, accessToken, patch, isActive);
+    for (;;) {
+      try {
+        patch({ status: 'uploading', uploadPct: 0 });
+        await uploadDocumentWithProgress(courseId, file, accessToken, documentType, (pct) =>
+          patch({ uploadPct: pct })
+        );
+        break;
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 429)) throw err;
+        patch({ status: 'queued', limitReached: true });
+        await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_WAIT_MS));
+      }
+    }
+    patch({ status: 'uploaded' });
     onComplete?.();
   } catch (err) {
     patch({
       status: 'failed',
-      errorKind: 'upload',
       errorMessage: err instanceof Error ? err.message : 'Upload failed',
     });
   } finally {
@@ -147,72 +106,20 @@ async function runUpload(
   }
 }
 
-async function runRetry(
-  jobId: string,
-  docId: string,
-  accessToken: string | undefined,
-  setJobs: React.Dispatch<React.SetStateAction<UploadJob[]>>,
-  isActive: () => boolean,
-  onComplete?: () => void
-): Promise<void> {
-  setJobs((prev) =>
-    prev.map((j) =>
-      j.id === jobId
-        ? {
-            ...j,
-            status: 'processing',
-            processingStage: undefined,
-            errorKind: undefined,
-            errorMessage: undefined,
-            retryCount: j.retryCount + 1,
-          }
-        : j
-    )
-  );
-
-  const patch = (p: Partial<UploadJob>) =>
-    setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...p } : j)));
-
-  try {
-    await retryDocument(docId, accessToken);
-    await followProcessing(docId, accessToken, patch, isActive);
-  } catch (err) {
-    patch({
-      status: 'failed',
-      errorKind: 'processing',
-      errorMessage: err instanceof Error ? err.message : 'Retry failed',
-    });
-  }
-  onComplete?.();
-}
-
 // ── JobRow ─────────────────────────────────────────────────────────────────
 
-function JobRow({
-  job,
-  onRetry,
-  onDismiss,
-}: {
-  job: UploadJob;
-  onRetry?: () => void;
-  onDismiss: () => void;
-}) {
-  const isTerminal = job.status === 'indexed' || job.status === 'failed';
+function JobRow({ job, onDismiss }: { job: UploadJob; onDismiss: () => void }) {
+  const isTerminal = job.status === 'uploaded' || job.status === 'failed';
   const isFailed = job.status === 'failed';
-  const isActive = job.status === 'uploading' || job.status === 'processing';
 
   const stageLabel =
     job.status === 'uploading'
       ? `${job.uploadPct}%`
-      : job.status === 'processing'
-        ? job.processingStage
-          ? (STAGE_LABELS[job.processingStage] ?? job.processingStage)
-          : 'Processing'
-        : job.status === 'indexed'
-          ? 'Indexed'
-          : job.status === 'queued'
-            ? 'Queued'
-            : '';
+      : job.status === 'uploaded'
+        ? 'Uploaded'
+        : job.status === 'queued'
+          ? 'Queued'
+          : '';
 
   return (
     <div
@@ -224,7 +131,7 @@ function JobRow({
     >
       <div className="flex items-center gap-2">
         {/* Status icon */}
-        {job.status === 'indexed' && (
+        {job.status === 'uploaded' && (
           <svg
             className="h-4 w-4 flex-shrink-0 text-green-600 dark:text-green-400"
             fill="none"
@@ -250,7 +157,7 @@ function JobRow({
             />
           </svg>
         )}
-        {isActive && (
+        {job.status === 'uploading' && (
           <svg
             className="h-4 w-4 flex-shrink-0 animate-spin opacity-50"
             fill="none"
@@ -295,23 +202,13 @@ function JobRow({
           className={`font-mono text-[10px] flex-shrink-0 ${
             isFailed
               ? 'text-err'
-              : job.status === 'indexed'
+              : job.status === 'uploaded'
                 ? 'text-green-600 dark:text-green-400'
                 : 'opacity-50'
           }`}
         >
           {stageLabel}
         </span>
-
-        {/* Retry */}
-        {isFailed && job.errorKind !== 'validation' && onRetry && (
-          <button
-            onClick={onRetry}
-            className="flex-shrink-0 font-mono text-[10px] underline text-err hover:opacity-70 transition-opacity"
-          >
-            Retry
-          </button>
-        )}
 
         {/* Dismiss */}
         {isTerminal && (
@@ -343,6 +240,12 @@ function JobRow({
         </div>
       )}
 
+      {job.status === 'queued' && job.limitReached && (
+        <p className="font-mono text-[10px] opacity-75 pl-6">
+          Upload limit reached. This file is sent again in a minute.
+        </p>
+      )}
+
       {/* Error message */}
       {isFailed && job.errorMessage && (
         <p className="font-mono text-[10px] text-err opacity-75 truncate pl-6">
@@ -363,15 +266,8 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
   const inputRef = useRef<HTMLInputElement>(null);
   const activeRef = useRef(0);
   const pendingRef = useRef<Array<() => void>>([]);
-  const mountedRef = useRef(true);
-  const isMounted = useCallback(() => mountedRef.current, []);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  // Uploads go on after this component is gone, so the warning follows them and not the component.
+  const warnBeforeLeaving = useCallback((e: BeforeUnloadEvent) => e.preventDefault(), []);
 
   const release = useCallback(() => {
     activeRef.current--;
@@ -380,16 +276,21 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
       activeRef.current++;
       next();
     }
-  }, []);
+    if (activeRef.current === 0) window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }, [warnBeforeLeaving]);
 
-  const enqueue = useCallback((fn: () => void) => {
-    if (activeRef.current < MAX_CONCURRENT) {
-      activeRef.current++;
-      fn();
-    } else {
-      pendingRef.current.push(fn);
-    }
-  }, []);
+  const enqueue = useCallback(
+    (fn: () => void) => {
+      window.addEventListener('beforeunload', warnBeforeLeaving);
+      if (activeRef.current < MAX_CONCURRENT) {
+        activeRef.current++;
+        fn();
+      } else {
+        pendingRef.current.push(fn);
+      }
+    },
+    [warnBeforeLeaving]
+  );
 
   const handleFiles = useCallback(
     (files: FileList | File[]) => {
@@ -415,9 +316,7 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
           documentType: selectedType,
           status: (validationError ? 'failed' : 'queued') as UploadStatus,
           uploadPct: 0,
-          errorKind: validationError ? ('validation' as ErrorKind) : undefined,
           errorMessage: validationError ?? undefined,
-          retryCount: 0,
         };
       });
 
@@ -427,7 +326,6 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
         if (job.status === 'failed') continue;
         const { id, file, documentType } = job;
         enqueue(() => {
-          setJobs((prev) => prev.map((j) => (j.id === id ? { ...j, status: 'uploading' } : j)));
           void runUpload(
             id,
             file,
@@ -435,30 +333,13 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
             courseId,
             accessToken,
             setJobs,
-            isMounted,
             release,
             onUploadComplete
           );
         });
       }
     },
-    [
-      selectedType,
-      courseId,
-      accessToken,
-      enqueue,
-      release,
-      isMounted,
-      onUploadComplete,
-      showToast,
-    ]
-  );
-
-  const handleRetry = useCallback(
-    (jobId: string, docId: string) => {
-      void runRetry(jobId, docId, accessToken, setJobs, isMounted, onUploadComplete);
-    },
-    [accessToken, isMounted, onUploadComplete]
+    [selectedType, courseId, accessToken, enqueue, release, onUploadComplete, showToast]
   );
 
   const dismissJob = useCallback((jobId: string) => {
@@ -466,7 +347,7 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
   }, []);
 
   const clearDone = useCallback(() => {
-    setJobs((prev) => prev.filter((j) => j.status !== 'indexed' && j.status !== 'failed'));
+    setJobs((prev) => prev.filter((j) => j.status !== 'uploaded' && j.status !== 'failed'));
   }, []);
 
   const onDrop = useCallback(
@@ -478,7 +359,7 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
     [handleFiles]
   );
 
-  const doneCount = jobs.filter((j) => j.status === 'indexed' || j.status === 'failed').length;
+  const doneCount = jobs.filter((j) => j.status === 'uploaded' || j.status === 'failed').length;
 
   return (
     <div>
@@ -551,12 +432,7 @@ export function DocumentUpload({ courseId, accessToken, onUploadComplete }: Docu
       {jobs.length > 0 && (
         <div className="mt-3 space-y-1.5">
           {jobs.map((job) => (
-            <JobRow
-              key={job.id}
-              job={job}
-              onRetry={job.docId ? () => handleRetry(job.id, job.docId!) : undefined}
-              onDismiss={() => dismissJob(job.id)}
-            />
+            <JobRow key={job.id} job={job} onDismiss={() => dismissJob(job.id)} />
           ))}
           {doneCount > 1 && (
             <button

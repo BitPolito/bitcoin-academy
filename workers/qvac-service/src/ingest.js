@@ -1,9 +1,9 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "fs";
 import path from "path";
 import { createHash, randomUUID } from "crypto";
 import { embed, ragSaveEmbeddings, ragReindex, ragDeleteEmbeddings, ragListWorkspaces, ragCloseWorkspace, ragDeleteWorkspace } from "@qvac/sdk";
-import { withEmbeddingModel } from "./embedding-queue.js";
-import { getEmbeddingModelId, reloadEmbeddingModel } from "./models.js";
+import { requireEmbeddingModel, withEmbeddingModel } from "./embedding-queue.js";
+import { reloadEmbeddingModel } from "./models.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
 // Texts embedded in one turn of the model: a search waits for one batch, not for the document.
@@ -18,10 +18,22 @@ function metaPath(workspace) {
 function loadMeta(workspace) {
   const p = metaPath(workspace);
   if (!existsSync(p)) return {};
+  const text = readFileSync(p, "utf-8");
   try {
-    return JSON.parse(readFileSync(p, "utf-8"));
-  } catch {
-    return {};
+    return JSON.parse(text);
+  } catch (cause) {
+    throw new Error(`The citation data of '${workspace}' is damaged. Use "Reindex all" to rebuild the course index.`, { cause });
+  }
+}
+
+// A damaged file fails one ingest, so that the course owner sees an error, and is then
+// set aside: without it, the next ingests ("Reindex all") build the index from zero.
+function refuseDamagedMeta(workspace) {
+  try {
+    loadMeta(workspace);
+  } catch (err) {
+    if (err.cause instanceof SyntaxError) renameSync(metaPath(workspace), `${metaPath(workspace)}.damaged`);
+    throw err;
   }
 }
 
@@ -29,7 +41,10 @@ function saveMeta(workspace, meta) {
   // Create the directory on first use: a missing directory made every ingest
   // fail with ENOENT after the documents had already been embedded.
   mkdirSync(INGEST_DIR, { recursive: true });
-  writeFileSync(metaPath(workspace), JSON.stringify(meta), "utf-8");
+  // Replaced in one step: a stop during the write leaves the old file whole.
+  const tmp = `${metaPath(workspace)}.tmp`;
+  writeFileSync(tmp, JSON.stringify(meta), { flush: true });
+  renameSync(tmp, metaPath(workspace));
 }
 
 // Ingests and deletions run one at a time: both rewrite the workspace metadata.
@@ -130,7 +145,7 @@ async function embedTexts(texts) {
 }
 
 async function indexJsonl(jsonlPath, workspace, rebuild) {
-  if (!getEmbeddingModelId()) throw new Error("Embedding model not loaded — call initModels() first.");
+  requireEmbeddingModel();
 
   const lines = readFileSync(jsonlPath, "utf-8")
     .split("\n")
@@ -143,6 +158,7 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
   );
 
   if (!rebuild) {
+    refuseDamagedMeta(workspace);
     // Without its metadata, the index is one made before TurboVec: the SDK would keep using
     // it. Without its index, the metadata would be given to the wrong passages.
     if (!existsSync(metaPath(workspace)) || !(await workspaceExists(workspace))) {

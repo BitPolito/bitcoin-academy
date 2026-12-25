@@ -16,13 +16,19 @@ jest.mock('@/components/ui/Toast', () => ({
 }));
 
 const mockUpload = jest.fn();
-const mockFetchStatus = jest.fn();
-const mockRetry = jest.fn();
 jest.mock('@/lib/api/documents', () => ({
   uploadDocumentWithProgress: (...args: unknown[]) => mockUpload(...args),
-  fetchDocumentStatus: (...args: unknown[]) => mockFetchStatus(...args),
-  retryDocument: (...args: unknown[]) => mockRetry(...args),
 }));
+
+// An upload that goes on keeps its warning on the window, so each test ends the ones it started.
+const unfinished: Array<() => void> = [];
+const unfinishedUpload = () =>
+  new Promise((resolve) => unfinished.push(() => resolve({ id: 'doc' })));
+afterEach(() =>
+  act(async () => {
+    unfinished.splice(0).forEach((finish) => finish());
+  })
+);
 
 function makeFile(name: string, type: string, sizeBytes = 1024): File {
   const file = new File(['x'], name, { type });
@@ -63,7 +69,7 @@ describe('DocumentUpload', () => {
     ['notes.md', 'application/octet-stream'],
     ['notes.txt', ''],
   ])('starts an upload for %s (%s)', (name, type) => {
-    mockUpload.mockReturnValue(new Promise(() => {}));
+    mockUpload.mockImplementation(unfinishedUpload);
     const { container } = render(<DocumentUpload courseId="c1" />);
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [makeFile(name, type)] } });
@@ -83,7 +89,7 @@ describe('DocumentUpload', () => {
   it('starts upload for valid PDF and shows uploading state', async () => {
     mockUpload.mockImplementation((_courseId, _file, _token, _type, onProgress) => {
       onProgress(50);
-      return new Promise(() => {});
+      return unfinishedUpload();
     });
 
     render(<DocumentUpload courseId="c1" accessToken="tok" />);
@@ -97,19 +103,6 @@ describe('DocumentUpload', () => {
     expect(mockUpload).toHaveBeenCalled();
   });
 
-  it('shows "Indexed" status after successful upload and processing', async () => {
-    mockUpload.mockResolvedValue({ id: 'doc-1' });
-    mockFetchStatus.mockResolvedValue({ status: 'ready', processing_stage: 'done' });
-
-    render(<DocumentUpload courseId="c1" accessToken="tok" />);
-    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(input, { target: { files: [makeFile('deck.pdf', 'application/pdf')] } });
-
-    await waitFor(() => {
-      expect(screen.getByText('Indexed')).toBeInTheDocument();
-    });
-  });
-
   it('changes selected type when type button is clicked', () => {
     render(<DocumentUpload courseId="c1" />);
     fireEvent.click(screen.getByText('Past Exam'));
@@ -118,10 +111,8 @@ describe('DocumentUpload', () => {
   });
 });
 
-describe('DocumentUpload queue and processing', () => {
+describe('DocumentUpload queue', () => {
   const onUploadComplete = jest.fn();
-  const processing = { status: 'processing', processing_stage: 'chunking' };
-  const ready = { status: 'ready', processing_stage: 'done' };
 
   const show = () =>
     render(<DocumentUpload courseId="c1" accessToken="tok" onUploadComplete={onUploadComplete} />);
@@ -132,13 +123,19 @@ describe('DocumentUpload queue and processing', () => {
         target: { files: pdfs(...names) },
       });
     });
-  const nextPoll = () => act(() => jest.advanceTimersByTimeAsync(5_000));
+  const pendingUpload = () => {
+    mockUpload.mockReturnValueOnce(unfinishedUpload());
+    const finish = unfinished[unfinished.length - 1];
+    return () => act(async () => finish());
+  };
+  /** Whether the browser asks before it closes or reloads the page. */
+  const warnsBeforeLeaving = () =>
+    !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
 
   beforeEach(() => {
     jest.useFakeTimers();
     jest.resetAllMocks();
     mockUpload.mockResolvedValue({ id: 'doc-1' });
-    mockFetchStatus.mockResolvedValue(processing);
   });
   afterEach(() => jest.useRealTimers());
 
@@ -171,35 +168,70 @@ describe('DocumentUpload queue and processing', () => {
     expect(screen.getByText('ok.pdf')).toBeInTheDocument();
   });
 
-  it('handles two files at a time and starts the next when one is done', async () => {
-    mockUpload.mockImplementation(async (_course, file: File) => ({ id: file.name }));
-    mockFetchStatus.mockImplementation(async (id: string) => (id === 'a.pdf' ? ready : processing));
-    let finishFirst!: (doc: { id: string }) => void;
-    mockUpload.mockReturnValueOnce(new Promise((resolve) => (finishFirst = resolve)));
-
+  it('sends two files at a time and starts the next as soon as one is uploaded', async () => {
+    const finishFirst = pendingUpload();
+    pendingUpload();
     show();
     await choose('a.pdf', 'b.pdf', 'c.pdf');
     expect(mockUpload).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Queued')).toBeInTheDocument();
 
-    await act(async () => finishFirst({ id: 'a.pdf' }));
+    await finishFirst();
     expect(mockUpload).toHaveBeenCalledTimes(3);
     expect(screen.queryByText('Queued')).not.toBeInTheDocument();
   });
 
-  it('follows the processing stages until the document is indexed', async () => {
+  it('ends the row and reports the document when the file is uploaded', async () => {
     show();
     await choose('a.pdf');
-    expect(screen.getByText('Chunking')).toBeInTheDocument();
-    expect(onUploadComplete).not.toHaveBeenCalled();
-
-    mockFetchStatus.mockResolvedValue(ready);
-    await nextPoll();
-    expect(screen.getByText('Indexed')).toBeInTheDocument();
+    expect(screen.getByText('Uploaded')).toBeInTheDocument();
     expect(onUploadComplete).toHaveBeenCalledTimes(1);
 
-    await nextPoll();
-    expect(mockFetchStatus).toHaveBeenCalledTimes(2);
+    await act(() => jest.advanceTimersByTimeAsync(15 * 60_000));
+    expect(screen.getByText('Uploaded')).toBeInTheDocument();
+    expect(screen.queryByText('Retry')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Dismiss'));
+    expect(screen.queryByText('a.pdf')).not.toBeInTheDocument();
+  });
+
+  it('waits and sends a file again when the limit of uploads per minute is reached', async () => {
+    mockUpload.mockRejectedValueOnce(new ApiError(429, 'Upload failed (429)'));
+    show();
+    await choose('a.pdf');
+    expect(screen.getByText('Queued')).toBeInTheDocument();
+    expect(screen.getByText(/^Upload limit reached/)).toHaveTextContent('sent again in a minute');
+    expect(warnsBeforeLeaving()).toBe(true);
+
+    await act(() => jest.advanceTimersByTimeAsync(60_000));
+    expect(mockUpload).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Uploaded')).toBeInTheDocument();
+    expect(screen.queryByText(/^Upload limit reached/)).not.toBeInTheDocument();
+  });
+
+  it('warns before leaving only while files are not uploaded', async () => {
+    const finishFirst = pendingUpload();
+    const finishSecond = pendingUpload();
+    show();
+    expect(warnsBeforeLeaving()).toBe(false);
+    await choose('a.pdf', 'b.pdf');
+    expect(warnsBeforeLeaving()).toBe(true);
+    await finishFirst();
+    expect(warnsBeforeLeaving()).toBe(true);
+    await finishSecond();
+    expect(warnsBeforeLeaving()).toBe(false);
+  });
+
+  it('still warns, and sends the queued files, after the user opens another page', async () => {
+    const finishFirst = pendingUpload();
+    const finishSecond = pendingUpload();
+    const { unmount } = show();
+    await choose('a.pdf', 'b.pdf', 'c.pdf');
+    unmount();
+    expect(warnsBeforeLeaving()).toBe(true);
+    await finishFirst();
+    await finishSecond();
+    expect(mockUpload).toHaveBeenCalledTimes(3);
+    expect(warnsBeforeLeaving()).toBe(false);
   });
 
   it('shows why an upload was refused, and offers no retry for a file the server never got', async () => {
@@ -208,80 +240,7 @@ describe('DocumentUpload queue and processing', () => {
     await choose('a.pdf');
     expect(screen.getByText('Unsupported file type.')).toBeInTheDocument();
     expect(screen.queryByText('Retry')).not.toBeInTheDocument();
-    expect(mockFetchStatus).not.toHaveBeenCalled();
-  });
-
-  it('shows a processing failure and can retry it', async () => {
-    mockFetchStatus.mockResolvedValue({
-      status: 'error',
-      processing_stage: 'error',
-      error_message: 'No text found',
-    });
-    show();
-    await choose('a.pdf');
-    expect(screen.getByText('No text found')).toBeInTheDocument();
-    expect(onUploadComplete).toHaveBeenCalledTimes(1);
-
-    mockRetry.mockResolvedValue({});
-    mockFetchStatus.mockResolvedValue(ready);
-    await act(async () => {
-      fireEvent.click(screen.getByText('Retry'));
-    });
-    expect(mockRetry).toHaveBeenCalledWith('doc-1', 'tok');
-    expect(screen.getByText('Indexed')).toBeInTheDocument();
-    expect(screen.queryByText('No text found')).not.toBeInTheDocument();
-  });
-
-  it('explains a retry that the server refuses', async () => {
-    mockFetchStatus.mockResolvedValue({ status: 'error', processing_stage: 'error' });
-    mockRetry.mockRejectedValue(new Error('Please re-upload the document.'));
-    show();
-    await choose('a.pdf');
-    await act(async () => {
-      fireEvent.click(screen.getByText('Retry'));
-    });
-    expect(screen.getByText('Please re-upload the document.')).toBeInTheDocument();
-  });
-
-  it.each([
-    ['a server error', new ApiError(503, 'Unavailable')],
-    ['a lost connection', new TypeError('Failed to fetch')],
-  ])('keeps following the document after %s', async (_name, error) => {
-    mockFetchStatus.mockRejectedValueOnce(error).mockResolvedValue(ready);
-    show();
-    await choose('a.pdf');
-    expect(screen.queryByText('Retry')).not.toBeInTheDocument();
-    await nextPoll();
-    expect(screen.getByText('Indexed')).toBeInTheDocument();
-  });
-
-  it('stops when the document is no longer accessible', async () => {
-    mockFetchStatus.mockRejectedValue(new ApiError(404, 'Document not found'));
-    show();
-    await choose('a.pdf');
-    expect(screen.getByText('Document not found')).toBeInTheDocument();
-    await nextPoll();
-    expect(mockFetchStatus).toHaveBeenCalledTimes(1);
-  });
-
-  it('gives up after ten minutes', async () => {
-    show();
-    await choose('a.pdf');
-    await act(() => jest.advanceTimersByTimeAsync(10 * 60_000));
-    expect(screen.getByText('Processing timed out')).toBeInTheDocument();
-    expect(onUploadComplete).toHaveBeenCalledTimes(1);
-  });
-
-  it('stops asking for the status after the user leaves, but sends the queued files', async () => {
-    const { unmount } = show();
-    await choose('a.pdf', 'b.pdf', 'c.pdf');
-    unmount();
-    await nextPoll();
-    expect(mockUpload).toHaveBeenCalledTimes(3);
-
-    mockFetchStatus.mockClear();
-    await act(() => jest.advanceTimersByTimeAsync(60_000));
-    expect(mockFetchStatus).not.toHaveBeenCalled();
+    expect(warnsBeforeLeaving()).toBe(false);
   });
 
   it('removes finished rows one by one or together', async () => {

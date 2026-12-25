@@ -122,10 +122,17 @@ export async function reloadEmbeddingModel() {
       console.warn("[qvac] unload of the failed embedding model failed:", err.message),
     );
   }
-  embeddingModelId = await loadModel({
-    modelSrc: EMB_SRC,
-    modelType: "embeddings",
-  });
+  try {
+    embeddingModelId = await loadModel({
+      modelSrc: EMB_SRC,
+      modelType: "embeddings",
+    });
+  } catch (err) {
+    embeddingModelId = null;
+    modelStatus.embedding = "failed";
+    _loadWithRetry("embedding", _loadEmbedding); // in the background, never rejects
+    throw err;
+  }
   console.log("[qvac] embedding model reloaded:", embeddingModelId);
   return embeddingModelId;
 }

@@ -13,12 +13,13 @@ import { request } from "node:http";
 const runs = [];
 let cancelWorks = true;
 
-function completion() {
+function completion(params) {
   const queue = [];
   let wake = () => {};
   const final = Promise.withResolvers();
   final.promise.catch(() => {});
   const run = {
+    prompt: params.history.at(-1).content,
     requestId: `run-${runs.length}`,
     final: final.promise,
     cancelled: false,
@@ -81,7 +82,7 @@ const BODY = { question: "Derive it", workspace: "c1", prompt: "x", schema: { ty
 const LLM_ROUTES = ["/stream", "/generate", "/query", "/generate_json"];
 
 /** Sends a request and records what the caller sees, informational responses included. */
-async function call(path, headers = {}) {
+async function call(path, headers = {}, body = BODY) {
   const seen = { text: "", informational: [], status: null, done: false };
   const req = request({ port: server.address().port, path, method: "POST", headers }, (res) => {
     seen.status = res.statusCode;
@@ -91,7 +92,7 @@ async function call(path, headers = {}) {
   });
   req.on("information", ({ statusCode }) => seen.informational.push(statusCode));
   req.on("error", () => {});
-  req.end(JSON.stringify(BODY));
+  req.end(JSON.stringify(body));
   await settle();
   return { seen, leave: async () => { req.destroy(); await settle(); } };
 }
@@ -143,6 +144,52 @@ describe("a caller that leaves", () => {
     runs[0].end();
     await settle();
     assert.equal(runs.length, 1);
+  });
+});
+
+describe("the language of a typed question (#476)", () => {
+  const ITALIAN = "Rispondi in italiano.";
+  const SAME = "Answer in the language of this question.";
+  const ask = async (path, body) => {
+    await call(path, {}, { ...BODY, ...body });
+    runs[0].end();
+    await settle();
+    return runs[0].prompt;
+  };
+
+  for (const path of ["/stream", "/generate", "/query"]) {
+    it(`goes to the model with the question on ${path}`, async () => {
+      assert.ok((await ask(path, { question: "Quando è l'esame?" })).includes(ITALIAN));
+      runs.length = 0;
+      assert.ok((await ask(path, { question: "When is the exam?" })).includes(SAME));
+    });
+  }
+
+  it("does not depend on the history or on the sources", async () => {
+    const context = [{ label: "Conversation history", text: "Student: Che cos'è il mining?" }];
+    assert.ok((await ask("/generate", { question: "What is a nonce?", context })).includes(SAME));
+  });
+
+  for (const question of ["Che cos'è un UTXO?", "Come funziona Lightning?", "Perché serve un nonce?"]) {
+    it(`recognizes "${question}"`, async () => {
+      assert.ok((await ask("/generate", { question })).includes(ITALIAN));
+    });
+  }
+
+  for (const question of [
+    "What purpose does a Merkle tree serve, and how many transactions per block?",
+    "What is a satoshi in SI prefixes?",
+    "How is a chi-squared test used on block times?",
+    "Is mining wasteful, cos it uses so much energy?",
+  ]) {
+    it(`does not take "${question}" for Italian`, async () => {
+      assert.ok((await ask("/generate", { question })).includes(SAME));
+    });
+  }
+
+  it("is left to the callers that send their own instruction", async () => {
+    const prompt = await ask("/generate", { question: "Che cos'è un UTXO?", systemPrompt: "Explain." });
+    assert.ok(!prompt.includes(ITALIAN) && !prompt.includes(SAME));
   });
 });
 

@@ -52,6 +52,7 @@ const SAFE_ID = /^[\w-]+$/;
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = "";
+    req.setEncoding("utf8"); // keeps a character whole when it arrives in two chunks
     req.on("data", (chunk) => (data += chunk));
     req.on("end", () => {
       try { resolve(JSON.parse(data)); }
@@ -186,15 +187,28 @@ export const server = createServer(async (req, res) => {
   } catch (err) {
     if (signal.aborted) return; // nobody left to answer
     console.error("[server] error:", err.message);
+    // The model was lost while this request waited for it.
+    if (err.code === "MODELS_NOT_READY") return send(res, 503, { error: err.message, code: err.code });
     send(res, err instanceof ModelStalledError ? 504 : 500, { error: err.message });
   }
 });
 
-// Give in-flight requests a chance to finish before killing models.
+// Docker kills the container 10 seconds after SIGTERM.
+const DRAIN_MS = 5_000;
+const EXIT_MS = 9_000;
+
+// Stop taking requests, let the running ones finish, then unload the models.
 process.on("SIGTERM", async () => {
   console.log("[server] shutting down...");
-  await shutdownModels();
-  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), EXIT_MS).unref();
+  // A connection the API keeps open would bring new requests and hold up the shutdown.
+  setInterval(() => server.closeIdleConnections(), 100).unref();
+  await new Promise((resolve) => {
+    server.close(resolve);
+    setTimeout(resolve, DRAIN_MS).unref();
+  });
+  await shutdownModels().catch((err) => console.error("[server] model unload failed:", err.message));
+  process.exit(0);
 });
 
 server.listen(PORT, () => {

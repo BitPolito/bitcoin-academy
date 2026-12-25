@@ -1,18 +1,21 @@
 /**
- * HTTP tests for the DELETE /documents route in src/server.js.
+ * HTTP tests for the DELETE /documents route and the request body in src/server.js.
  * Models, ingest and the SDK are mocked: no model is loaded.
  */
 import { describe, it, before, after, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { request } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const deleteDocument = mock.fn(async () => 2);
+const retrieveChunks = mock.fn(async () => ({ chunks: [] }));
 const mockModule = (file, namedExports) =>
   mock.module(import.meta.resolve(`../src/${file}`), { namedExports });
 
 await mockModule("models.js", { initModels: async () => {}, shutdownModels: async () => {}, getModelStatus: () => ({ models: {} }) });
 await mockModule("ingest.js", { ingestFromJsonl: async () => {}, deleteDocument });
 await mockModule("query.js", {
-  queryRag: async () => {}, retrieveChunks: async () => {},
+  queryRag: async () => {}, retrieveChunks,
   generateFromContext: async () => {}, streamFromContext: async () => {},
 });
 await mockModule("generate-json.js", {
@@ -21,7 +24,7 @@ await mockModule("generate-json.js", {
 
 await mockModule("completion.js", { ModelStalledError: class extends Error {} });
 
-describe("DELETE /documents/:id", () => {
+describe("server", () => {
   let server;
   let base;
 
@@ -64,5 +67,17 @@ describe("DELETE /documents/:id", () => {
   it("reports a failed deletion", async () => {
     deleteDocument.mock.mockImplementationOnce(async () => { throw new Error("disk failure"); });
     assert.equal((await remove("/documents/doc-1?workspace=course_1")).status, 500);
+  });
+
+  it("keeps an accented letter that arrives in two pieces", async () => {
+    const body = Buffer.from(JSON.stringify({ question: "Perché?", workspace: "course_1" }));
+    const cut = body.indexOf(0xc3) + 1; // between the two bytes of the letter
+    const req = request(`${base}/retrieve`, { method: "POST" });
+    const answered = new Promise((resolve, reject) => req.on("response", resolve).on("error", reject));
+    req.write(body.subarray(0, cut));
+    await sleep(50);
+    req.end(body.subarray(cut));
+    (await answered).resume();
+    assert.equal(retrieveChunks.mock.calls[0].arguments[0], "Perché?");
   });
 });

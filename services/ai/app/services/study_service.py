@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 # Bump when any prompt in _SYSTEM_PROMPTS below changes meaning (not just
 # wording) — tracked in app/prompts/registry.py for cross-system auditing.
-STUDY_PROMPT_VERSION = "v1"
+STUDY_PROMPT_VERSION = "v2"
 
 # Default (task_type-less) clients, kept as module-level singletons so
 # existing call sites and tests that don't care about the inference ladder
@@ -105,8 +105,8 @@ _SYSTEM_PROMPTS = {
         "2. Use the exact technical terminology present in the document: UTXO, block subsidy,"
         " hashrate, timechain, proof-of-work, mempool, scriptPubKey, etc. Do not paraphrase"
         " with imprecise equivalents.\n"
-        "3. Cite every factual claim with its source passage as [ref_N] inline"
-        " (e.g. 'The block subsidy halves every 210 000 blocks [ref_2].').\n"
+        "3. Cite every factual claim with its source passage as [ref_N] inline,"
+        " right after the claim.\n"
         "4. If a topic is not covered in the context, state explicitly:"
         f" \"{_REFUSAL_SENTENCE}\"\n"
         "5. Write in a pedagogical tone: clear, structured, building from fundamentals"

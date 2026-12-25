@@ -37,9 +37,17 @@ The system must support multi-file upload with per-file lifecycle tracking, expo
 progress, backend processing status, success/failure state, a retry option, and clear error
 messages.
 
-**Implementation.** The upload component tracks each file independently; the documents API exposes
-processing status per document, supports retry and deletion, and surfaces actionable errors. A
-processing panel and progress indicator render the state in the course workspace.
+**Implementation.** The upload component tracks each file until it is uploaded, two at a time; from
+then on the document list follows its processing. A file over the limit of uploads per minute waits
+one minute and is sent again. The browser asks before it closes or reloads the page while files are
+still waiting or being sent; opening another page of the site does not stop them. The documents API
+exposes processing status per document, supports retry and deletion, and surfaces actionable errors. A
+processing panel and progress indicator render the state in the course workspace. Its numbers and
+filters cover every document of the course.
+
+`POST /api/documents/{id}/retry` accepts only a document that failed and answers `409` for any other.
+"Reindex all" processes every document of the course again, whatever its state, including one left in
+`processing` because its job was lost.
 
 Changing course material is restricted to the course owner, instructors and admins: uploading a
 document, retrying or re-indexing it, deleting it, and re-indexing a whole course
@@ -151,9 +159,18 @@ setting searches 3 groups of vectors out of 16, formed from a random start. The 
 of a course is not used after the change and is deleted at the first ingest or deletion, so keyword
 search works alone until "Reindex all".
 
+QVAC keeps the citation data of a course in `{course_id}_turbovec.json` and replaces it in one step,
+so an interrupted write loses nothing. While that file is damaged, only the keyword search finds
+passages. The next document indexed is marked "Semantic indexing failed" and the damaged file is set
+aside as `{course_id}_turbovec.json.damaged`. The index then starts again from empty, so the course
+needs "Reindex all". If "Reindex all" itself finds the damage, its first document fails and needs one
+more reindex.
+
 The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
 change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
-one, so courses need no reindex.
+one, so courses need no reindex. The index files are replaced in one step, so an interrupted ingest
+leaves the earlier index. If the saved corpus cannot be read, the ingest ends in error and the file is
+kept: the index is never rebuilt from one document.
 
 **Gap.** The quality improvement for the study actions has not yet been measured with the RAG
 evaluation suite (`services/ai/tests/test_rag.py`); no before/after numbers are recorded.
@@ -339,7 +356,9 @@ The QVAC service listens as soon as it starts and loads its models in the backgr
 `GET /health` returns `status` (`loading`, `ready` or `failed`) and the state of each model, with
 HTTP 200 only when every enabled model is ready and 503 otherwise. A route whose model is not ready
 answers 503 with code `MODELS_NOT_READY`, so retrieval works as soon as the embedding model is
-loaded. A failed load is logged, reported as `failed` and retried every 30 seconds.
+loaded. A failed load is logged, reported as `failed` and retried every 30 seconds, also when the
+embedding model is loaded again after a failed ingest. At shutdown the service stops taking requests,
+gives the running ones 5 seconds, then unloads the models, within Docker's limit of 10 seconds.
 
 The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`, `failed` or
 `unreachable`. Study requests that need a model that is not ready return HTTP 503 with
@@ -421,6 +440,9 @@ NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
 Only a refused refresh signs the user out: after a network error, HTTP 429 or 5xx the
 session is kept and the next session read tries again.
+The web app takes the lifetime of the access token from `expires_in`, which the API sends at sign-in
+and at every refresh, so `ACCESS_TOKEN_EXPIRE_MINUTES` is set in the API only. It renews the token one
+minute before the end, or halfway through a lifetime shorter than two minutes.
 In the browser, `withRenewal` in `lib/api.ts` handles an access token that expires while a page
 stays open: a request refused with HTTP 401 renews the session once and is sent again. This is
 safe because every protected endpoint checks the token before it acts.
@@ -651,8 +673,8 @@ Beyond explicit study actions, the system must support free-form follow-up quest
 conversational context.
 
 **Implementation.** A chat endpoint accepts conversation history and answers through the full
-hybrid retrieval pipeline, with token streaming to the client. See the consolidation note in
-requirement 8.
+hybrid retrieval pipeline, with token streaming to the client. The answer is in the
+language of the question. See the consolidation note in requirement 8.
 
 ---
 
@@ -695,6 +717,8 @@ existing topic is left out. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
 
 A course has one generation run at a time: a second request is refused until the first run ends.
+The review page follows a run in progress also when it opens or reloads: it shows the progress, keeps
+the buttons that start a generation disabled, and at the end reports the result and updates the content.
 A generation run ends with the worker that executes it: the queue does not retry it, and the reviewer
 starts it again (lessons already written are kept). While a job runs, its worker renews a two-minute
 mark in Redis. When the mark expires, the API closes the run the next time the outline or the run is

@@ -33,7 +33,7 @@ describe('login', () => {
   it('returns the user with both tokens', async () => {
     respond(200, {
       user: { id: 'u1', email: 'learner@example.com', display_name: 'Ada', role: 'instructor' },
-      tokens: { access_token: 'access', refresh_token: 'refresh' },
+      tokens: { access_token: 'access', refresh_token: 'refresh', expires_in: 300 },
     });
     await expect(authorize(credentials)).resolves.toEqual({
       id: 'u1',
@@ -43,6 +43,7 @@ describe('login', () => {
       role: 'instructor',
       accessToken: 'access',
       refreshToken: 'refresh',
+      expiresIn: 300,
     });
   });
 
@@ -74,14 +75,17 @@ describe('access token refresh', () => {
   const jwt = (token: JWT, user?: Partial<User>) =>
     authOptions.callbacks!.jwt!({ token, user: user as User, account: null as Account | null });
 
-  it('stores the tokens at login for 30 minutes', async () => {
-    const token = await jwt({ sub: 'u1' }, { accessToken: 'a', refreshToken: 'r', role: 'student' });
+  it('stores the tokens at login for as long as the API says', async () => {
+    const token = await jwt(
+      { sub: 'u1' },
+      { accessToken: 'a', refreshToken: 'r', role: 'student', expiresIn: 300 }
+    );
     expect(token).toMatchObject({
       sub: 'u1',
       accessToken: 'a',
       refreshToken: 'r',
       role: 'student',
-      accessTokenExpires: NOW + 30 * MINUTE,
+      accessTokenExpires: NOW + 5 * MINUTE,
     });
   });
 
@@ -92,7 +96,7 @@ describe('access token refresh', () => {
   });
 
   it('refreshes shortly before the token expires', async () => {
-    respond(200, { access_token: 'a2', refresh_token: 'r2' });
+    respond(200, { access_token: 'a2', refresh_token: 'r2', expires_in: 300 });
     const token = await jwt({
       accessToken: 'a',
       refreshToken: 'r',
@@ -103,9 +107,22 @@ describe('access token refresh', () => {
     expect(token).toMatchObject({
       accessToken: 'a2',
       refreshToken: 'r2',
-      accessTokenExpires: NOW + 30 * MINUTE,
+      accessTokenExpires: NOW + 5 * MINUTE,
       error: undefined,
     });
+  });
+
+  it('uses a token that lives no longer than the margin before it renews it', async () => {
+    respond(200, { access_token: 'a2', refresh_token: 'r2', expires_in: 60 });
+    const signedIn = await jwt({}, { accessToken: 'a', refreshToken: 'r', expiresIn: 60 });
+    await expect(jwt(signedIn)).resolves.toBe(signedIn);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    (Date.now as jest.Mock).mockReturnValue(NOW + 31_000);
+    const renewed = await jwt(signedIn);
+    expect(renewed).toMatchObject({ accessToken: 'a2', accessTokenExpires: NOW + 91_000 });
+    await expect(jwt(renewed)).resolves.toBe(renewed);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('marks the session as expired when the refresh is refused', async () => {

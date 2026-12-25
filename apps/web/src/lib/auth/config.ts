@@ -4,7 +4,7 @@ import CredentialsProvider from 'next-auth/providers/credentials';
 import { headers } from 'next/headers';
 
 import { API_BASE_URL } from '@/lib/api';
-const ACCESS_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 min — must match backend ACCESS_TOKEN_EXPIRE_MINUTES
+
 const REFRESH_BUFFER_MS = 60 * 1000; // refresh 1 min before expiry
 const refreshFlights = new Map<string, Promise<JWT>>();
 
@@ -16,6 +16,12 @@ async function forwardedFor(): Promise<Record<string, string>> {
   } catch {
     return {}; // without it the API counts the request against this server
   }
+}
+
+/** When an access token that the API issued now ends; *expiresIn* is in seconds. */
+function tokenLifetime(expiresIn = 0) {
+  const accessTokenLifetime = expiresIn * 1000;
+  return { accessTokenLifetime, accessTokenExpires: Date.now() + accessTokenLifetime };
 }
 
 async function refreshAccessToken(token: JWT): Promise<JWT> {
@@ -37,7 +43,7 @@ async function refreshAccessToken(token: JWT): Promise<JWT> {
       ...token,
       accessToken: data.access_token,
       refreshToken: data.refresh_token ?? token.refreshToken,
-      accessTokenExpires: Date.now() + ACCESS_TOKEN_TTL_MS,
+      ...tokenLifetime(data.expires_in),
       error: undefined,
     };
   } catch {
@@ -104,6 +110,7 @@ export const authOptions: AuthOptions = {
             name: data.user?.display_name || null,
             accessToken: data.access_token || data.tokens?.access_token,
             refreshToken: data.refresh_token || data.tokens?.refresh_token,
+            expiresIn: data.expires_in || data.tokens?.expires_in,
             role: data.user?.role || 'student',
             displayName: data.user?.display_name || null,
           };
@@ -123,12 +130,14 @@ export const authOptions: AuthOptions = {
           refreshToken: user.refreshToken,
           role: user.role,
           displayName: user.displayName,
-          accessTokenExpires: Date.now() + ACCESS_TOKEN_TTL_MS,
+          ...tokenLifetime(user.expiresIn),
         };
       }
 
       // Token still valid
-      if (Date.now() < (token.accessTokenExpires ?? 0) - REFRESH_BUFFER_MS) {
+      // A lifetime as short as the buffer would otherwise renew at every session read.
+      const buffer = Math.min(REFRESH_BUFFER_MS, (token.accessTokenLifetime ?? Infinity) / 2);
+      if (Date.now() < (token.accessTokenExpires ?? 0) - buffer) {
         return token;
       }
 
