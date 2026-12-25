@@ -141,7 +141,9 @@ Both the study actions and the conversational path run one shared pipeline
 and parent expansion. Action-specific boosting and two-hop retrieval stay in the study layer;
 compression and the context token budget stay in the chat layer. For `compare` and `derive`, a
 question that names two sides ("A vs B", "difference between A and B") gives one search for each
-side, and each side gets half of the evidence budget.
+side, and each side gets half of the evidence budget. Every selected passage reaches the model with its
+short text; the best ones get the text of their whole section instead, while it fits in one budget of
+2500 tokens.
 
 QVAC keeps the vectors in a TurboVec index (`workers/qvac-service/qvac.config.json`), which gives the
 same results every time the same documents are ingested. The index `@qvac/rag` uses without this
