@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from fastapi.concurrency import run_in_threadpool
 
 from app.core.token_blacklist import TokenBlacklist
 from app.middleware.security import AccountLockoutManager
@@ -151,6 +152,24 @@ async def test_questions_at_the_same_time_hold_one_keyword_index(monkeypatch):
     ))
 
     assert most == 1
+
+
+@pytest.mark.integration
+async def test_questions_waiting_for_their_turn_leave_the_threads_to_the_others(monkeypatch):
+    monkeypatch.setattr(hybrid_search, "load_bm25_index", lambda _course_id: None)
+    monkeypatch.setattr(reranker, "rerank", reranker._one_at_a_time(
+        lambda _question, chunks: time.sleep(0.02) or chunks))
+    questions = [asyncio.ensure_future(
+        retriever.unified_retrieval("miners", "course", "miners", client=_dense_client("a"))
+    ) for _ in range(60)]  # more than the 40 threads that all requests share
+    await asyncio.sleep(0.05)
+
+    started = time.perf_counter()
+    await run_in_threadpool(time.sleep, 0)
+    waited = time.perf_counter() - started
+
+    await asyncio.gather(*questions)
+    assert waited < 0.2
 
 
 @pytest.fixture

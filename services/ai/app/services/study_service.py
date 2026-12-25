@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from typing import AsyncGenerator, Dict, List, Optional
 
 import httpx
-from fastapi.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.errors import ExternalServiceError
@@ -28,7 +27,7 @@ from app.schemas.study_schemas import (
     StudyAction,
 )
 from app.rag.retriever import unified_retrieval
-from app.services import evidence_pack_service, qvac_router
+from app.services import evidence_pack_service, qvac_router, reranker
 
 logger = logging.getLogger(__name__)
 
@@ -408,7 +407,7 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
     if not chunks:
         logger.info("Retrieval returned 0 chunks for course '%s'", course_id)
 
-    pack = await run_in_threadpool(
+    pack = await reranker.in_ranking_thread(
         evidence_pack_service.build_from_chunks, question, action.value, chunks
     )
     return "", pack
@@ -493,7 +492,7 @@ async def _retrieve_multi(
         action.value, len(merged), len(sides),
     )
     # Each side is within its share already: a second cut could remove a whole side.
-    combined = await run_in_threadpool(
+    combined = await reranker.in_ranking_thread(
         evidence_pack_service.build_from_chunks,
         question, action.value, list(merged.values()), already_cut=True,
     )
