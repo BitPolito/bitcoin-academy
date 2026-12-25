@@ -41,6 +41,8 @@ def test_queue_is_opened_at_startup_and_closed_at_shutdown(monkeypatch, caplog):
 
     pool.close.assert_awaited_once()
     assert create_pool.await_args.args[0].host == "cache"
+    hundred_books = 100 * 60 * 60 * 1000
+    assert create_pool.await_args.kwargs["expires_extra_ms"] > hundred_books
     assert "cache:6379" in caplog.text
     assert "redis-pass-word" not in caplog.text
 

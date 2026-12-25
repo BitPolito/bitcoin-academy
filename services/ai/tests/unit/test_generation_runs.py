@@ -365,8 +365,8 @@ def test_a_whole_course_fits_in_the_time_limit(worker):
 
 @pytest.mark.parametrize("job", ["ingest_document", "reindex_document_qvac"])
 def test_a_document_can_wait_behind_the_others_of_a_reindexed_course(worker, job):
-    ten_books = 10 * 60 * 60
-    assert _time_limit(worker, job) > ten_books
+    hundred_books = 100 * 60 * 60
+    assert _time_limit(worker, job) > hundred_books
 
 
 async def test_a_reindexed_library_leaves_threads_and_places_to_a_generation(monkeypatch):

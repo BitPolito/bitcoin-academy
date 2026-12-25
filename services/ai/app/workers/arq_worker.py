@@ -13,8 +13,9 @@ from app.workers import pipeline
 logger = logging.getLogger(__name__)
 
 HEARTBEAT_SECONDS = 30
-# On a CPU a whole course takes hours, to generate or to index. Each model call has its own time limit.
-JOB_TIMEOUT_SECONDS = 24 * 60 * 60
+# On a CPU a whole course takes hours to generate, and a document waits for all those before it.
+# Each model call has its own time limit.
+JOB_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
 # Each document at work holds a thread while the model service indexes the one before it.
 # The others wait without one, so that a generation still finds the threads it needs.
 _documents_at_work = asyncio.Semaphore(3)

@@ -62,7 +62,11 @@ async def lifespan(app: FastAPI):
     redis_url = os.getenv("REDIS_URL")
     if redis_url:
         from arq.connections import create_pool, RedisSettings
-        app.state.arq_pool = await create_pool(RedisSettings.from_dsn(redis_url))
+        from app.workers.arq_worker import JOB_TIMEOUT_SECONDS  # noqa: PLC0415
+        # A job must not expire while it waits behind the documents of a whole library.
+        app.state.arq_pool = await create_pool(
+            RedisSettings.from_dsn(redis_url), expires_extra_ms=JOB_TIMEOUT_SECONDS * 1000
+        )
         logger.info("ARQ pool connected to %s", redis_url.rsplit("@")[-1])  # no password
     else:
         app.state.arq_pool = None
