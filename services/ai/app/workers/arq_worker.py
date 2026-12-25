@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 30
 # On a CPU a whole course takes hours, to generate or to index. Each model call has its own time limit.
 JOB_TIMEOUT_SECONDS = 24 * 60 * 60
+# Each document at work holds a thread while the model service indexes the one before it.
+# The others wait without one, so that a generation still finds the threads it needs.
+_documents_at_work = asyncio.Semaphore(3)
 
 
 async def ingest_document(
@@ -26,23 +29,25 @@ async def ingest_document(
     material_type: str = "lecture",
 ) -> None:
     """ARQ job: parse → chunk → JSONL → QVAC. max_tries 2."""
-    await asyncio.to_thread(
-        pipeline.run,
-        document_id=document_id,
-        course_id=course_id,
-        filename=filename,
-        file_path=file_path,
-        material_type=material_type,
-    )
+    async with _documents_at_work:
+        await asyncio.to_thread(
+            pipeline.run,
+            document_id=document_id,
+            course_id=course_id,
+            filename=filename,
+            file_path=file_path,
+            material_type=material_type,
+        )
 
 
 async def reindex_document_qvac(ctx, document_id: str, course_id: str) -> None:
     """ARQ job: retry QVAC ingest for a document with indexing_status=qvac_pending or qvac_failed."""
-    await asyncio.to_thread(
-        pipeline.reindex_qvac,
-        document_id=document_id,
-        course_id=course_id,
-    )
+    async with _documents_at_work:
+        await asyncio.to_thread(
+            pipeline.reindex_qvac,
+            document_id=document_id,
+            course_id=course_id,
+        )
 
 
 async def generate_course_outline(
@@ -125,4 +130,7 @@ class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
     job_timeout = JOB_TIMEOUT_SECONDS
     max_tries = 2
+    # A waiting document costs little: it must not take the place of another course's generation,
+    # nor stay in the queue until it expires.
+    max_jobs = 100
     retry_delay = 30
