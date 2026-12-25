@@ -14,6 +14,8 @@ import logging
 import os
 from typing import Any, Optional
 
+from app.core.redis_client import PATIENT_TIMEOUT_SECONDS, TIMEOUT_SECONDS, connect
+
 logger = logging.getLogger(__name__)
 
 _ENABLED = os.getenv("RAG_SEMANTIC_CACHE", "true").lower() in ("true", "1", "yes")
@@ -21,12 +23,11 @@ _TTL = int(os.getenv("RAG_CACHE_TTL_SECONDS", "86400"))
 _REDIS_URL = os.getenv("REDIS_URL", "")
 
 
-def _redis_client():
+def _redis_client(timeout_seconds: int = TIMEOUT_SECONDS):
     if not _REDIS_URL:
         return None
     try:
-        import redis  # noqa: PLC0415
-        return redis.from_url(_REDIS_URL, decode_responses=True)
+        return connect(_REDIS_URL, timeout_seconds)
     except Exception as exc:
         logger.debug("Redis unavailable for the answer cache: %s", exc)
         return None
@@ -75,7 +76,8 @@ def invalidate_course(course_id: str) -> int:
     """
     if not _ENABLED:
         return 0
-    client = _redis_client()
+    # Losing this keeps answers from deleted material: worth a longer wait, off the event loop.
+    client = _redis_client(PATIENT_TIMEOUT_SECONDS)
     if client is None:
         return 0
     try:
@@ -85,5 +87,5 @@ def invalidate_course(course_id: str) -> int:
         client.delete(*keys)
         return len(keys)
     except Exception as exc:
-        logger.debug("Cache invalidation error for course '%s': %s", course_id, exc)
+        logger.warning("Cache invalidation error for course '%s': %s", course_id, exc)
         return 0

@@ -434,6 +434,7 @@ when `ENVIRONMENT=production`.
 If Redis goes offline while an authenticated request is checking token or token
 family revocation, the API stops the request and returns HTTP 503 with
 `SESSION_VALIDATION_UNAVAILABLE`. The client can retry after Redis recovers.
+A Redis that does not answer counts as offline after one second.
 
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.

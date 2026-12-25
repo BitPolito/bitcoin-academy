@@ -13,6 +13,8 @@ from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.redis_client import connect_at_startup
+
 logger = logging.getLogger(__name__)
 
 
@@ -144,10 +146,7 @@ class AccountLockoutManager:
             )
             return
         try:
-            import redis as _redis_module
-            client = _redis_module.Redis.from_url(redis_url, decode_responses=True)
-            client.ping()
-            self._redis = client
+            self._redis = connect_at_startup(redis_url)
             logger.info("AccountLockoutManager: Redis backend connected")
         except Exception as exc:
             logger.warning(

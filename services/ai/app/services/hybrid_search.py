@@ -140,13 +140,13 @@ def load_bm25_index(course_id: str):
         return None
 
 
-def bm25_search(query: str, course_id: str, top_k: int) -> List[Tuple[str, float]]:
-    """Run BM25 on the pre-built corpus for course_id.
+def bm25_search(query: str, course_id: str, top_k: int, index=None) -> List[Tuple[str, float]]:
+    """Run BM25 on the pre-built corpus for course_id, or on an *index* already loaded.
 
     Returns [(chunk_id, raw_score)] sorted descending, up to top_k entries.
     Returns [] when the index is absent or all scores are zero.
     """
-    result = load_bm25_index(course_id)
+    result = index or load_bm25_index(course_id)
     if result is None:
         return []
     bm25, ids, _ = result

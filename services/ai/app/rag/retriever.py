@@ -92,27 +92,37 @@ async def unified_retrieval(
     Raises httpx.HTTPError when QVAC /retrieve is unavailable.
     """
 
-    from app.services import hybrid_search, reranker, parent_expansion  # noqa: PLC0415
-
     # ── Dense retrieval (QVAC) ───────────────────────────────────────────────
     resp = await client.post(
         "/retrieve",
         json={"question": retrieval_query, "workspace": course_id, "topK": _TOP_K_RETRIEVE},
     )
     resp.raise_for_status()
-    hits = _cite_existing_documents([d for d in resp.json().get("chunks", []) if d.get("chunk_id")])
+    from app.services import reranker  # noqa: PLC0415
+
+    # Ranking and database reads take long enough to stop every other user of the process, and
+    # the keyword index of a large course takes enough memory to hold only one at a time.
+    return await reranker.in_ranking_thread(_fuse_and_rank, question, course_id, resp.json().get("chunks", []))
+
+
+def _fuse_and_rank(
+    question: str, course_id: str, dense: list[dict]
+) -> tuple[list[EvidenceChunk], list[EvidenceChunk]]:
+    """The synchronous part of unified_retrieval, after the dense search."""
+    from app.services import hybrid_search, parent_expansion, reranker  # noqa: PLC0415
+
+    hits = _cite_existing_documents([d for d in dense if d.get("chunk_id")])
     dense_chunks = [_qvac_dict_to_chunk(d) for d in hits]
 
     # ── Sparse retrieval (BM25) + normalized hybrid fusion ───────────────────
-    bm25_hits = hybrid_search.bm25_search(question, course_id, top_k=_TOP_K_RETRIEVE)
-    if bm25_hits:
-        index_data = hybrid_search.load_bm25_index(course_id)
-        corpus = index_data[2] if index_data else {}
+    index = hybrid_search.load_bm25_index(course_id)
+    bm25_hits = hybrid_search.bm25_search(question, course_id, _TOP_K_RETRIEVE, index) if index else []
+    if index and bm25_hits:
         merged = hybrid_search.normalized_hybrid_fuse(
-            dense_chunks, bm25_hits, corpus, top_k=len(dense_chunks) + len(bm25_hits)
+            dense_chunks, bm25_hits, index[2], top_k=len(dense_chunks) + len(bm25_hits)
         )
     else:
-        logger.debug("BM25 index absent for course '%s' — dense-only retrieval", course_id)
+        logger.debug("No keyword hits for course '%s' — dense-only retrieval", course_id)
         merged = dense_chunks
     # Before the cut, so that leftovers do not take the place of valid chunks.
     merged = _drop_deleted_documents(merged)[:_TOP_K_RETRIEVE]

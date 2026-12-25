@@ -19,6 +19,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 
 from app.core.config import decode_token
+from app.core.redis_client import timeouts
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +43,7 @@ def _create_limiter(redis_url: Optional[str]) -> Limiter:
         key_func=_get_user_or_ip,
         key_style="endpoint",  # one count per endpoint, not one per id in its address
         storage_uri=redis_url,
-        # The check blocks the event loop, so a Redis that does not answer must fail fast.
-        storage_options={"socket_connect_timeout": 1, "socket_timeout": 1},  # type: ignore[dict-item]
+        storage_options=timeouts(),  # type: ignore[arg-type]
         in_memory_fallback_enabled=True,
     )
 
