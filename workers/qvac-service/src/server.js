@@ -187,6 +187,8 @@ export const server = createServer(async (req, res) => {
   } catch (err) {
     if (signal.aborted) return; // nobody left to answer
     console.error("[server] error:", err.message);
+    // The model was lost while this request waited for it.
+    if (err.code === "MODELS_NOT_READY") return send(res, 503, { error: err.message, code: err.code });
     send(res, err instanceof ModelStalledError ? 504 : 500, { error: err.message });
   }
 });

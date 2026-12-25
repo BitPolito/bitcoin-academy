@@ -42,12 +42,14 @@ describe("SIGTERM", () => {
     base = `http://localhost:${server.address().port}`;
   });
 
-  afterEach(() => {
+  // Waits for the server to close, so that a late exit does not count in the next test.
+  afterEach(async () => {
     mock.timers.reset();
-    process.exit.mock.restore();
     process.removeAllListeners("SIGTERM");
-    server.close();
+    const closed = new Promise((resolve) => server.close(resolve));
     server.closeAllConnections();
+    await closed;
+    process.exit.mock.restore();
   });
 
   const retrieve = () => fetch(`${base}/retrieve`, { method: "POST", body: "{}" });

@@ -2,8 +2,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "
 import path from "path";
 import { createHash, randomUUID } from "crypto";
 import { embed, ragSaveEmbeddings, ragReindex, ragDeleteEmbeddings, ragListWorkspaces, ragCloseWorkspace, ragDeleteWorkspace } from "@qvac/sdk";
-import { withEmbeddingModel } from "./embedding-queue.js";
-import { getEmbeddingModelId, reloadEmbeddingModel } from "./models.js";
+import { requireEmbeddingModel, withEmbeddingModel } from "./embedding-queue.js";
+import { reloadEmbeddingModel } from "./models.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
 // Texts embedded in one turn of the model: a search waits for one batch, not for the document.
@@ -145,7 +145,7 @@ async function embedTexts(texts) {
 }
 
 async function indexJsonl(jsonlPath, workspace, rebuild) {
-  if (!getEmbeddingModelId()) throw new Error("Embedding model not loaded — call initModels() first.");
+  requireEmbeddingModel();
 
   const lines = readFileSync(jsonlPath, "utf-8")
     .split("\n")
