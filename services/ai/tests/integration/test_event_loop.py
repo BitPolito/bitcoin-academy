@@ -3,6 +3,7 @@ import asyncio
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Thread
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -121,6 +122,81 @@ def test_questions_at_the_same_time_share_one_ranking_model(monkeypatch):
     assert (loads, most) == (1, 1)
 
 
+@pytest.mark.integration
+async def test_questions_at_the_same_time_hold_one_keyword_index(monkeypatch):
+    held, most = 0, 0
+
+    class Index(tuple):
+        def __del__(self):
+            nonlocal held
+            held -= 1
+
+    def load(_course_id):
+        nonlocal held, most
+        held += 1
+        most = max(most, held)
+        return Index((MagicMock(), ["k"], {}))
+
+    def rerank(_question, chunks):
+        time.sleep(0.05)  # the other questions wait here without their index
+        return chunks
+
+    monkeypatch.setattr(hybrid_search, "load_bm25_index", load)
+    monkeypatch.setattr(hybrid_search, "bm25_search", lambda *_: [])
+    monkeypatch.setattr(reranker, "rerank", rerank)
+
+    await asyncio.gather(*(
+        retriever.unified_retrieval("miners", "course", "miners", client=_dense_client("a"))
+        for _ in range(8)
+    ))
+
+    assert most == 1
+
+
+@pytest.fixture
+def slow_redis(monkeypatch):
+    """A server that answers every command, but more slowly than a request may wait."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            Thread(target=answer, args=(client,), daemon=True).start()
+
+    def answer(client):
+        with client:
+            while data := client.recv(65536):
+                time.sleep(1.3)
+                # One reply per command: the client also sends two CLIENT SETINFO at the start.
+                client.sendall(b"".join(
+                    b"*1\r\n$1\r\nk\r\n" if b"KEYS" in c else b":1\r\n" if b"DEL" in c else b"+PONG\r\n"
+                    for c in data.split(b"*")[1:]
+                ))
+
+    Thread(target=serve, daemon=True).start()
+    url = f"redis://127.0.0.1:{server.getsockname()[1]}/0"
+    monkeypatch.setenv("REDIS_URL", url)
+    monkeypatch.setattr(cache_service, "_REDIS_URL", url)
+    monkeypatch.setattr(cache_service, "_ENABLED", True)
+    yield url
+    server.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("manager", [TokenBlacklist, AccountLockoutManager])
+def test_a_slow_redis_at_startup_is_still_the_shared_one(slow_redis, manager):
+    """The memory of one process does not know the sessions that another one revoked."""
+    assert manager()._redis is not None
+
+
+@pytest.mark.integration
+def test_a_slow_redis_still_forgets_the_answers_of_a_changed_course(slow_redis):
+    assert cache_service.invalidate_course("course") == 1
+
+
 @pytest.fixture
 def silent_redis():
     """A server that accepts the connection and never answers."""
@@ -128,10 +204,16 @@ def silent_redis():
         yield f"redis://127.0.0.1:{server.getsockname()[1]}/0"
 
 
+def _connected(manager, url: str):
+    """The manager of an API that started while Redis answered."""
+    with patch("redis.Redis.ping"):
+        return manager()
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("use", [
-    pytest.param(lambda url: TokenBlacklist(), id="token-blacklist"),
-    pytest.param(lambda url: AccountLockoutManager(), id="lockout"),
+    pytest.param(lambda url: _connected(TokenBlacklist, url).is_blacklisted("jti"), id="token-blacklist"),
+    pytest.param(lambda url: _connected(AccountLockoutManager, url).is_locked("a@b.c"), id="lockout"),
     pytest.param(lambda url: cache_service.get_cached("What is mining?", "course"), id="answer-cache"),
 ])
 def test_a_redis_that_does_not_answer_fails_fast(monkeypatch, silent_redis, use):
@@ -140,6 +222,6 @@ def test_a_redis_that_does_not_answer_fails_fast(monkeypatch, silent_redis, use)
     monkeypatch.setattr(cache_service, "_ENABLED", True)
     pool = ThreadPoolExecutor(1)
     try:
-        pool.submit(use, silent_redis).result(timeout=4)
+        pool.submit(use, silent_redis).exception(timeout=4)  # an error is fine, a hang is not
     finally:
         pool.shutdown(wait=False)

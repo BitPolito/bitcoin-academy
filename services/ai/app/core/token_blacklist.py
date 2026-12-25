@@ -7,7 +7,7 @@ from typing import Dict, Optional, cast
 
 import redis as _redis_module
 
-from app.core.redis_client import connect
+from app.core.redis_client import connect_at_startup
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +42,7 @@ class TokenBlacklist:
             )
             return
         try:
-            client = connect(redis_url)
-            client.ping()
-            self._redis = client
+            self._redis = connect_at_startup(redis_url)
             logger.info("TokenBlacklist: Redis backend connected")
         except Exception as exc:
             logger.warning(

@@ -10,6 +10,7 @@ two-hop retrieval in study_service.
 """
 import logging
 import os
+from threading import Lock
 
 import httpx
 from fastapi.concurrency import run_in_threadpool
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 # RAG_TOP_K: chunks kept after reranking and MMR (context window budget).
 _TOP_K_RETRIEVE = int(os.getenv("RAG_RETRIEVE_K", "20"))
 _TOP_K_GENERATE = int(os.getenv("RAG_TOP_K", "5"))
+# The index of a large course takes many megabytes: only one is in memory at a time.
+_keyword_search = Lock()
 
 
 def _qvac_dict_to_chunk(d: dict) -> EvidenceChunk:
@@ -103,25 +106,33 @@ async def unified_retrieval(
     return await run_in_threadpool(_fuse_and_rank, question, course_id, resp.json().get("chunks", []))
 
 
+def _add_keyword_hits(
+    question: str, course_id: str, dense_chunks: list[EvidenceChunk]
+) -> list[EvidenceChunk]:
+    from app.services import hybrid_search  # noqa: PLC0415
+
+    index = hybrid_search.load_bm25_index(course_id)
+    bm25_hits = hybrid_search.bm25_search(question, course_id, _TOP_K_RETRIEVE, index) if index else []
+    if not index or not bm25_hits:
+        logger.debug("No keyword hits for course '%s' — dense-only retrieval", course_id)
+        return dense_chunks
+    return hybrid_search.normalized_hybrid_fuse(
+        dense_chunks, bm25_hits, index[2], top_k=len(dense_chunks) + len(bm25_hits)
+    )
+
+
 def _fuse_and_rank(
     question: str, course_id: str, dense: list[dict]
 ) -> tuple[list[EvidenceChunk], list[EvidenceChunk]]:
     """The synchronous part of unified_retrieval, after the dense search."""
-    from app.services import hybrid_search, reranker, parent_expansion  # noqa: PLC0415
+    from app.services import parent_expansion, reranker  # noqa: PLC0415
 
     hits = _cite_existing_documents([d for d in dense if d.get("chunk_id")])
     dense_chunks = [_qvac_dict_to_chunk(d) for d in hits]
 
     # ── Sparse retrieval (BM25) + normalized hybrid fusion ───────────────────
-    index = hybrid_search.load_bm25_index(course_id)
-    bm25_hits = hybrid_search.bm25_search(question, course_id, _TOP_K_RETRIEVE, index) if index else []
-    if index and bm25_hits:
-        merged = hybrid_search.normalized_hybrid_fuse(
-            dense_chunks, bm25_hits, index[2], top_k=len(dense_chunks) + len(bm25_hits)
-        )
-    else:
-        logger.debug("BM25 index absent for course '%s' — dense-only retrieval", course_id)
-        merged = dense_chunks
+    with _keyword_search:
+        merged = _add_keyword_hits(question, course_id, dense_chunks)
     # Before the cut, so that leftovers do not take the place of valid chunks.
     merged = _drop_deleted_documents(merged)[:_TOP_K_RETRIEVE]
 
