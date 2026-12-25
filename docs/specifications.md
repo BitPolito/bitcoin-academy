@@ -550,8 +550,6 @@ and documents APIs declared no authentication at all, and logout blacklisted a r
 `jti` the refresh endpoint never checked — so a revoked token kept minting access tokens until it
 expired on its own.
 
-**Not yet implemented.** Refresh token rotation with reuse detection.
-
 ---
 
 ### 22. Course structure and study path — ✅ Implemented
@@ -735,8 +733,8 @@ read.
 | 🟡 Partial | 5 | 8, 15, 20, 24, 25 |
 | 🔴 Not implemented | 0 | — |
 
-The study core specified in Part I is substantially complete. The open work concentrates in three
-areas: unifying the two retrieval paths (requirement 8, which also unblocks 20), completing the
+The study core specified in Part I is substantially complete. The open work concentrates in two
+areas: completing the
 assessment and certificate layer (requirements 24 and 25), and building a real past-exam flow
 (requirement 15).
 
@@ -751,7 +749,7 @@ Selected behaviours are configurable and their defaults matter when reading this
 | Generation enabled | on | Disable for retrieval-only mode on low-memory machines |
 | Hybrid/HyDE query expansion | on | Expands the retrieval query |
 | Query rewriting | off | Rewrites the raw question before dense retrieval |
-| Context compression | on | Trims passages to relevant sentences before generation |
+| Context compression | off | Trims passages to relevant sentences before generation |
 | Contextual chunking | off | Prepends generated context prefixes at ingest time |
 | Semantic cache | on | Requires Redis |
 | Docling parser | off | Opt-in higher-quality PDF parsing with fallback |

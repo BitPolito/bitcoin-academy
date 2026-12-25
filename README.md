@@ -172,7 +172,7 @@ Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
 ### Email variables
 
 Users who forget their password receive a link by email. Any SMTP service works. In Docker set
-these in the root `.env`.
+these in `infra/.env`.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -207,6 +207,29 @@ these in the root `.env`.
 Full list: [`services/ai/.env.example`](services/ai/.env.example).
 
 ---
+
+## Upgrading to v1.0
+
+For an installation that already has courses, with Docker:
+
+1. Make a copy of the database and of the volumes with the uploaded files.
+2. In `infra/.env` set your own `SECRET_KEY`, `NEXTAUTH_SECRET`, `POSTGRES_PASSWORD`, `DATABASE_URL`
+   and `ALLOWED_HOSTS` (the address of the site). The app does not start in production with the
+   example secrets and password. PostgreSQL
+   reads `POSTGRES_PASSWORD` only when it creates the database, so change the password there first,
+   with `ALTER USER`.
+3. Run `docker compose -f infra/docker-compose.yml down` once, then start the new version with
+   `docker compose -f infra/docker-compose.yml up -d --build`.
+4. In every course press "Reindex all" and wait until all documents are ready. Until then the search
+   finds passages by keyword only, and the page does not say so. On a CPU a book can take an hour.
+5. Generate new outlines and lessons only after that.
+
+Only enrolled students can read a course now. Students with progress, quiz attempts or a certificate
+stay enrolled. For the others the teacher opens "Students" in the course, chooses "With the link" and
+sends them the link.
+
+The earlier version does not start on the new database. To go back, restore the copies of step 1 and
+empty the Redis cache.
 
 ## Testing
 

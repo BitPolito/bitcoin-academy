@@ -107,7 +107,7 @@ services:
       # localhost is the health check below, api is the web container.
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost},localhost,api
       # Password recovery by email: off without SMTP_HOST and SMTP_FROM.
-      - WEB_URL=${NEXTAUTH_URL:-http://localhost:3000}
+      - WEB_URL=${NEXTAUTH_URL:-http://localhost}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-587}
       - SMTP_USER=${SMTP_USER:-}
