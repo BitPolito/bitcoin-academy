@@ -1,3 +1,4 @@
+import os from "node:os";
 import {
   loadModel,
   unloadModel,
@@ -88,12 +89,19 @@ async function _loadEmbedding() {
   }
 }
 
+// llama.cpp starts one thread per core of the machine, not of the container, and
+// the threads over the CPU limit make every answer about twice as slow (#516).
+function _threadLimit() {
+  const cpus = os.availableParallelism();
+  return cpus < os.cpus().length ? { threads: cpus } : {};
+}
+
 async function _loadLlm() {
   console.log(`[qvac] loading LLM (Qwen3-4B Q4_K_M, ctx_size=${LLM_CTX})...`);
   llmModelId = await loadModel({
     modelSrc: LLM_SRC,
     modelType: "llamacpp-completion",
-    modelConfig: { ctx_size: LLM_CTX },
+    modelConfig: { ctx_size: LLM_CTX, ..._threadLimit() },
     onProgress: (p) => process.stdout.write(`\r  ${p.percentage.toFixed(0)}%`),
   });
   console.log("\n[qvac] LLM ready:", llmModelId);

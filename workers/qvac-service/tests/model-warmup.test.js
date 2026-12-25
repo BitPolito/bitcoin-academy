@@ -11,6 +11,7 @@
  */
 import { describe, it, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import os from "node:os";
 
 let loadCount = 0;
 const mockLoadModel = mock.fn(async () => `model-${++loadCount}`);
@@ -78,5 +79,25 @@ describe("model warmup (enabled by default)", () => {
 
     await assert.doesNotReject(() => initModels());
     assert.ok(getLlmModelId());
+  });
+});
+
+describe("threads of the LLM", () => {
+  async function llmConfig(available, cores) {
+    const limit = mock.method(os, "availableParallelism", () => available);
+    const machine = mock.method(os, "cpus", () => Array(cores).fill({}));
+    mockLoadModel.mock.resetCalls();
+    await initModels();
+    limit.mock.restore();
+    machine.mock.restore();
+    return mockLoadModel.mock.calls.at(-1).arguments[0].modelConfig;
+  }
+
+  it("follow the CPU limit of the container", async () => {
+    assert.equal((await llmConfig(4, 12)).threads, 4);
+  });
+
+  it("are left to the model without a limit", async () => {
+    assert.ok(!("threads" in (await llmConfig(8, 8))));
   });
 });
