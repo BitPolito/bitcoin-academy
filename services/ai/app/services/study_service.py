@@ -502,6 +502,17 @@ async def _retrieve_multi(
 _THINKING_ACTIONS = frozenset({StudyAction.DERIVE})
 
 
+def _with_citation_rule(action: StudyAction, question: str) -> str:
+    """Repeat the rule on citations after the question.
+
+    With a whole section between the instructions and the question the model
+    forgot the rule in 3 answers of 10 (#520).
+    """
+    if not STUDY_ACTION_REGISTRY[action].source_grounding_required:
+        return question
+    return f"{question}\n\nCite the passage of every claim as [ref_N]."
+
+
 async def _generate(action: StudyAction, question: str, context: str) -> str:
     """Call QVAC /generate with the action-specific system prompt (local LLM via QVAC SDK).
 
@@ -525,7 +536,7 @@ async def _generate(action: StudyAction, question: str, context: str) -> str:
         resp = await client.post(
             "/generate",
             json={
-                "question": question,
+                "question": _with_citation_rule(action, question),
                 "context": [{"label": "", "text": context}],
                 "systemPrompt": system_prompt,
                 "preserveMarkdown": True,
@@ -565,7 +576,7 @@ async def _stream_generate(
             "POST",
             "/stream",
             json={
-                "question": question,
+                "question": _with_citation_rule(action, question),
                 "context": [{"label": "", "text": context}],
                 "systemPrompt": system_prompt,
                 "enableThinking": enable_thinking,
