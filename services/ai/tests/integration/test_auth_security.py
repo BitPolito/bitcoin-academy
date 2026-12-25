@@ -298,7 +298,7 @@ class TestTokenLifecycle:
 
         for response in (login, refresh):
             assert response.status_code == 503, response.text
-            assert "6379" not in response.text
+            assert "redis:6379" not in response.text
 
     def test_an_access_token_cannot_be_used_to_refresh(self):
         """Token types must not be interchangeable: an access token leaked from

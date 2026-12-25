@@ -7,6 +7,8 @@ from typing import Dict, Optional, cast
 
 import redis as _redis_module
 
+from app.core.redis_client import connect
+
 logger = logging.getLogger(__name__)
 
 _KEY_PREFIX = "bl:"
@@ -40,7 +42,7 @@ class TokenBlacklist:
             )
             return
         try:
-            client = _redis_module.Redis.from_url(redis_url, decode_responses=True)
+            client = connect(redis_url)
             client.ping()
             self._redis = client
             logger.info("TokenBlacklist: Redis backend connected")

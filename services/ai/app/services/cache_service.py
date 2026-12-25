@@ -14,6 +14,8 @@ import logging
 import os
 from typing import Any, Optional
 
+from app.core.redis_client import connect
+
 logger = logging.getLogger(__name__)
 
 _ENABLED = os.getenv("RAG_SEMANTIC_CACHE", "true").lower() in ("true", "1", "yes")
@@ -25,8 +27,7 @@ def _redis_client():
     if not _REDIS_URL:
         return None
     try:
-        import redis  # noqa: PLC0415
-        return redis.from_url(_REDIS_URL, decode_responses=True)
+        return connect(_REDIS_URL)
     except Exception as exc:
         logger.debug("Redis unavailable for the answer cache: %s", exc)
         return None

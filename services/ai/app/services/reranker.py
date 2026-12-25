@@ -8,7 +8,9 @@ Model choices:
   flashrank   : ms-marco-MiniLM-L-12-v2  (~60 MB, 12-layer, better accuracy)
   CrossEncoder: ms-marco-MiniLM-L-6-v2   (~80 MB, 6-layer, sentence-transformers)
 """
+import functools
 import logging
+from threading import RLock
 from typing import List
 
 from app.schemas.evidence_pack import EvidenceChunk
@@ -26,6 +28,18 @@ _cross_encoder = None
 _cross_encoder_attempted = False
 _mmr_emb = None
 _mmr_emb_attempted = False
+_models_lock = RLock()
+
+
+def _one_at_a_time(rank):
+    """Several requests rank in threads, but the models load once and keep the memory of one run each."""
+
+    @functools.wraps(rank)
+    def locked(*args, **kwargs):
+        with _models_lock:
+            return rank(*args, **kwargs)
+
+    return locked
 
 
 def _get_flashrank():
@@ -60,6 +74,7 @@ def _get_cross_encoder():
     return _cross_encoder
 
 
+@_one_at_a_time
 def rerank(query: str, chunks: List[EvidenceChunk]) -> List[EvidenceChunk]:
     """Re-order chunks by cross-encoder relevance score.
 
@@ -153,6 +168,7 @@ def _get_mmr_emb():
     return _mmr_emb
 
 
+@_one_at_a_time
 def mmr_select(chunks: List[EvidenceChunk], top_k: int, lambda_: float = 0.6) -> List[EvidenceChunk]:
     """Select top_k chunks using Maximum Marginal Relevance post-reranking.
 

@@ -12,6 +12,7 @@ import logging
 import os
 
 import httpx
+from fastapi.concurrency import run_in_threadpool
 
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk
 
@@ -92,24 +93,31 @@ async def unified_retrieval(
     Raises httpx.HTTPError when QVAC /retrieve is unavailable.
     """
 
-    from app.services import hybrid_search, reranker, parent_expansion  # noqa: PLC0415
-
     # ── Dense retrieval (QVAC) ───────────────────────────────────────────────
     resp = await client.post(
         "/retrieve",
         json={"question": retrieval_query, "workspace": course_id, "topK": _TOP_K_RETRIEVE},
     )
     resp.raise_for_status()
-    hits = _cite_existing_documents([d for d in resp.json().get("chunks", []) if d.get("chunk_id")])
+    # Ranking and database reads take long enough to stop every other user of the process.
+    return await run_in_threadpool(_fuse_and_rank, question, course_id, resp.json().get("chunks", []))
+
+
+def _fuse_and_rank(
+    question: str, course_id: str, dense: list[dict]
+) -> tuple[list[EvidenceChunk], list[EvidenceChunk]]:
+    """The synchronous part of unified_retrieval, after the dense search."""
+    from app.services import hybrid_search, reranker, parent_expansion  # noqa: PLC0415
+
+    hits = _cite_existing_documents([d for d in dense if d.get("chunk_id")])
     dense_chunks = [_qvac_dict_to_chunk(d) for d in hits]
 
     # ── Sparse retrieval (BM25) + normalized hybrid fusion ───────────────────
-    bm25_hits = hybrid_search.bm25_search(question, course_id, top_k=_TOP_K_RETRIEVE)
-    if bm25_hits:
-        index_data = hybrid_search.load_bm25_index(course_id)
-        corpus = index_data[2] if index_data else {}
+    index = hybrid_search.load_bm25_index(course_id)
+    bm25_hits = hybrid_search.bm25_search(question, course_id, _TOP_K_RETRIEVE, index) if index else []
+    if index and bm25_hits:
         merged = hybrid_search.normalized_hybrid_fuse(
-            dense_chunks, bm25_hits, corpus, top_k=len(dense_chunks) + len(bm25_hits)
+            dense_chunks, bm25_hits, index[2], top_k=len(dense_chunks) + len(bm25_hits)
         )
     else:
         logger.debug("BM25 index absent for course '%s' — dense-only retrieval", course_id)
