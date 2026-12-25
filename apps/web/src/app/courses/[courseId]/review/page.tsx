@@ -43,11 +43,6 @@ const STATUS_LABEL: Record<string, string> = {
 
 const PROGRESS_WARNING = 'Students also lose their progress on it. ';
 
-/** The API explains a refused run (409: another one is active); other errors use *fallback*. */
-function startErrorMessage(err: unknown, fallback: string): string {
-  return err instanceof ApiError && err.status === 409 ? err.message : fallback;
-}
-
 const RUN_RESULT: Record<string, string> = { done: 'finished', error: 'failed' };
 
 /** How far a run is, as " (3/12)": the other stages have internal names. */
@@ -249,6 +244,13 @@ export default function CourseReviewPage() {
     if (!(hasUnsavedText && isOpen)) loadLesson(lessonId);
   }
 
+  /** The API explains a refused run (409: another one is active); other errors use *fallback*. */
+  function reportStartError(err: unknown, fallback: string) {
+    const isRefused = err instanceof ApiError && err.status === 409;
+    showToast(isRefused ? err.message : fallback, 'err');
+    if (isRefused) refreshOutline(); // it reports the active run, which the page then follows
+  }
+
   async function handleGenerateOutline() {
     const hasHumanEdits = outline?.chapters.some(
       (chapter) =>
@@ -262,7 +264,7 @@ export default function CourseReviewPage() {
       follow({ id: run_id, status: 'queued', kind: 'outline' });
       showToast('Outline generation started…', 'ok');
     } catch (err) {
-      showToast(startErrorMessage(err, 'Could not start outline generation.'), 'err');
+      reportStartError(err, 'Could not start outline generation.');
     }
   }
 
@@ -273,10 +275,7 @@ export default function CourseReviewPage() {
       follow({ id: run_id, status: 'queued', kind: 'content' });
       showToast('Content generation started…', 'ok');
     } catch (err) {
-      showToast(
-        startErrorMessage(err, 'Could not start content generation. Generate an outline first.'),
-        'err'
-      );
+      reportStartError(err, 'Could not start content generation. Generate an outline first.');
     }
   }
 
@@ -303,7 +302,7 @@ export default function CourseReviewPage() {
       regenerated.current = { lessonId: selectedLessonId, text: editedContent };
       showToast('Regenerating lesson…', 'ok');
     } catch (err) {
-      showToast(startErrorMessage(err, 'Could not start regeneration.'), 'err');
+      reportStartError(err, 'Could not start regeneration.');
     }
   }
 

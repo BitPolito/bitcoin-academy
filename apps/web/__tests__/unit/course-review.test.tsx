@@ -159,6 +159,26 @@ describe('course review page', () => {
     );
   });
 
+  it.each([
+    ['↺ Regenerate outline', generateOutline],
+    ['Generate content', generateContent],
+    ['↺ Regenerate', generateContent],
+  ])('%s follows the run started in another tab that refused it', async (button, request) => {
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+    (request as jest.Mock).mockRejectedValue(new ApiError(409, 'A generation is already running.'));
+    render(<CourseReviewPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'What is Bitcoin?' }));
+    await screen.findByDisplayValue('Reviewed content');
+    (getOutline as jest.Mock).mockResolvedValue({
+      ...outline,
+      generation_run: { ...outline.generation_run, id: 'run-2', status: 'running', stage: 'lesson_2/60' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: button }));
+
+    expect(await screen.findByRole('button', { name: 'Generating content… (2/60)' })).toBeDisabled();
+  });
+
   it('keeps its own message when a run cannot start for another reason', async () => {
     (generateContent as jest.Mock).mockRejectedValue(new ApiError(500, 'Internal error'));
     render(<CourseReviewPage />);
