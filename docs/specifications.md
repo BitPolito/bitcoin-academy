@@ -441,6 +441,8 @@ minute before the end, or halfway through a lifetime shorter than two minutes.
 In the browser, `withRenewal` in `lib/api.ts` handles an access token that expires while a page
 stays open: a request refused with HTTP 401 renews the session once and is sent again. This is
 safe because every protected endpoint checks the token before it acts.
+The pages do not ask for the session again when the user comes back to the tab: one failed request
+would show them to a signed-in user as to a visitor, and lose what they typed.
 When the user signs out in another tab, the Study page opens the sign-in page, which then comes
 back to the same address. It first asks the server whether the session ended, because NextAuth
 reports a lost connection in the same way.

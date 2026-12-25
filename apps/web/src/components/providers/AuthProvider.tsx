@@ -16,7 +16,9 @@ interface AuthProviderProps {
  * Wraps children with NextAuth SessionProvider
  */
 export function AuthProvider({ children }: AuthProviderProps) {
-  return <SessionProvider>{children}</SessionProvider>;
+  // One failed request at a return to the tab would sign the user out on the page and lose
+  // what they typed. An expired token is renewed at the first refused request (withRenewal).
+  return <SessionProvider refetchOnWindowFocus={false}>{children}</SessionProvider>;
 }
 
 export default AuthProvider;
