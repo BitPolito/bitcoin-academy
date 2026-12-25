@@ -21,9 +21,9 @@ Redis is optional in development but required in production for background inges
 
 **Windows:** use `start.ps1` instead of `start.sh` (see [Windows Quick Start](#windows-quick-start) below), or use [Docker](#docker-full-stack) which works the same on all platforms.
 
-**Disk and RAM:** plan for ~4 GB of disk (embedding model ~670 MB + Qwen3-4B ~2.5 GB, downloaded on first run) and at least 8 GB RAM (~5 GB at runtime with the LLM loaded). 16 GB is more comfortable.
+**Disk and RAM:** plan for ~4 GB of disk (embedding model ~670 MB + Qwen3-4B ~2.5 GB, downloaded on first run) and at least 12 GB RAM for the whole app in Docker (~6 GB of it for the AI models). 16 GB is more comfortable.
 
-If you're on a machine with less than 8 GB free, set `QVAC_LLM_ENABLED=false`. The system will run in retrieval-only mode (~670 MB total): all study actions still return source passages, but there's no prose generation.
+If you're on a machine with less than 12 GB, set `QVAC_LLM_ENABLED=false`. The system will run in retrieval-only mode (~670 MB total): all study actions still return source passages, but there's no prose generation.
 
 Each model also runs one warmup inference right after loading, so the first real question isn't the one paying for KV-cache allocation and similar first-call overhead — this adds a few seconds to startup (`QVAC_WARMUP_ENABLED=false` to skip it).
 

@@ -85,7 +85,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 4g
+          memory: 6g  # about 4 GB in use, and 1.6 GB for the file of the model
           cpus: '4'
 
   api:
