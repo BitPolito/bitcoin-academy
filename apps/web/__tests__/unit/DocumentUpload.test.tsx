@@ -199,11 +199,13 @@ describe('DocumentUpload queue', () => {
     show();
     await choose('a.pdf');
     expect(screen.getByText('Queued')).toBeInTheDocument();
+    expect(screen.getByText(/^Upload limit reached/)).toHaveTextContent('sent again in a minute');
     expect(warnsBeforeLeaving()).toBe(true);
 
     await act(() => jest.advanceTimersByTimeAsync(60_000));
     expect(mockUpload).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Uploaded')).toBeInTheDocument();
+    expect(screen.queryByText(/^Upload limit reached/)).not.toBeInTheDocument();
   });
 
   it('warns before leaving only while files are not uploaded', async () => {

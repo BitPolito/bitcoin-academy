@@ -209,7 +209,16 @@ export default function CourseWorkspacePage() {
   const [pollTimedOut, setPollTimedOut] = useState(false);
   const pollStartRef = useRef<number | null>(null);
 
+  const startedLoadRef = useRef(0);
+  const shownLoadRef = useRef(0);
+
   const refreshDocuments = useCallback(() => setRefreshKey((k) => k + 1), []);
+  /** Refresh, and give the documents the whole polling time again. */
+  const followDocuments = useCallback(() => {
+    pollStartRef.current = Date.now();
+    setPollTimedOut(false);
+    refreshDocuments();
+  }, [refreshDocuments]);
 
   async function handleEdit(title: string, description?: string) {
     const updated = await updateCourse(courseId, title, description, accessToken);
@@ -248,7 +257,7 @@ export default function CourseWorkspacePage() {
           : `Queued ${enqueued} documents for re-ingestion.`,
         'ok'
       );
-      refreshDocuments();
+      followDocuments();
     } catch {
       showToast('Could not start re-indexing. Try again.', 'err');
     } finally {
@@ -268,7 +277,7 @@ export default function CourseWorkspacePage() {
     } finally {
       setRetrying(false);
     }
-    refreshDocuments();
+    followDocuments();
   }
 
   // Every course endpoint requires a token, and useSession() is still loading on
@@ -296,9 +305,17 @@ export default function CourseWorkspacePage() {
 
   useEffect(() => {
     async function loadDocs() {
+      const load = ++startedLoadRef.current;
+      // An answer that arrives after that of a later request is out of date.
+      const isSuperseded = () => {
+        if (load < shownLoadRef.current) return true;
+        shownLoadRef.current = load;
+        return false;
+      };
       try {
         // Every page: the numbers and the filters are about the whole course.
         const items = await getDocumentListRows(courseId, accessToken);
+        if (isSuperseded()) return;
         setDocs(items);
         setDocsError(false);
         // Functional update: auto-select the first row only when nothing is
@@ -309,7 +326,7 @@ export default function CourseWorkspacePage() {
         }
       } catch {
         // Keep the list: the next poll or the retry below replaces it.
-        setDocsError(true);
+        if (!isSuperseded()) setDocsError(true);
       } finally {
         setDocsLoading(false);
       }
@@ -401,11 +418,7 @@ export default function CourseWorkspacePage() {
           </span>
           <button
             className="ml-auto underline opacity-80 hover:opacity-100"
-            onClick={() => {
-              pollStartRef.current = null;
-              setPollTimedOut(false);
-              refreshDocuments();
-            }}
+            onClick={followDocuments}
           >
             Check again
           </button>
@@ -515,7 +528,7 @@ export default function CourseWorkspacePage() {
                 <DocumentUpload
                   courseId={courseId}
                   accessToken={accessToken}
-                  onUploadComplete={refreshDocuments}
+                  onUploadComplete={followDocuments}
                 />
               </ErrorBoundary>
             </div>

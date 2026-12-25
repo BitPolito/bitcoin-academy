@@ -75,6 +75,15 @@ const click = (element: HTMLElement) =>
 const wait = async (ms: number) => {
   for (let t = 0; t < ms; t += 5_000) await act(() => jest.advanceTimersByTimeAsync(5_000));
 };
+const upload = async (filename: string) => {
+  (uploadDocumentWithProgress as jest.Mock).mockResolvedValue({ id: 'new' });
+  Object.defineProperty(global.crypto, 'randomUUID', { value: () => 'job-1', configurable: true });
+  await act(async () => {
+    fireEvent.change(document.querySelector('input[type="file"]')!, {
+      target: { files: [new File(['x'], filename, { type: 'application/pdf' })] },
+    });
+  });
+};
 const inList = (filename: string) => screen.queryByText(filename, { selector: '.text-sm' });
 
 beforeEach(() => {
@@ -185,14 +194,8 @@ describe('documents', () => {
 
   it('shows the first document of an empty course as soon as it is uploaded', async () => {
     mockDocs.mockResolvedValueOnce(list()).mockResolvedValue(list(active('alpha')));
-    (uploadDocumentWithProgress as jest.Mock).mockResolvedValue({ id: 'alpha' });
-    Object.defineProperty(global.crypto, 'randomUUID', { value: () => 'job-1', configurable: true });
     await open();
-    await act(async () => {
-      fireEvent.change(document.querySelector('input[type="file"]')!, {
-        target: { files: [new File(['x'], 'alpha.pdf', { type: 'application/pdf' })] },
-      });
-    });
+    await upload('alpha.pdf');
     expect(inList('alpha.pdf')).toBeInTheDocument();
     expect(screen.queryByText('No documents yet')).not.toBeInTheDocument();
   });
@@ -222,6 +225,20 @@ describe('documents', () => {
     mockDocs.mockResolvedValue(list(row('alpha')));
     await click(screen.getAllByTitle('Delete document')[1]);
     expect(deleteDocument).toHaveBeenCalledWith('beta', 'tok');
+    expect(inList('beta.pdf')).not.toBeInTheDocument();
+  });
+
+  it('does not come back when a refresh that started before the deletion ends after it', async () => {
+    let finishPoll!: (rows: unknown[]) => void;
+    mockDocs
+      .mockResolvedValueOnce(list(active('alpha'), row('beta')))
+      .mockReturnValueOnce(new Promise((resolve) => (finishPoll = resolve)))
+      .mockResolvedValueOnce(list(active('alpha')));
+    await open();
+    await wait(5_000);
+    await click(screen.getAllByTitle('Delete document')[1]);
+    expect(inList('beta.pdf')).not.toBeInTheDocument();
+    await act(async () => finishPoll(list(active('alpha'), row('beta'))));
     expect(inList('beta.pdf')).not.toBeInTheDocument();
   });
 
@@ -310,6 +327,27 @@ describe('processing', () => {
     await wait(60_000);
     expect(mockDocs.mock.calls.length).toBeGreaterThanOrEqual(calls + 12);
     expect(screen.queryByText('Check again')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['an upload', () => upload('new.pdf')],
+    ['a retry', () => click(screen.getByText('Retry processing'))],
+    ['a reindex', () => click(screen.getByText('↺ Reindex all'))],
+  ])('follows the documents again after %s', async (_name, change) => {
+    (reindexCourse as jest.Mock).mockResolvedValue({ enqueued: 2, skipped: 0 });
+    mockDocs.mockResolvedValue(list(row('alpha', { status: 'error' }), active('stuck')));
+    await open();
+    await wait(16 * 60_000);
+    expect(screen.getByText('Check again')).toBeInTheDocument();
+
+    await change();
+    expect(screen.queryByText('Check again')).not.toBeInTheDocument();
+    const calls = mockDocs.mock.calls.length;
+    await wait(60_000);
+    expect(mockDocs.mock.calls.length).toBeGreaterThanOrEqual(calls + 12);
+    // The limit still applies, from the last change.
+    await wait(15 * 60_000);
+    expect(screen.getByText('Check again')).toBeInTheDocument();
   });
 
   it('shows why a document failed', async () => {

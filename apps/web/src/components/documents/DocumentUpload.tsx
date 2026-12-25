@@ -41,6 +41,7 @@ interface UploadJob {
   status: UploadStatus;
   uploadPct: number;
   errorMessage?: string;
+  limitReached?: boolean;
 }
 
 interface DocumentUploadProps {
@@ -89,7 +90,7 @@ async function runUpload(
         break;
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 429)) throw err;
-        patch({ status: 'queued' });
+        patch({ status: 'queued', limitReached: true });
         await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_WAIT_MS));
       }
     }
@@ -237,6 +238,12 @@ function JobRow({ job, onDismiss }: { job: UploadJob; onDismiss: () => void }) {
             style={{ width: `${job.uploadPct}%` }}
           />
         </div>
+      )}
+
+      {job.status === 'queued' && job.limitReached && (
+        <p className="font-mono text-[10px] opacity-75 pl-6">
+          Upload limit reached. This file is sent again in a minute.
+        </p>
       )}
 
       {/* Error message */}
