@@ -19,6 +19,8 @@ import pytest
 
 from app.db.models import UserRole
 from app.workers.pipeline import (
+    KEYWORD_INDEX_DAMAGED_ERROR,
+    KeywordIndexDamagedError,
     MAX_OFFICE_XML_BYTES,
     OFFICE_FILE_TOO_LARGE_ERROR,
     PROCESSING_FAILED_ERROR,
@@ -145,6 +147,19 @@ def test_internal_failure_does_not_expose_its_details(db, tmp_path):
         _, doc = _run_pipeline(db, path, course.id, path.name)
 
     assert (doc.status, doc.error_message) == ("error", PROCESSING_FAILED_ERROR)
+
+
+@pytest.mark.integration
+def test_damaged_keyword_index_ends_in_a_clear_error(db, tmp_path):
+    """The document would look ready while the keyword search cannot find it (#485)."""
+    course, _ = make_course_with_lessons(db)
+    path = tmp_path / "notes.md"
+    path.write_text(_TEXT, encoding="utf-8")
+
+    with patch("app.workers.pipeline._build_bm25_index", side_effect=KeywordIndexDamagedError("half")):
+        _, doc = _run_pipeline(db, path, course.id, path.name)
+
+    assert (doc.status, doc.error_message) == ("error", KEYWORD_INDEX_DAMAGED_ERROR)
 
 
 @pytest.mark.integration

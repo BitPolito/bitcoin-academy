@@ -79,6 +79,10 @@ OFFICE_FILE_TOO_LARGE_ERROR = (
     f"formatting and SVG images, or {MAX_OFFICE_BYTES >> 20} MB in total, once unpacked. "
     "Split it into smaller files and upload them one by one."
 )
+KEYWORD_INDEX_DAMAGED_ERROR = (
+    "The keyword index of this course is damaged, so this document could not be added. "
+    "Contact an administrator."
+)
 PROCESSING_FAILED_ERROR = (
     "Something went wrong on our side while processing this document. "
     "Retry it, and contact an administrator if it fails again."
@@ -1207,6 +1211,20 @@ def _enrich_with_context(
 # BM25 index
 # ---------------------------------------------------------------------------
 
+class KeywordIndexDamagedError(RuntimeError):
+    """The saved corpus of a course cannot be read, so it cannot be updated."""
+
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """Write a whole file in one step: a stop in the middle leaves the old one."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    with temporary.open("wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    temporary.replace(path)
+
+
 def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> None:
     """Replace one document's entries in the workspace's BM25 files.
 
@@ -1233,8 +1251,9 @@ def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> 
             try:
                 with corpus_path.open(encoding="utf-8") as f:
                     corpus = json.load(f)
-            except (json.JSONDecodeError, OSError):
-                corpus = {}
+            except ValueError as exc:
+                # An empty corpus here would drop every other document of the course.
+                raise KeywordIndexDamagedError(f"Keyword index {corpus_path} is damaged: {exc}") from exc
 
         # Rimuovi entry stale per questo doc_id (gestione re-ingest)
         corpus = {cid: info for cid, info in corpus.items() if info.get("doc_id") != doc_id}
@@ -1256,8 +1275,7 @@ def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> 
             corpus_path.unlink(missing_ok=True)
             return
 
-        with corpus_path.open("w", encoding="utf-8") as f:
-            json.dump(corpus, f, ensure_ascii=False)
+        _replace_file(corpus_path, json.dumps(corpus, ensure_ascii=False).encode())
 
         from app.services.hybrid_search import TOKENIZER_VERSION, _tokenize  # noqa: PLC0415
         ids = list(corpus.keys())
@@ -1265,8 +1283,7 @@ def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> 
         bm25 = BM25Okapi(tokenized)
 
         import pickle
-        with bm25_path.open("wb") as f:
-            pickle.dump({"ids": ids, "bm25": bm25, "tokenizer": TOKENIZER_VERSION}, f)
+        _replace_file(bm25_path, pickle.dumps({"ids": ids, "bm25": bm25, "tokenizer": TOKENIZER_VERSION}))
 
     logger.info("BM25 index aggiornato per workspace '%s': %d chunk totali", workspace, len(ids))
 
@@ -1530,10 +1547,9 @@ def run(
             # ------------------------------------------------------------------
             # Stage 6b — BM25 index update (sparse retrieval)
             # ------------------------------------------------------------------
-            try:
-                _build_bm25_index(chunks, course_id, document_id)
-            except Exception as exc:
-                logger.warning("BM25 index build failed for %s: %s", document_id, exc)
+            # A failure ends the document in error: it would look ready and be
+            # missing from the keyword search.
+            _build_bm25_index(chunks, course_id, document_id)
 
             # ------------------------------------------------------------------
             # Finalise DB record
@@ -1592,8 +1608,13 @@ def run(
                 remove_document_artifacts(course_id, document_id)
                 return
             logger.exception("Pipeline failed for %s: %s", document_id, exc)
-            unreadable = doc.processing_stage == DocumentProcessingStage.PARSING
-            _mark_error(doc, UNREADABLE_FILE_ERROR if unreadable else PROCESSING_FAILED_ERROR, db)
+            if isinstance(exc, KeywordIndexDamagedError):
+                message = KEYWORD_INDEX_DAMAGED_ERROR
+            elif doc.processing_stage == DocumentProcessingStage.PARSING:
+                message = UNREADABLE_FILE_ERROR
+            else:
+                message = PROCESSING_FAILED_ERROR
+            _mark_error(doc, message, db)
 
 
 # ---------------------------------------------------------------------------

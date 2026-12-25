@@ -151,7 +151,9 @@ search works alone until "Reindex all".
 
 The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
 change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
-one, so courses need no reindex.
+one, so courses need no reindex. The index files are replaced in one step, so an interrupted ingest
+leaves the earlier index. If the saved corpus cannot be read, the ingest ends in error and the file is
+kept: the index is never rebuilt from one document.
 
 **Gap.** The quality improvement for the study actions has not yet been measured with the RAG
 evaluation suite (`services/ai/tests/test_rag.py`); no before/after numbers are recorded.
