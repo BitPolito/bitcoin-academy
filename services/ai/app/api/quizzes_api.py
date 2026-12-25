@@ -196,8 +196,8 @@ async def generate_quiz(
         )
 
     context_items = [
-        {"label": c.anchor.doc_name, "text": c.text, "chunk_id": c.chunk_id}
-        for c in result.evidence_pack.chunks
+        {"label": c.anchor.doc_name, "text": passage, "chunk_id": c.chunk_id}
+        for c, passage in zip(result.evidence_pack.chunks, result.evidence_pack.deduped_passages)
     ]
 
     quiz_data = await quiz_generation.generate_quiz_questions(body.query, context_items)

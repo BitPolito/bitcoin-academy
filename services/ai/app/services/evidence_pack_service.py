@@ -9,7 +9,9 @@ logger = logging.getLogger(__name__)
 # Max evidence chunks returned by the study endpoint (documented as
 # RAG_MAX_EVIDENCE in the README configuration table).
 _TOP_EVIDENCE = int(os.getenv("RAG_MAX_EVIDENCE", "6"))
-_MAX_TOKENS = 2000
+# Room for RAG_TOP_K short passages and the whole section of one of them (about 2100). The model
+# has a window of 8192, but on a CPU a longer text makes the student wait.
+_MAX_TOKENS = 3200
 
 
 def _token_estimate(text: str) -> int:
@@ -31,16 +33,33 @@ def within_budget(
     return selected
 
 
+def _expand_within_budget(chunks: list[EvidenceChunk], max_tokens: int) -> list[str]:
+    """The text of every chunk, or of its parent for the first ones that still fit."""
+    from app.services import parent_expansion as _pe
+
+    texts = [c.text for c in chunks]
+    total = sum(map(_token_estimate, texts))
+    for i, expanded in enumerate(_pe.expand_to_parents(chunks)):
+        extra = _token_estimate(expanded.text) - _token_estimate(texts[i])
+        if total + extra <= max_tokens:
+            texts[i] = expanded.text
+            total += extra
+    return texts
+
+
 def build_from_chunks(
     query: str,
     action: str,
     candidates: list[EvidenceChunk],
-    max_tokens: int | None = _MAX_TOKENS,
+    max_tokens: int = _MAX_TOKENS,
+    already_cut: bool = False,
 ) -> EvidencePack:
     """Assemble an EvidencePack from an already-retrieved list of EvidenceChunks.
 
-    Pipeline: deduplicate → boost (action-specific) → rerank → token-truncate
-    (not when max_tokens is None).
+    *candidates* carry their own short text: the expansion to the parents is
+    here, so that the budget counts it. Pipeline: deduplicate → boost
+    (action-specific) → rerank → token-truncate (not when *already_cut*) → expand
+    within the budget.
 
     Shared by both the debug path (build()) and the QVAC production
     path in study_service, so dedup/boost/rerank logic stays in one place.
@@ -65,22 +84,16 @@ def build_from_chunks(
     # cumulative token estimate exceeds max_tokens.
     ranked = sorted_candidates[:_TOP_EVIDENCE]
     truncated = False
-    if max_tokens is not None:
+    if not already_cut:
         fitting = within_budget(ranked, max_tokens)
         truncated = len(fitting) < len(ranked)
         ranked = fitting
 
-    # Parent expansion: swap child text → full parent context for LLM generation.
     # `ranked` keeps child text (used for citation snippets in the API response).
-    # `context_chunks` carries the expanded parent text that becomes deduped_passages
-    # (what the LLM receives as context). Citation anchors stay at child precision.
-    from app.services import parent_expansion as _pe
-    context_chunks = _pe.expand_to_parents(ranked)
-
-    # Compress each passage to query-relevant sentences (opt-in, no-op when disabled).
+    # The passages (what the LLM receives) carry the parent text where it fits.
+    # Compression is opt-in, a no-op when disabled.
     from app.rag.compressor import compress_passages
-    raw_passages = [c.text for c in context_chunks]
-    deduped_passages = compress_passages(query, raw_passages)
+    deduped_passages = compress_passages(query, _expand_within_budget(ranked, max_tokens))
 
     # ordering[i] = position of ranked[i] in the post-dedup list before rerank/sort
     pre_sort_ids = [c.chunk_id for c in deduped]

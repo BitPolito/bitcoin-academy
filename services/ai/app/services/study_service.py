@@ -372,8 +372,8 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
 
     Uses the same pipeline as the chat path (app.rag.retriever): a
     RAG_RETRIEVE_K candidate pool, BM25 fusion, reranking and MMR down to
-    RAG_TOP_K, parent expansion. Action-specific boosting is applied on top
-    by evidence_pack_service.build_from_chunks.
+    RAG_TOP_K. evidence_pack_service.build_from_chunks takes the short passages
+    and adds the action-specific boosting and the parent text within the budget.
 
     The retrieval query may be rewritten or HyDE-expanded before hitting QVAC;
     the original *question* is preserved for generation prompts and citations.
@@ -386,7 +386,7 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
     try:
         route = await qvac_router.resolve_async("retrieval")
         client = _retrieval_client_for(route.base_url)
-        context_chunks, _ = await unified_retrieval(
+        _, chunks = await unified_retrieval(
             question, course_id, retrieval_query, client=client
         )
     except (httpx.HTTPError, ValueError, KeyError) as exc:
@@ -404,10 +404,10 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
             code = "RETRIEVAL_FAILED"
         raise ExternalServiceError(message=message, code=code) from exc
 
-    if not context_chunks:
+    if not chunks:
         logger.info("Retrieval returned 0 chunks for course '%s'", course_id)
 
-    pack = evidence_pack_service.build_from_chunks(question, action.value, context_chunks)
+    pack = evidence_pack_service.build_from_chunks(question, action.value, chunks)
     return "", pack
 
 
@@ -491,7 +491,7 @@ async def _retrieve_multi(
     )
     # Each side is within its share already: a second cut could remove a whole side.
     combined = evidence_pack_service.build_from_chunks(
-        question, action.value, list(merged.values()), max_tokens=None
+        question, action.value, list(merged.values()), already_cut=True
     )
     return raw_answers[0] if raw_answers else "", combined
 

@@ -64,7 +64,7 @@ _RETRIEVE_RESULT = DispatchResult(
         ],
         total_candidates=1,
         ordering=[0],
-        deduped_passages=["A UTXO is an unspent transaction output."],
+        deduped_passages=["The whole section. A UTXO is an unspent transaction output."],
     ),
 )
 
@@ -139,7 +139,11 @@ class TestGenerateQuiz:
         assert resp.status_code == 201
         args, _ = mock_gj.call_args_list[0]
         context_items = args[1]
-        assert any(item.get("chunk_id") == "chunk-1" for item in context_items)
+        assert context_items == [{
+            "chunk_id": "chunk-1",
+            "label": "p1",
+            "text": "The whole section. A UTXO is an unspent transaction output.",
+        }]
 
     @pytest.mark.integration
     def test_generate_quiz_422_when_no_source_material(self, client, db):
