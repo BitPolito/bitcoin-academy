@@ -418,6 +418,9 @@ NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
 Only a refused refresh signs the user out: after a network error, HTTP 429 or 5xx the
 session is kept and the next session read tries again.
+The web app takes the lifetime of the access token from `expires_in`, which the API sends at sign-in
+and at every refresh, so `ACCESS_TOKEN_EXPIRE_MINUTES` is set in the API only. It renews the token one
+minute before the end, or halfway through a lifetime shorter than two minutes.
 In the browser, `withRenewal` in `lib/api.ts` handles an access token that expires while a page
 stays open: a request refused with HTTP 401 renews the session once and is sent again. This is
 safe because every protected endpoint checks the token before it acts.
@@ -692,6 +695,8 @@ existing topic is left out. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
 
 A course has one generation run at a time: a second request is refused until the first run ends.
+The review page follows a run in progress also when it opens or reloads: it shows the progress, keeps
+the buttons that start a generation disabled, and at the end reports the result and updates the content.
 A generation run ends with the worker that executes it: the queue does not retry it, and the reviewer
 starts it again (lessons already written are kept). While a job runs, its worker renews a two-minute
 mark in Redis. When the mark expires, the API closes the run the next time the outline or the run is
