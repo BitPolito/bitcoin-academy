@@ -509,7 +509,7 @@ def test_document_processed_again_keeps_only_the_parts_of_the_last_run(api, db, 
     db.commit()
 
     _replace_upload(tmp_path, api, doc_id, _docx_bytes(("Heading 1", "Fees"), ("Normal", "Miners earn fees.")))
-    assert api.client.post(f"/api/documents/{doc_id}/retry").status_code == 200
+    assert api.client.post(f"/api/courses/{api.course_id}/reindex").status_code == 200
 
     after = _stored_text(db, qvac, api, tmp_path, doc_id)
     assert after["parents"] == after["vectors"] == after["keywords"] == "# Fees\n\nMiners earn fees."
@@ -556,7 +556,7 @@ def test_lesson_keeps_its_source_when_an_earlier_text_shifts_the_passages(
         monkeypatch.setattr(pipeline, "_save_parents_to_db", Mock(side_effect=OSError("No space")))
 
     _replace_upload(tmp_path, api, doc_id, _notes_with_a_definition_first())
-    api.client.post(f"/api/documents/{doc_id}/retry")
+    api.client.post(f"/api/courses/{api.course_id}/reindex")
 
     assert api.detail(doc_id)["status"] == ("ready" if saved else "error")
     db.expire_all()
@@ -604,7 +604,7 @@ def test_failed_run_keeps_the_parts_that_only_the_earlier_run_had(
     _replace_upload(tmp_path, api, doc_id, _docx_bytes(("Normal", "Miners earn fees.")))
     monkeypatch.setattr(pipeline, failure, Mock(side_effect=OSError("No space")))
 
-    api.client.post(f"/api/documents/{doc_id}/retry")
+    api.client.post(f"/api/courses/{api.course_id}/reindex")
 
     assert api.detail(doc_id)["status"] == "error"
     db.expire_all()

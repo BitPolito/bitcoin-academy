@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.core.errors import ConflictError
 from app.db.models import ChunkParent, CourseDocument, DocumentProcessingStage, DocumentStatus
 from app.repositories import document_repo
 from app.schemas.pagination import encode_cursor
@@ -72,11 +73,17 @@ def create_document(
     return created
 
 
-def reset_status(db: Session, document_id: str) -> Optional[CourseDocument]:
-    """Reset a failed document to pending so the pipeline can retry it."""
+def reset_status(
+    db: Session, document_id: str, *, failed_only: bool = False
+) -> Optional[CourseDocument]:
+    """Set a document back to queued, so that the pipeline can process it again."""
     doc = document_repo.get_locked(db, document_id)
     if doc is None:
         return None
+    if failed_only:
+        db.refresh(doc)  # the session can hold the status from before the lock
+        if doc.status != DocumentStatus.ERROR:
+            raise ConflictError("Only a document that failed can be retried.")
     from app.services.outline_staleness_service import mark_document_changed
     mark_document_changed(db, document_id, f'Source "{doc.filename}" is being reprocessed.')
     doc.status = DocumentStatus.PROCESSING

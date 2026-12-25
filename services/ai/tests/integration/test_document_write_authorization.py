@@ -41,7 +41,7 @@ def stored_document(db, tmp_path, monkeypatch):
     (tmp_path / "index" / f"{doc_id}_contingency.jsonl").write_text("{}\n")
     db.add(CourseDocument(
         id=doc_id, course_id=course.id, filename="source.pdf",
-        mime_type="application/pdf", size=13, status="ready",
+        mime_type="application/pdf", size=13, status="error",
     ))
     db.commit()
 
@@ -92,7 +92,7 @@ def test_student_cannot_change_course_material(client, db, stored_document, acti
     db.expire_all()
     docs = db.query(CourseDocument).filter(CourseDocument.course_id == course_id).all()
     assert [d.id for d in docs] == [doc_id]
-    assert docs[0].status == "ready"
+    assert docs[0].status == "error"
 
 
 @pytest.mark.integration
@@ -178,7 +178,7 @@ def test_revoked_writer_token_cannot_change_course_material(
     db.expire_all()
     docs = db.query(CourseDocument).filter(CourseDocument.course_id == course_id).all()
     assert [doc.id for doc in docs] == [doc_id]
-    assert docs[0].status == "ready"
+    assert docs[0].status == "error"
 
 
 @pytest.mark.integration

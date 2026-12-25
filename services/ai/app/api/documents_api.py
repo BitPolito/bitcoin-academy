@@ -223,6 +223,7 @@ async def reindex_document(
 @router.post(
     "/documents/{document_id}/retry",
     response_model=DocumentStatusResponse,
+    summary="Process a failed document again",
 )
 @limiter.limit("10/minute")
 async def retry_document(
@@ -244,7 +245,7 @@ async def retry_document(
         )
 
     # In a thread: it can wait for a run that is saving the same document.
-    await run_in_threadpool(document_service.reset_status, db, document_id)
+    await run_in_threadpool(document_service.reset_status, db, document_id, failed_only=True)
 
     await enqueue_or_run(
         request,
