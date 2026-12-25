@@ -102,10 +102,13 @@ def _post(path, **kwargs):
     )
 
 
+_retry = _post("/api/documents/{doc}/retry")
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(("send", "job"), [
     pytest.param(_upload, "app.workers.pipeline.run", id="upload"),
-    pytest.param(_post("/api/documents/{doc}/retry"), "app.workers.pipeline.run", id="retry"),
+    pytest.param(_retry, "app.workers.pipeline.run", id="retry"),
     pytest.param(_post("/api/documents/{doc}/reindex"), "app.workers.pipeline.reindex_qvac", id="reindex"),
     pytest.param(_post("/api/courses/{course}/reindex"), "app.workers.pipeline.run", id="course-reindex"),
     pytest.param(_post("/api/courses/{course}/outline/generate", json={}),
@@ -121,7 +124,8 @@ def test_job_runs_in_process_when_redis_fails_after_startup(
     course, _ = make_course_with_lessons(db)
     user = make_user(db, UserRole.INSTRUCTOR)
     doc = CourseDocument(
-        course_id=course.id, filename="notes.md", mime_type="text/markdown", size=1, status="ready",
+        course_id=course.id, filename="notes.md", mime_type="text/markdown", size=1,
+        status="error" if send is _retry else "ready",
     )
     chapter = Chapter(course_id=course.id, title="Draft", order_index=0, status="draft")
     db.add_all([doc, chapter])

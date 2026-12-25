@@ -32,15 +32,6 @@ export async function fetchDocumentsList(
   });
 }
 
-export async function fetchDocumentStatus(
-  documentId: string,
-  accessToken?: string
-): Promise<ApiDocumentStatusResponse> {
-  return apiFetch<ApiDocumentStatusResponse>(`/documents/${documentId}/status`, {
-    accessToken,
-  });
-}
-
 export async function fetchDocumentDetail(
   documentId: string,
   accessToken?: string
@@ -165,7 +156,7 @@ export async function uploadDocumentWithProgress(
   } catch {
     /* use default message */
   }
-  throw new Error(message);
+  throw new ApiError(status, message);
 }
 
 // ── Adapted calls (UI types) ───────────────────────────────────────────

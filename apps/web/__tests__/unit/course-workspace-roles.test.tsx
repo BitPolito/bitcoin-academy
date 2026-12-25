@@ -23,7 +23,7 @@ jest.mock('@/lib/services/courses', () => ({
 }));
 
 jest.mock('@/lib/api/documents', () => ({
-  getDocumentListPage: jest.fn(),
+  getDocumentListRows: jest.fn(),
   deleteDocument: jest.fn(),
   reindexCourse: jest.fn(),
 }));
@@ -31,7 +31,7 @@ jest.mock('@/lib/api/documents', () => ({
 import { useSession } from 'next-auth/react';
 import { ApiError } from '@/lib/api';
 import { getCourse } from '@/lib/services/courses';
-import { getDocumentListPage } from '@/lib/api/documents';
+import { getDocumentListRows } from '@/lib/api/documents';
 
 const mockUseSession = useSession as jest.Mock;
 
@@ -46,25 +46,22 @@ function renderAs(role: string) {
 beforeEach(() => {
   jest.clearAllMocks();
   (getCourse as jest.Mock).mockResolvedValue({ id: 'course-1', title: 'Bitcoin Basics' });
-  (getDocumentListPage as jest.Mock).mockResolvedValue({
-    items: [
-      {
-        id: 'doc-1',
-        courseId: 'course-1',
-        filename: 'whitepaper.pdf',
-        fileType: 'pdf',
-        size: 1024,
-        status: 'ready',
-        processingStage: 'done',
-        isTerminal: true,
-        errorMessage: null,
-        documentType: 'lecture',
-        createdAt: '2026-10-20T00:00:00Z',
-        updatedAt: '2026-10-20T00:00:00Z',
-      },
-    ],
-    next_cursor: null,
-  });
+  (getDocumentListRows as jest.Mock).mockResolvedValue([
+    {
+      id: 'doc-1',
+      courseId: 'course-1',
+      filename: 'whitepaper.pdf',
+      fileType: 'pdf',
+      size: 1024,
+      status: 'ready',
+      processingStage: 'done',
+      isTerminal: true,
+      errorMessage: null,
+      documentType: 'lecture',
+      createdAt: '2026-10-20T00:00:00Z',
+      updatedAt: '2026-10-20T00:00:00Z',
+    },
+  ]);
 });
 
 function expectManagementControls() {
@@ -111,4 +108,13 @@ it('tells a student who is not enrolled how to get in', async () => {
   (getCourse as jest.Mock).mockRejectedValue(new ApiError(404, 'Course not found'));
   renderAs('student');
   expect(await screen.findByText(/you are not enrolled in it/)).toBeInTheDocument();
+});
+
+it.each([['student', 0], ['instructor', 1]])('offers %s the retry of a failed document: %i', async (role, count) => {
+  (getDocumentListRows as jest.Mock).mockResolvedValue([
+    { id: 'doc-1', filename: 'scan.pdf', size: 1024, status: 'error', errorMessage: 'No text found' },
+  ]);
+  renderAs(role);
+  expect(await screen.findByText('No text found')).toBeInTheDocument();
+  expect(screen.queryAllByText('Retry processing')).toHaveLength(count);
 });
