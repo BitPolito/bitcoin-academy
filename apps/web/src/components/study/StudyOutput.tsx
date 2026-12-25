@@ -50,14 +50,14 @@ export function StudyOutput({ result, courseId }: StudyOutputProps) {
         </p>
       )}
 
-      {/* No evidence: retrieval found no course passages, so the backend did not generate */}
+      {/* Nothing was found, or the model answered without citing a passage */}
       {!hasCitations && !result.retrieval_used && result.action !== 'retrieve' && hasOutput && (
         <div
           className="b-thin rounded-md px-4 py-3 text-sm"
           style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
-          No passages from this course matched the request, so no answer was generated. Try a
-          specific concept, term or section title from your material.
+          This text cites no passage of the course. Check it against your material, or try a
+          specific concept, term or section title.
         </div>
       )}
 
