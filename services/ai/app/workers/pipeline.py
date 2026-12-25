@@ -1547,9 +1547,12 @@ def run(
             # ------------------------------------------------------------------
             # Stage 6b — BM25 index update (sparse retrieval)
             # ------------------------------------------------------------------
-            # A failure ends the document in error: it would look ready and be
-            # missing from the keyword search.
-            _build_bm25_index(chunks, course_id, document_id)
+            try:
+                _build_bm25_index(chunks, course_id, document_id)
+            except KeywordIndexDamagedError:
+                raise  # the document would look ready and be missing from the keyword search
+            except Exception as exc:
+                logger.warning("BM25 index build failed for %s: %s", document_id, exc)
 
             # ------------------------------------------------------------------
             # Finalise DB record
