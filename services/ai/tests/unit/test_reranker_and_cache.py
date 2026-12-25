@@ -289,7 +289,7 @@ def test_mmr_falls_back_to_top_k_when_embedding_inference_fails():
 def cache(monkeypatch):
     client = FakeRedis()
     monkeypatch.setattr(cache_service, "_ENABLED", True)
-    monkeypatch.setattr(cache_service, "_redis_client", lambda: client)
+    monkeypatch.setattr(cache_service, "_redis_client", lambda *_: client)
     return cache_service
 
 
@@ -336,7 +336,7 @@ def test_a_disabled_cache_stores_and_returns_nothing(cache, monkeypatch):
 def test_a_redis_outage_is_a_cache_miss_not_an_error(monkeypatch, client):
     """Redis down means cache miss, never an error surfaced to the student."""
     monkeypatch.setattr(cache_service, "_ENABLED", True)
-    monkeypatch.setattr(cache_service, "_redis_client", lambda: client)
+    monkeypatch.setattr(cache_service, "_redis_client", lambda *_: client)
     cache_service.set_cached("q", "course-1", {"answer": "x"})
     assert cache_service.get_cached("q", "course-1") is None
 
