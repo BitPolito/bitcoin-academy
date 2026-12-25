@@ -15,6 +15,13 @@ from app.services import evidence_pack_service, qvac_router, reranker, study_ser
 from tests.conftest import make_course_with_lessons
 
 
+_PROSE = "Miners compete to extend the longest valid chain with every new block they find. "  # 14 words
+
+
+def _prose(words: int) -> str:
+    return _PROSE * (words // 14)
+
+
 @pytest.fixture
 def course_with_passages(db, monkeypatch):
     """A course with *parents* sections of *words* words, each found through *children* passages."""
@@ -37,9 +44,9 @@ def course_with_passages(db, monkeypatch):
         for p in range(parents):
             parent_id = f"{doc.id}_p{p:04d}"
             db.add(ChunkParent(id=parent_id, doc_id=doc.id, course_id=course.id,
-                               text=f"parent{p} " + "word " * words))
+                               text=f"parent{p} " + _prose(words)))
             found += [{"chunk_id": f"{parent_id}_c{c:04d}", "doc_id": doc.id, "label": doc.filename,
-                       "content": f"child{p}-{c} " + "word " * 150, "score": 0.9 - p / 10}
+                       "content": f"child{p}-{c} " + _prose(150), "score": 0.9 - p / 10}
                       for c in range(children)]
         db.commit()
         return course.id, found
@@ -61,7 +68,7 @@ async def _passages(course_id: str, found: list[dict], question="What is mining?
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("words", [600, 1100])
+@pytest.mark.parametrize("words", [600, 1200])
 async def test_every_selected_passage_reaches_the_model(course_with_passages, words):
     pack = await _passages(*course_with_passages(parents=5, words=words))
 
@@ -83,7 +90,7 @@ async def test_two_passages_of_a_section_do_not_repeat_it(course_with_passages):
 
 @pytest.mark.integration
 async def test_a_comparison_counts_the_expanded_text_once(course_with_passages):
-    course_id, found = course_with_passages(parents=5, words=1100)
+    course_id, found = course_with_passages(parents=5, words=1200)
     pack = await _passages(course_id, found, "Compare mining with staking", StudyAction.COMPARE)
 
     assert len(pack.deduped_passages) == 3  # both sides find the same three best passages

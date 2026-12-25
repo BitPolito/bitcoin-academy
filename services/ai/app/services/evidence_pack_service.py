@@ -9,8 +9,9 @@ logger = logging.getLogger(__name__)
 # Max evidence chunks returned by the study endpoint (documented as
 # RAG_MAX_EVIDENCE in the README configuration table).
 _TOP_EVIDENCE = int(os.getenv("RAG_MAX_EVIDENCE", "6"))
-# Room for RAG_TOP_K short passages and one or two parents. The window of the model has 8192.
-_MAX_TOKENS = 2500
+# Room for RAG_TOP_K short passages and the whole section of one of them (about 2100). The model
+# has a window of 8192, but on a CPU a longer text makes the student wait.
+_MAX_TOKENS = 3200
 
 
 def _token_estimate(text: str) -> int:
