@@ -37,9 +37,17 @@ The system must support multi-file upload with per-file lifecycle tracking, expo
 progress, backend processing status, success/failure state, a retry option, and clear error
 messages.
 
-**Implementation.** The upload component tracks each file independently; the documents API exposes
-processing status per document, supports retry and deletion, and surfaces actionable errors. A
-processing panel and progress indicator render the state in the course workspace.
+**Implementation.** The upload component tracks each file until it is uploaded, two at a time; from
+then on the document list follows its processing. A file over the limit of uploads per minute waits
+one minute and is sent again. The browser asks before it closes or reloads the page while files are
+still waiting or being sent; opening another page of the site does not stop them. The documents API
+exposes processing status per document, supports retry and deletion, and surfaces actionable errors. A
+processing panel and progress indicator render the state in the course workspace. Its numbers and
+filters cover every document of the course.
+
+`POST /api/documents/{id}/retry` accepts only a document that failed and answers `409` for any other.
+"Reindex all" processes every document of the course again, whatever its state, including one left in
+`processing` because its job was lost.
 
 Changing course material is restricted to the course owner, instructors and admins: uploading a
 document, retrying or re-indexing it, deleting it, and re-indexing a whole course

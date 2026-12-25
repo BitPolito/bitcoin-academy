@@ -6,7 +6,12 @@ import { useSession } from 'next-auth/react';
 import { getCourse, updateCourse, deleteCourse, type Course } from '@/lib/services/courses';
 import { DocumentUpload } from '@/components/documents/DocumentUpload';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
-import { getDocumentListPage, deleteDocument, reindexCourse } from '@/lib/api/documents';
+import {
+  getDocumentListRows,
+  deleteDocument,
+  reindexCourse,
+  retryDocument,
+} from '@/lib/api/documents';
 import type { DocumentListRow } from '@/lib/api/types';
 import { DocumentProcessingPanel } from '@/components/documents/DocumentProcessingPanel';
 import { useToast } from '@/components/ui/Toast';
@@ -192,14 +197,12 @@ export default function CourseWorkspacePage() {
   const [loading, setLoading] = useState(true);
   const [docsLoading, setDocsLoading] = useState(true);
   const [docsError, setDocsError] = useState(false);
-  const [docsNextCursor, setDocsNextCursor] = useState<string | null>(null);
-  const [docsLoadingMore, setDocsLoadingMore] = useState(false);
-  const openPagesRef = useRef(1);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<DocFilter>('all');
   const [refreshKey, setRefreshKey] = useState(0);
   const [reindexing, setReindexing] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [showEnrolment, setShowEnrolment] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -253,6 +256,21 @@ export default function CourseWorkspacePage() {
     }
   }
 
+  async function handleRetry(documentId: string) {
+    setRetrying(true);
+    try {
+      await retryDocument(documentId, accessToken);
+    } catch (err) {
+      showToast(
+        err instanceof Error && err.message ? err.message : 'Could not retry the document.',
+        'err'
+      );
+    } finally {
+      setRetrying(false);
+    }
+    refreshDocuments();
+  }
+
   // Every course endpoint requires a token, and useSession() is still loading on
   // the first render after a reload: fetching then only produces a stale 401.
   useEffect(() => {
@@ -279,15 +297,9 @@ export default function CourseWorkspacePage() {
   useEffect(() => {
     async function loadDocs() {
       try {
-        let page = await getDocumentListPage(courseId, accessToken);
-        const items = [...page.items];
-        // Read the ref at every step: "Load more" can open a page during a refresh.
-        for (let loaded = 1; page.next_cursor && loaded < openPagesRef.current; loaded++) {
-          page = await getDocumentListPage(courseId, accessToken, page.next_cursor);
-          items.push(...page.items);
-        }
+        // Every page: the numbers and the filters are about the whole course.
+        const items = await getDocumentListRows(courseId, accessToken);
         setDocs(items);
-        setDocsNextCursor(page.next_cursor);
         setDocsError(false);
         // Functional update: auto-select the first row only when nothing is
         // selected, without making selectedId a dependency (that would refetch
@@ -304,25 +316,6 @@ export default function CourseWorkspacePage() {
     }
     if (courseId && accessToken) loadDocs();
   }, [courseId, accessToken, refreshKey]);
-
-  async function loadMoreDocuments() {
-    if (!docsNextCursor || docsLoadingMore) return;
-    setDocsLoadingMore(true);
-    openPagesRef.current++;
-    try {
-      const page = await getDocumentListPage(courseId, accessToken, docsNextCursor);
-      setDocs((current) => [
-        ...current,
-        ...page.items.filter((item) => !current.some((doc) => doc.id === item.id)),
-      ]);
-      setDocsNextCursor(page.next_cursor);
-    } catch {
-      openPagesRef.current--;
-      showToast('Could not load more documents. Try again.', 'err');
-    } finally {
-      setDocsLoadingMore(false);
-    }
-  }
 
   // Auto-poll every 5s while documents are processing; stop after 15 min.
   useEffect(() => {
@@ -587,32 +580,18 @@ export default function CourseWorkspacePage() {
                 </div>
               )
             ) : (
-              <>
-                {filtered.map((doc) => (
-                  <DocRow
-                    key={doc.id}
-                    doc={doc}
-                    selected={doc.id === selectedId}
-                    onSelect={() => setSelectedId(doc.id)}
-                    onOpen={() => router.push(`/courses/${courseId}/documents/${doc.id}/preview`)}
-                    onDeleted={refreshDocuments}
-                    canDelete={canEdit}
-                    accessToken={accessToken}
-                  />
-                ))}
-                {docsNextCursor && filter === 'all' && (
-                  <div className="p-4 flex justify-center b-thin-t">
-                    <button
-                      className="btn-ghost"
-                      onClick={loadMoreDocuments}
-                      disabled={docsLoadingMore}
-                    >
-                      {docsLoadingMore ? 'Loading…' : 'Load more documents'}
-                    </button>
-                  </div>
-                )}
-              </>
-
+              filtered.map((doc) => (
+                <DocRow
+                  key={doc.id}
+                  doc={doc}
+                  selected={doc.id === selectedId}
+                  onSelect={() => setSelectedId(doc.id)}
+                  onOpen={() => router.push(`/courses/${courseId}/documents/${doc.id}/preview`)}
+                  onDeleted={refreshDocuments}
+                  canDelete={canEdit}
+                  accessToken={accessToken}
+                />
+              ))
             )}
           </div>
         </div>
@@ -674,6 +653,16 @@ export default function CourseWorkspacePage() {
                         {selected.errorMessage}
                       </div>
                     </div>
+                  )}
+
+                  {selected.status === 'error' && canEdit && (
+                    <button
+                      className="btn-ghost"
+                      onClick={() => handleRetry(selected.id)}
+                      disabled={retrying}
+                    >
+                      Retry processing
+                    </button>
                   )}
 
                   <ErrorBoundary>
@@ -796,7 +785,7 @@ function DocRow({
           <div className="text-sm font-medium truncate">{doc.filename}</div>
           <div className="font-mono text-[10px] opacity-60 mt-0.5 uppercase">
             {doc.documentType || 'lecture'}
-            {indexingWarning && <span className="sm:hidden"> · {statusLabel}</span>}
+            <span className="sm:hidden"> · {statusLabel}</span>
           </div>
         </div>
       </div>
