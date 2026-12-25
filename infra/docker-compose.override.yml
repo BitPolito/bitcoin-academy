@@ -34,6 +34,7 @@ services:
       - ENVIRONMENT=development
       - DEBUG_MODE=${DEBUG_MODE:-false}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      - WEB_URL=${NEXTAUTH_URL:-http://localhost:3000}
       # Only caddy: the port of web is published below, so anyone can send it a
       # made-up X-Forwarded-For.
       - FORWARDED_ALLOW_IPS=10.203.17.250
