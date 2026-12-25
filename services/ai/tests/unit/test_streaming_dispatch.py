@@ -134,18 +134,15 @@ async def test_study_upstream_partial_stream_requires_successful_completion(endi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", [
-    StudyAction.EXPLAIN, StudyAction.QUIZ, StudyAction.ORAL, StudyAction.DERIVE,
-    StudyAction.COMPARE, StudyAction.SUMMARIZE,
-])
-async def test_the_rule_on_citations_follows_the_question(action):
+@pytest.mark.parametrize("action", [StudyAction.EXPLAIN, StudyAction.QUIZ])
+async def test_only_an_explanation_repeats_the_rule_on_citations(action):
     client = MagicMock()
     client.post = AsyncMock(return_value=_qvac_json_response({"answer": "Text"}))
     client.stream = MagicMock(side_effect=_FakeStreamContext(lines=[_sse("Text"), "data: [DONE]"]))
     with patch.object(study_service, "_qvac_gen_client", client):
         await study_service._generate(action, "question", "source")
         assert [t async for t in study_service._stream_generate(action, "question", "source")] == ["Text"]
-    rule = "" if action == StudyAction.SUMMARIZE else "\n\nCite the passage of every claim as [ref_N]."
+    rule = "\n\nCite the passage of every claim as [ref_N]." if action == StudyAction.EXPLAIN else ""
     for call in (client.post, client.stream):
         assert call.call_args.kwargs["json"]["question"] == f"question{rule}"
 

@@ -506,9 +506,10 @@ def _with_citation_rule(action: StudyAction, question: str) -> str:
     """Repeat the rule on citations after the question.
 
     With a whole section between the instructions and the question the model
-    forgot the rule in 3 answers of 10 (#520).
+    forgot the rule in 4 explanations of 15 (#520). The other actions follow a
+    template that has the citations, and a quiz would cite in its options too.
     """
-    if not STUDY_ACTION_REGISTRY[action].source_grounding_required:
+    if action != StudyAction.EXPLAIN:
         return question
     return f"{question}\n\nCite the passage of every claim as [ref_N]."
 

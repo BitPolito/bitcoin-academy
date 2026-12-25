@@ -253,8 +253,8 @@ must be able to inspect and navigate back to the relevant source location.
 
 **Implementation.** The model emits inline `[ref_N]` markers which are parsed back into citation
 objects carrying document, page, slide and section. The UI renders citation cards and a source pane
-that navigates to the originating passage. The actions that must cite repeat the rule after the
-question, because the model can forget it after a long text.
+that navigates to the originating passage. An explanation repeats the rule on citations after
+the question, because the model can forget it after a long text.
 PowerPoint citation links open passages from the cited slide, even when the slide is outside
 the initial document preview sample. Older PowerPoint links using a page parameter also
 resolve by slide number. The "Chunks" view of a PDF works the same way: it
