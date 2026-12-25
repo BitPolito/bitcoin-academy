@@ -168,7 +168,7 @@ async def upload_document(
     try:
         file_path.write_bytes(content)
     except OSError as exc:
-        document_service.delete_document(db, doc.id)
+        await run_in_threadpool(document_service.delete_document, db, doc.id)
         raise HTTPException(status_code=500, detail="Failed to save uploaded file.") from exc
 
     await enqueue_or_run(
