@@ -5,6 +5,8 @@ tests mostly guard against regressions in that mirroring (wrong version
 picked up, a prompt silently dropped) rather than testing prompt content
 itself.
 """
+import re
+
 from app.prompts import get_prompt, list_prompts
 from app.prompts.registry import Prompt
 
@@ -25,6 +27,16 @@ def test_list_prompts_covers_every_expected_entry():
 def test_list_prompts_sorted_by_name():
     names = [p.name for p in list_prompts()]
     assert names == sorted(names)
+
+
+def test_no_prompt_contains_a_figure_that_an_answer_could_copy():
+    """An example with "210 000 blocks" ended up in an answer (#477).
+
+    Rules use small numbers ("5-8 bullet points"); a fact about Bitcoin has
+    three digits or more, also when it is written with separators."""
+    figure = re.compile(r"\d(?:[ ,.]?\d){2,}")
+    found = {p.name: figure.findall(p.system) for p in list_prompts()}
+    assert not any(found.values()), found
 
 
 def test_get_prompt_returns_prompt_instance():
