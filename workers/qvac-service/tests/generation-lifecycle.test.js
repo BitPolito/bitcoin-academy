@@ -13,12 +13,13 @@ import { request } from "node:http";
 const runs = [];
 let cancelWorks = true;
 
-function completion() {
+function completion(params) {
   const queue = [];
   let wake = () => {};
   const final = Promise.withResolvers();
   final.promise.catch(() => {});
   const run = {
+    system: params.history[0].content,
     requestId: `run-${runs.length}`,
     final: final.promise,
     cancelled: false,
@@ -144,6 +145,17 @@ describe("a caller that leaves", () => {
     await settle();
     assert.equal(runs.length, 1);
   });
+});
+
+describe("the default instruction (#476)", () => {
+  for (const path of ["/stream", "/generate", "/query"]) {
+    it(`asks for the language of the question on ${path}`, async () => {
+      await call(path);
+      runs[0].end();
+      await settle();
+      assert.match(runs[0].system, /Answer in the language of the question/);
+    });
+  }
 });
 
 describe("a long generation", () => {
