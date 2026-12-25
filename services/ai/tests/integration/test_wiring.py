@@ -16,6 +16,8 @@ from app.core.config import create_access_token
 from app.db.models import UserRole
 from tests.conftest import make_course_with_lessons, make_user
 
+pytestmark = pytest.mark.usefixtures("documents_exist")
+
 
 def _auth(user_id: str) -> dict:
     token = create_access_token(user_id, "u@test.com", "instructor")

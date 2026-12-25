@@ -8,8 +8,12 @@ from datetime import datetime, timedelta
 from threading import Lock
 from typing import Callable, Dict, Optional, Tuple
 
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from app.core.redis_client import connect_at_startup
 
 logger = logging.getLogger(__name__)
 
@@ -142,10 +146,7 @@ class AccountLockoutManager:
             )
             return
         try:
-            import redis as _redis_module
-            client = _redis_module.Redis.from_url(redis_url, decode_responses=True)
-            client.ping()
-            self._redis = client
+            self._redis = connect_at_startup(redis_url)
             logger.info("AccountLockoutManager: Redis backend connected")
         except Exception as exc:
             logger.warning(
@@ -269,18 +270,41 @@ lockout_manager = AccountLockoutManager()
 # Body Size Limit Middleware
 # =============================================================================
 
-class MaxBodySizeMiddleware(BaseHTTPMiddleware):
-    """Reject requests whose declared Content-Length exceeds the limit before reading the body."""
+class MaxBodySizeMiddleware:
+    """Reject requests whose body exceeds the limit, declared or not.
+
+    FastAPI reads the whole body before the login dependency runs, so a body
+    without a Content-Length is counted while it arrives.
+    """
 
     _MAX_BODY_BYTES = 52 * 1024 * 1024  # 52 MB — covers 50 MB file + multipart envelope
 
-    async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > self._MAX_BODY_BYTES:
-            return Response(
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        content_length = Headers(scope=scope).get("content-length", "")
+        if content_length.isdigit() and int(content_length) > self._MAX_BODY_BYTES:
+            response = Response(
                 content='{"detail": "Request body exceeds the 50 MB size limit."}',
                 status_code=413,
                 media_type="application/json",
             )
-        response: Response = await call_next(request)
-        return response
+            await response(scope, receive, send)
+            return
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self._MAX_BODY_BYTES:
+                raise HTTPException(413, "Request body exceeds the 50 MB size limit.")
+            return message
+
+        await self.app(scope, limited_receive, send)

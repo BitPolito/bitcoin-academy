@@ -12,15 +12,16 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.core.config import create_access_token
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
+
+pytestmark = pytest.mark.usefixtures("documents_exist")
 
 
 @pytest.fixture(autouse=True)
-def isolate_query_expansion_and_dense_fallback(monkeypatch):
-    # QVAC is mocked below; keep expansion and fallback independent of local services.
+def isolate_query_expansion(monkeypatch):
+    # QVAC is mocked below; keep expansion independent of local services.
     monkeypatch.setattr("app.rag.query_rewriter._HYDE_ENABLED", False)
     monkeypatch.setattr("app.rag.query_rewriter._REWRITE_ENABLED", False)
-    monkeypatch.setattr("app.rag.retriever._chroma_retrieve", lambda *args: [])
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +107,7 @@ def test_study_rejects_invalid_token(client, db):
 def test_study_rejects_missing_action(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/study",
         json={"query": "What is Bitcoin?"},
@@ -118,6 +120,7 @@ def test_study_rejects_missing_action(client, db):
 def test_study_rejects_invalid_action(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/study",
         json={"action": "not_a_real_action", "query": "What is Bitcoin?"},
@@ -130,6 +133,7 @@ def test_study_rejects_invalid_action(client, db):
 def test_study_rejects_empty_query(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/study",
         json={"action": "explain", "query": ""},
@@ -148,6 +152,7 @@ def test_study_action_echoed_in_response(client, db, action):
     """action field in the response must match the requested action."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -169,6 +174,7 @@ def test_study_dispatches_with_correct_workspace(client, db):
     """QVAC must be called with workspace == course_id."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock_post = AsyncMock(return_value=_qvac_empty())
     with patch("app.services.study_service._qvac_client.post", mock_post):
@@ -186,6 +192,7 @@ def test_study_dispatches_with_correct_workspace(client, db):
 def test_study_dispatches_with_correct_question(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock_post = AsyncMock(return_value=_qvac_empty())
     with patch("app.services.study_service._qvac_client.post", mock_post):
@@ -207,6 +214,7 @@ def test_study_uses_the_hybrid_pipeline_candidate_pool(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     mock_post = AsyncMock(return_value=_qvac_with_sources())
     with patch("app.services.study_service._qvac_client.post", mock_post):
@@ -227,6 +235,7 @@ def test_study_retrieve_action_skips_generation(client, db):
     """retrieve action is retrieve-only: no LLM call, answer comes from passages."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -251,6 +260,7 @@ def test_study_retrieve_action_skips_generation(client, db):
 def test_study_returns_citations_on_hit(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -259,7 +269,7 @@ def test_study_returns_citations_on_hit(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "How does consensus work?"),
+            json=_study_payload("retrieve", "How does consensus work?"),
             headers=_auth(user.id),
         )
 
@@ -274,6 +284,7 @@ def test_study_citation_schema(client, db):
     """Each citation must have the expected fields with correct types."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -282,11 +293,15 @@ def test_study_citation_schema(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "Explain mining."),
+            json=_study_payload("retrieve", "Explain mining."),
             headers=_auth(user.id),
         )
 
-    citation = resp.json()["citations"][0]
+    citations = resp.json()["citations"]
+    assert {c["snippet"]: c["chunk_id"] for c in citations} == {
+        "Bitcoin uses proof-of-work.": "c1", "Miners compete to find a valid hash.": "c2",
+    }
+    citation = citations[0]
     assert isinstance(citation["snippet"], str) and citation["snippet"]
     assert isinstance(citation["score"], float)
     assert "label" in citation
@@ -296,9 +311,27 @@ def test_study_citation_schema(client, db):
 
 
 @pytest.mark.integration
+def test_study_serves_an_answer_cached_before_citations_named_their_passage(client, db):
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
+    cached = {"answer": "Cached.", "citations": [{"snippet": "s", "score": 0.9, "doc_id": "doc-abc", "page": 3}]}
+
+    with patch("app.services.cache_service.get_cached", return_value=cached):
+        resp = client.post(
+            f"/api/courses/{course.id}/study", json=_study_payload(), headers=_auth(user.id),
+        )
+
+    assert resp.status_code == 200
+    citation = resp.json()["citations"][0]
+    assert (citation["doc_id"], citation["page"], citation["chunk_id"]) == ("doc-abc", 3, "")
+
+
+@pytest.mark.integration
 def test_study_citation_scores_preserved(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -307,7 +340,7 @@ def test_study_citation_scores_preserved(client, db):
     ):
         resp = client.post(
             f"/api/courses/{course.id}/study",
-            json=_study_payload("explain", "Explain proof-of-work."),
+            json=_study_payload("retrieve", "Explain proof-of-work."),
             headers=_auth(user.id),
         )
 
@@ -320,6 +353,7 @@ def test_study_citation_scores_preserved(client, db):
 def test_study_no_citations_when_empty_corpus(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -348,6 +382,7 @@ def test_study_qvac_down_returns_503(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -369,6 +404,7 @@ def test_study_qvac_down_is_not_an_empty_result(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -393,6 +429,7 @@ def test_study_qvac_down_message_is_actionable(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -414,6 +451,7 @@ def test_study_qvac_timeout_is_reported_separately(client, db):
 
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -438,6 +476,7 @@ def test_study_qvac_timeout_is_reported_separately(client, db):
 def test_study_response_has_required_fields(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -468,6 +507,7 @@ def test_study_rag_only_skips_generation(client, db):
     """rag_only=true must never call _generate regardless of action."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -493,6 +533,7 @@ def test_study_rag_only_returns_200_for_all_actions(client, db, action):
     """Every action must succeed in rag_only mode even without an LLM."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -513,6 +554,7 @@ def test_study_rag_only_answer_contains_retrieved_passages(client, db):
     """Answer in rag_only mode must be the raw context block, not a generated string."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     with patch(
         "app.services.study_service._qvac_client.post",
@@ -535,6 +577,7 @@ def test_study_rag_only_defaults_to_false(client, db):
     """Omitting rag_only must behave identically to rag_only=false."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
 
     qvac_resp = _qvac_empty()
     with patch(
@@ -551,3 +594,18 @@ def test_study_rag_only_defaults_to_false(client, db):
 
     # With no sources, generation is still attempted (rag_only defaulted to False)
     assert resp.status_code == 200
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["study", "study/stream"])
+@pytest.mark.parametrize("query", ["     ", " a  "])
+def test_study_refuses_a_query_without_enough_text(client, db, path, query):
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
+
+    resp = client.post(
+        f"/api/courses/{course.id}/{path}", json=_study_payload(query=query), headers=_auth(user.id)
+    )
+
+    assert resp.status_code == 422

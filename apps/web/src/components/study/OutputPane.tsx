@@ -2,13 +2,13 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { useToast } from '@/components/ui/Toast';
 import { sendChatMessageStream, submitFeedback, type Citation, type HistoryEntry } from '@/lib/services/chat';
 import { sendStudyAction, sendStudyActionStream } from '@/lib/services/study';
+import { ApiError } from '@/lib/api';
 import type { ApiCitationOut, ApiStudyResponse, StudyAction } from '@/lib/api/types';
 import type { Lesson } from '@/lib/services/courses';
+import { Markdown } from './Markdown';
 import { StudyActionBar } from './StudyActionBar';
 import { StudyOutput } from './StudyOutput';
 
@@ -19,6 +19,10 @@ interface ChatMessage {
   content: string;
   citations?: Citation[];
   showSources?: boolean;
+  /** The study action that a user message asked for, or that failed with this answer. */
+  request?: { action: StudyAction; query: string };
+  /** An answer in progress, or one that failed and can be asked again. */
+  state?: 'pending' | 'failed';
 }
 
 interface ActionMessage {
@@ -71,6 +75,7 @@ const STREAMING_ACTIONS = new Set<StudyAction>([
 
 interface OutputPaneProps {
   courseId: string;
+  userId?: string;
   accessToken?: string;
   selectedLesson?: Lesson | null;
   hasIndexedDocs?: boolean;
@@ -88,11 +93,11 @@ function ScoreBar({ score, rerank }: { score: number; rerank?: number }) {
       <div className="flex-1 h-3 b-thin relative overflow-hidden">
         <div
           className="absolute inset-y-0 left-0 h-full opacity-30"
-          style={{ width: `${score * 100}%`, background: '#001CE0' }}
+          style={{ width: `${score * 100}%`, background: 'currentColor' }}
         />
         <div
           className="absolute inset-y-0 left-0 h-full"
-          style={{ width: `${r * 100}%`, background: '#001CE0' }}
+          style={{ width: `${r * 100}%`, background: 'currentColor' }}
         />
       </div>
       <span className="font-mono text-[10px] opacity-70 w-10 text-right tabular-nums">
@@ -107,7 +112,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
   const byDoc: Record<string, { label: string; count: number }> = {};
   citations.forEach((c) => {
     const key = c.doc_id || 'unknown';
-    if (!byDoc[key]) byDoc[key] = { label: c.label || c.doc_id || 'Unknown', count: 0 };
+    if (!byDoc[key]) byDoc[key] = { label: c.label || 'Unknown', count: 0 };
     byDoc[key].count++;
   });
   const total = citations.length || 1;
@@ -126,7 +131,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
               <div className="flex items-center gap-3 mb-1.5">
                 <span className="font-mono text-[10px] opacity-70 w-5">[{i + 1}]</span>
                 <span className="text-[12.5px] font-medium truncate flex-1">
-                  {ev.label || ev.doc_id || 'Source'}
+                  {ev.label || 'Source'}
                 </span>
                 {ev.section && (
                   <span className="chip text-[10px]" style={{ border: '1px solid currentColor' }}>
@@ -164,7 +169,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
               <span>
                 <span
                   className="inline-block w-2.5 h-2.5 align-middle mr-1"
-                  style={{ background: '#001CE0' }}
+                  style={{ background: 'currentColor' }}
                 />
                 retrieval score
               </span>
@@ -184,7 +189,7 @@ function EvidenceDrawer({ citations }: { citations: ApiCitationOut[] }) {
                     <span className="opacity-70 tabular-nums ml-2">{s.pct}%</span>
                   </div>
                   <div className="h-1.5 b-thin overflow-hidden">
-                    <div className="h-full" style={{ width: `${s.pct}%`, background: '#001CE0' }} />
+                    <div className="h-full" style={{ width: `${s.pct}%`, background: 'currentColor' }} />
                   </div>
                 </li>
               ))}
@@ -206,7 +211,6 @@ function InspectDrawer({ msg }: { msg: ActionMessage }) {
       `query_length: ${query.length} chars`,
       `retrieval_used: ${result.retrieval_used}`,
       `chunks_found: ${result.citations.length}`,
-      `generation: ${result.citations.length > 0 ? 'ran' : 'fallback'}`,
       `output_length: ${result.answer.length} chars`,
       durationMs != null ? `duration: ${durationMs}ms` : '(duration not tracked)',
     ],
@@ -214,7 +218,7 @@ function InspectDrawer({ msg }: { msg: ActionMessage }) {
       '{',
       `  "action": "${action}",`,
       `  "k": ${result.citations.length},`,
-      `  "sources": [${[...new Set(result.citations.map((c) => c.doc_id || 'unknown'))].map((d) => `"${d}"`).join(', ')}],`,
+      `  "sources": [${[...new Set(result.citations.map((c) => c.label || 'unknown'))].map((d) => `"${d}"`).join(', ')}],`,
       `  "avg_score": ${result.citations.length ? (result.citations.reduce((s, c) => s + c.score, 0) / result.citations.length).toFixed(3) : 0}`,
       '}',
     ],
@@ -229,7 +233,7 @@ function InspectDrawer({ msg }: { msg: ActionMessage }) {
   return (
     <div className="b-thin rounded-lg bg-white dark:bg-blue-dark/20 p-4 mt-2">
       <div className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70 mb-3">
-        Inspect · debug · MVP-only
+        Inspect · debug
       </div>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {Object.entries(lines).map(([title, content]) => (
@@ -257,33 +261,80 @@ const NEXT_ACTIONS: Array<{ action: StudyAction; glyph: string; label: string }>
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-const STORAGE_PREFIX = 'study:';
+/** One history for each user: people share computers. Without a user nothing is stored. */
+function storageKey(userId: string, courseId: string): string {
+  return `study:${userId}:${courseId}`;
+}
+
 const STORAGE_MAX_MESSAGES = 20;
 
-function loadStoredMessages(courseId: string): Message[] {
+// Limits of HistoryEntry and ChatRequest in chat_api.py: the API refuses a longer history.
+const MAX_HISTORY_ENTRIES = 10;
+const MAX_HISTORY_CHARS = 2000;
+
+/** The page was closed or reloaded before these answers were complete: say so. */
+function markInterrupted(messages: Message[]): Message[] {
+  // An answer can come after other messages: the student can ask while an action streams.
+  const unanswered: ChatMessage[] = []; // the latest first
+  for (const m of messages) {
+    if (m.role === 'user' && m.request) unanswered.unshift(m);
+    const answered = m.role === 'action-result' ? m : m.role === 'assistant' ? m.request : undefined;
+    if (!answered) continue;
+    const i = unanswered.findIndex(
+      ({ request }) => request?.action === answered.action && request.query === answered.query,
+    );
+    if (i >= 0) unanswered.splice(i, 1);
+  }
+  return messages.flatMap((m, i): Message[] => {
+    if (m.role === 'assistant' && m.state === 'pending') return [failedAnswer(m, INTERRUPTED)];
+    if (m.role !== 'user') return [m];
+    const isCut = unanswered.includes(m) || i === messages.length - 1;
+    return isCut
+      ? [m, { role: 'assistant', content: INTERRUPTED, state: 'failed', request: m.request }]
+      : [m];
+  });
+}
+
+const INTERRUPTED = '⚠ Answer interrupted. Please retry.';
+
+/** Keeps the part of the answer that arrived. */
+function failedAnswer(message: ChatMessage, notice: string): ChatMessage {
+  return {
+    ...message,
+    content: (message.content ? message.content + '\n\n' : '') + notice,
+    state: 'failed',
+  };
+}
+
+function loadStoredMessages(userId: string | undefined, courseId: string): Message[] {
+  if (!userId) return [];
   try {
-    const raw = localStorage.getItem(`${STORAGE_PREFIX}${courseId}`);
-    return raw ? (JSON.parse(raw) as Message[]) : [];
+    localStorage.removeItem(`study:${courseId}`); // saved by older versions, for nobody in particular
+    const raw = localStorage.getItem(storageKey(userId, courseId));
+    return raw ? markInterrupted(JSON.parse(raw) as Message[]) : [];
   } catch {
     return [];
   }
 }
 
-function saveMessages(courseId: string, msgs: Message[]) {
+function saveMessages(userId: string, courseId: string, msgs: Message[]) {
   try {
     // Exclude in-flight streaming messages — they have no `result` field and would
     // crash on restore if any code path accesses msg.result.
     const toSave = msgs
       .filter((m) => m.role !== 'action-streaming')
       .slice(-STORAGE_MAX_MESSAGES);
-    localStorage.setItem(`${STORAGE_PREFIX}${courseId}`, JSON.stringify(toSave));
+    localStorage.setItem(storageKey(userId, courseId), JSON.stringify(toSave));
   } catch {
     /* storage unavailable */
   }
 }
 
+const isRateLimit = (err: unknown) => err instanceof ApiError && err.status === 429;
+
 export function OutputPane({
   courseId,
+  userId,
   accessToken,
   selectedLesson,
   hasIndexedDocs = true,
@@ -291,8 +342,8 @@ export function OutputPane({
   initialAction = null,
   onActionResult,
 }: OutputPaneProps) {
-  const [messages, setMessages] = useState<Message[]>(() => loadStoredMessages(courseId));
-  const [sessionRestored, setSessionRestored] = useState(() => loadStoredMessages(courseId).length > 0);
+  const [messages, setMessages] = useState<Message[]>(() => loadStoredMessages(userId, courseId));
+  const [sessionRestored, setSessionRestored] = useState(() => loadStoredMessages(userId, courseId).length > 0);
   const [input, setInput] = useState(initialQuery);
   const [loading, setLoading] = useState(false);
   const [activeAction, setActiveAction] = useState<StudyAction | null>(null);
@@ -301,23 +352,44 @@ export function OutputPane({
   const [ragOnly, setRagOnly] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState<Set<number>>(new Set());
   const bottomRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const didAutoFireRef = useRef(false);
   const sessionIdRef = useRef<string>(typeof crypto !== 'undefined' ? crypto.randomUUID() : Math.random().toString(36));
   // Captures the index of the in-flight assistant message inside the functional
   // setMessages updater so it stays correct across React's concurrent-mode batching.
   const assistantIdxRef = useRef(-1);
-  const [retryQuestion, setRetryQuestion] = useState<string | null>(null);
-  const [retryAction, setRetryAction] = useState<{ action: StudyAction; query: string } | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const { showToast } = useToast();
 
+  // Aborted when the reader leaves this page, so the model stops answering.
+  const leftRef = useRef<AbortController | null>(null);
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const left = new AbortController();
+    leftRef.current = left;
+    return () => left.abort();
+  }, []);
+
+  // The text that arrives moves the thread only: moving the pane would take the question field
+  // away from a reader who is typing.
+  useEffect(() => {
+    const thread = bottomRef.current?.parentElement;
+    if (thread && messages.length > 0) thread.scrollTop = thread.scrollHeight;
   }, [messages, loading]);
 
   useEffect(() => {
-    if (messages.length > 0) saveMessages(courseId, messages);
-  }, [courseId, messages]);
+    // 'end' leaves the page around the pane where it is.
+    if (messages.length > 0) bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length]);
+
+  // On a short screen the open drawer starts below the part of the pane on the screen.
+  useEffect(() => {
+    if (showEvidence || showInspect)
+      drawerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [showEvidence, showInspect]);
+
+  useEffect(() => {
+    if (userId && messages.length > 0) saveMessages(userId, courseId, messages);
+  }, [userId, courseId, messages]);
 
   // Last action result for drawers
   const lastActionResult = [...messages]
@@ -328,25 +400,31 @@ export function OutputPane({
   // trimFailedPair: slice the last 2 messages (failed user + assistant) before appending.
   async function executeSend(question: string, opts?: { trimFailedPair?: boolean }) {
     const trimFailedPair = opts?.trimFailedPair ?? false;
+    const signal = leftRef.current?.signal;
 
-    // Build history from current messages (exclude the failed pair when retrying).
-    const baseMessages = trimFailedPair ? messages.slice(0, -2) : messages;
+    // Build history from current messages, without failed answers and their questions.
+    const isFailed = (m?: Message) => m?.role === 'assistant' && m.state === 'failed';
+    const baseMessages = messages.filter((m, i) => !isFailed(m) && !(m.role === 'user' && isFailed(messages[i + 1])));
     const history: HistoryEntry[] = baseMessages
       .filter((m): m is ChatMessage => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+      .map((m) => ({
+        role: m.role as 'user' | 'assistant',
+        content: m.content.slice(0, MAX_HISTORY_CHARS),
+      }))
+      .slice(-MAX_HISTORY_ENTRIES);
 
     setLoading(true);
     setActiveAction(null);
-    setRetryQuestion(null);
-    setRetryAction(null);
     setSessionRestored(false);
+    setShowEvidence(false);
+    setShowInspect(false);
 
     // Add user + empty assistant messages atomically; capture assistant index inside
     // the updater to avoid stale closure values in concurrent-mode React (A6).
     setMessages((prev) => {
       const base = trimFailedPair ? prev.slice(0, -2) : prev;
       assistantIdxRef.current = base.length + 1;
-      return [...base, { role: 'user', content: question }, { role: 'assistant', content: '' }];
+      return [...base, { role: 'user', content: question }, { role: 'assistant', content: '', state: 'pending' }];
     });
 
     try {
@@ -371,25 +449,29 @@ export function OutputPane({
         },
         accessToken,
         history,
+        signal,
+      );
+      setMessages((prev) =>
+        prev.map((m, mi) =>
+          mi === assistantIdxRef.current && m.role === 'assistant'
+            ? m.content.trim()
+              ? { ...m, state: undefined }
+              : failedAnswer(m, '⚠ No response received.')
+            : m
+        )
       );
     } catch (err) {
+      if (signal?.aborted) return;
       const errMsg = err instanceof Error ? err.message : '';
-      const is429 = errMsg.includes('Troppe richieste');
       // Append error notice after any tokens already streamed (A9).
       setMessages((prev) =>
         prev.map((m, mi) =>
           mi === assistantIdxRef.current && m.role === 'assistant'
-            ? {
-                ...m,
-                content:
-                  (m.content ? m.content + '\n\n' : '') +
-                  (errMsg ? `⚠ ${errMsg}` : '⚠ Could not complete response.'),
-              }
+            ? failedAnswer(m, `⚠ ${errMsg || 'Could not complete response.'}`)
             : m
         )
       );
-      showToast(is429 ? 'Troppe richieste — riprova tra qualche secondo.' : 'Connection lost — try again.', 'warn');
-      setRetryQuestion(question);
+      showToast(errMsg || 'Could not complete response.', 'warn');
     } finally {
       setLoading(false);
     }
@@ -403,24 +485,25 @@ export function OutputPane({
   }
 
   function handleRetry() {
-    if (loading) return;
-    if (retryAction) {
-      void handleAction(retryAction.action, retryAction.query);
-      return;
-    }
-    if (!retryQuestion || loading) return;
-    executeSend(retryQuestion, { trimFailedPair: true });
+    const [question, failed] = messages.slice(-2);
+    if (loading || failed?.role !== 'assistant') return;
+    if (failed.request) void handleAction(failed.request.action, failed.request.query);
+    else if (question.role === 'user') void executeSend(question.content, { trimFailedPair: true });
   }
 
   async function handleAction(action: StudyAction, queryOverride?: string) {
     const query = queryOverride || input.trim() || selectedLesson?.title || 'this course material';
     setLoading(true);
     setActiveAction(action);
-    setRetryQuestion(null);
-    setRetryAction(null);
     setSessionRestored(false);
-    setMessages((prev) => [...prev, { role: 'user', content: `[${action}] ${query}` }]);
+    setShowEvidence(false);
+    setShowInspect(false);
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', content: `[${action}] ${query}`, request: { action, query } },
+    ]);
     const t0 = Date.now();
+    const signal = leftRef.current?.signal;
 
     // Streaming path: every action except RETRIEVE (see STREAMING_ACTIONS).
     // Loading spinner stays until first token; then replaced by progressive streaming message.
@@ -453,15 +536,16 @@ export function OutputPane({
           },
           accessToken,
           ragOnly,
+          signal,
         );
       } catch (err) {
+        if (signal?.aborted) return;
         const msg = err instanceof Error ? err.message : 'Study action failed.';
-        if (msg.includes('Troppe richieste')) showToast('Troppe richieste — riprova tra qualche secondo.', 'warn');
+        if (isRateLimit(err)) showToast(msg, 'warn');
         setMessages((prev) => [
           ...(answer ? replaceLastStreaming(prev, (m) => ({ ...m, interrupted: true })) : prev),
-          { role: 'assistant', content: `Error: ${msg}` },
+          { role: 'assistant', content: `Error: ${msg}`, state: 'failed', request: { action, query } },
         ]);
-        setRetryAction({ action, query });
         setLoading(false);
         setActiveAction(null);
         return;
@@ -470,7 +554,10 @@ export function OutputPane({
       const durationMs = Date.now() - t0;
 
       if (!answer) {
-        setMessages((prev) => [...prev, { role: 'assistant', content: 'No response received.' }]);
+        setMessages((prev) => [
+          ...prev,
+          { role: 'assistant', content: 'No response received.', state: 'failed', request: { action, query } },
+        ]);
         setLoading(false);
         setActiveAction(null);
         return;
@@ -486,7 +573,6 @@ export function OutputPane({
       const resultMessage: ActionMessage = { role: 'action-result', action, query, result: finalResult, durationMs };
       setMessages((prev) => replaceLastStreaming(prev, () => resultMessage));
 
-      if (streamingCitations.length > 0) setShowEvidence(true);
       // Notify parent (lesson progress, analytics) — same contract as buffered path.
       onActionResult?.(finalResult, selectedLesson ?? null);
       setLoading(false);
@@ -502,16 +588,13 @@ export function OutputPane({
         ...prev,
         { role: 'action-result', action, query, result, durationMs },
       ]);
-      if (result.citations.length > 0) setShowEvidence(true);
       onActionResult?.(result, selectedLesson ?? null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Study action failed.';
-      if (err instanceof Error && msg.includes('Troppe richieste')) {
-        showToast('Troppe richieste — riprova tra qualche secondo.', 'warn');
-      }
+      if (isRateLimit(err)) showToast(msg, 'warn');
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: `Error: ${msg}` },
+        { role: 'assistant', content: `Error: ${msg}`, state: 'failed', request: { action, query } },
       ]);
     } finally {
       setLoading(false);
@@ -529,8 +612,14 @@ export function OutputPane({
       !accessToken
     )
       return;
-    didAutoFireRef.current = true;
-    handleAction(initialAction, initialQuery);
+    // Deferred: StrictMode unmounts once right after mounting, which would abort it.
+    const start = setTimeout(() => {
+      didAutoFireRef.current = true;
+      // Once only: a reload or "Back" must not find the action in the address again.
+      window.history.replaceState(null, '', window.location.pathname);
+      handleAction(initialAction, initialQuery);
+    });
+    return () => clearTimeout(start);
     // handleAction is recreated each render — intentionally not listed to avoid loops.
     // This effect re-evaluates only when auth/docs status changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -550,21 +639,23 @@ export function OutputPane({
   const evidenceCitations = lastActionResult?.result?.citations ?? [];
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-blue-dark/30">
+    // On a short screen the thread keeps its minimum height and the pane scrolls under its header
+    // and its question field. On a very short one, as with a large zoom, these scroll too.
+    <div className="h-full flex flex-col overflow-y-auto tall:scroll-pt-16 tall:scroll-pb-40 ws-scroll bg-white dark:bg-blue-dark">
       {/* Header */}
-      <div className="flex-shrink-0 px-5 py-3 b-thin-b flex items-center gap-3">
+      <div className="tall:sticky top-0 z-10 bg-white dark:bg-blue-dark flex-shrink-0 px-5 py-3 b-thin-b flex items-center gap-3">
         <span className="mono text-[10px] tracking-[0.22em] uppercase opacity-70">AI Tutor</span>
         {selectedLesson && (
           <span className="font-medium text-sm truncate">{selectedLesson.title}</span>
         )}
         {lastActionResult && (
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex flex-shrink-0 items-center gap-1">
             <button
               onClick={() => {
                 setShowEvidence((v) => !v);
                 setShowInspect(false);
               }}
-              className={`font-mono text-[10px] tracking-[0.18em] uppercase px-2.5 h-7 rounded-md transition-all ${
+              className={`font-mono text-[10px] tracking-[0.18em] uppercase whitespace-nowrap px-2.5 h-7 rounded-md transition-all ${
                 showEvidence
                   ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                   : 'b-thin hover:bg-blue-dark/5'
@@ -577,7 +668,7 @@ export function OutputPane({
                 setShowInspect((v) => !v);
                 setShowEvidence(false);
               }}
-              className={`font-mono text-[10px] tracking-[0.18em] uppercase px-2.5 h-7 rounded-md transition-all ${
+              className={`font-mono text-[10px] tracking-[0.18em] uppercase whitespace-nowrap px-2.5 h-7 rounded-md transition-all ${
                 showInspect
                   ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                   : 'b-thin hover:bg-blue-dark/5'
@@ -598,20 +689,20 @@ export function OutputPane({
       />
 
       {/* Message thread */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 ws-scroll">
+      <div className="flex-1 min-h-64 overflow-y-auto p-4 space-y-4 ws-scroll">
         {/* Session restored banner */}
         {sessionRestored && messages.length > 0 && (
           <div className="flex items-center gap-3 b-thin rounded-md px-3 py-2 font-mono text-[11px] opacity-70">
-            <span>Sessione precedente ripristinata</span>
+            <span>Previous session restored</span>
             <button
               onClick={() => {
                 setMessages([]);
                 setSessionRestored(false);
-                localStorage.removeItem(`${STORAGE_PREFIX}${courseId}`);
+                if (userId) localStorage.removeItem(storageKey(userId, courseId));
               }}
               className="ml-auto underline hover:opacity-100"
             >
-              Ricomincia da zero
+              Start over
             </button>
           </div>
         )}
@@ -636,7 +727,7 @@ export function OutputPane({
             <div className="text-center max-w-xs">
               <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
               <p className="font-mono text-[11px] opacity-60 leading-relaxed mb-4">
-                Scrivi un argomento qui sotto e scegli un&apos;azione di studio — o fai una domanda libera.
+                Type a topic below and pick a study action, or ask any question.
               </p>
               <div className="flex flex-wrap justify-center gap-2">
                 {(['summarize', 'explain', 'quiz'] as const).map((a) => (
@@ -678,7 +769,7 @@ export function OutputPane({
                   )
                 ) : (
                   <div className="b-thin rounded-lg p-4">
-                    <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown></div>
+                    <Markdown>{msg.content}</Markdown>
                   </div>
                 )}
               </div>
@@ -703,7 +794,7 @@ export function OutputPane({
                       });
                     }}
                     className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm flex-shrink-0"
-                    title="Copia risposta"
+                    title="Copy answer"
                   >
                     {copiedIdx === i ? '✓' : '⎘'}
                   </button>
@@ -747,12 +838,15 @@ export function OutputPane({
               <div
                 className={`max-w-[85%] rounded-lg px-4 py-3 ${
                   msg.role === 'user'
-                    ? 'bg-blue-dark text-white'
+                    ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                     : 'b-thin bg-white dark:bg-blue-dark/40'
                 }`}
               >
-                {/* Chat renders as plain text — the LLM system prompt requests no Markdown. */}
-                <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                {msg.role === 'assistant' ? (
+                  <Markdown>{msg.content}</Markdown>
+                ) : (
+                  <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                )}
                 {msg.role === 'assistant' && msg.citations && msg.citations.length > 0 && (
                   <div className="mt-2">
                     <button
@@ -832,13 +926,13 @@ export function OutputPane({
                         });
                       }}
                       className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm"
-                      title="Copia risposta"
+                      title="Copy answer"
                     >
                       {copiedIdx === i ? '✓' : '⎘'}
                     </button>
                   </div>
                 )}
-                {msg.role === 'assistant' && (retryQuestion !== null || retryAction !== null) && isLast && (
+                {msg.role === 'assistant' && msg.state === 'failed' && isLast && (
                   <div className="mt-2 pt-2 b-thin-t">
                     <button
                       onClick={handleRetry}
@@ -862,7 +956,7 @@ export function OutputPane({
               </p>
               <div
                 className="h-1.5 rounded bar-stripes"
-                style={{ background: '#001CE0', opacity: 0.6 }}
+                style={{ background: 'currentColor', opacity: 0.6 }}
               />
               <div className="h-2 rounded bg-blue-dark/10 animate-pulse w-4/5 mt-1" />
               <div className="h-2 rounded bg-blue-dark/10 animate-pulse w-3/5" />
@@ -875,18 +969,24 @@ export function OutputPane({
 
       {/* Evidence / Inspect drawers */}
       {showEvidence && evidenceCitations.length > 0 && (
-        <div className="flex-shrink-0 b-thin-t p-4 max-h-80 overflow-y-auto ws-scroll">
+        <div
+          ref={drawerRef}
+          className="flex-shrink-0 b-thin-t p-4 max-h-[min(20rem,40dvh)] overflow-y-auto ws-scroll"
+        >
           <EvidenceDrawer citations={evidenceCitations} />
         </div>
       )}
       {showInspect && lastActionResult && (
-        <div className="flex-shrink-0 b-thin-t p-4 max-h-64 overflow-y-auto ws-scroll">
+        <div
+          ref={drawerRef}
+          className="flex-shrink-0 b-thin-t p-4 max-h-[min(16rem,40dvh)] overflow-y-auto ws-scroll"
+        >
           <InspectDrawer msg={lastActionResult} />
         </div>
       )}
 
       {/* Input area */}
-      <div className="flex-shrink-0 b-thin-t p-4">
+      <div className="tall:sticky bottom-0 z-10 bg-white dark:bg-blue-dark flex-shrink-0 b-thin-t p-4">
         {/* Scope chips */}
         <div className="flex items-center gap-2 mb-2">
           <span className="chip text-[10px]" style={{ border: '1px solid currentColor' }}>
@@ -905,7 +1005,7 @@ export function OutputPane({
             ⌖ RAG only
           </button>
           {lastActionResult && (
-            <span className="ml-auto font-mono text-[10px] opacity-50">
+            <span className="hidden sm:inline ml-auto font-mono text-[10px] opacity-50">
               {lastActionResult.result.citations.length} sources ·{' '}
               {lastActionResult.durationMs != null ? `${lastActionResult.durationMs}ms` : 'done'}
             </span>
@@ -943,7 +1043,7 @@ export function OutputPane({
             </svg>
           </button>
         </div>
-        <p className="mt-1.5 font-mono text-[10px] opacity-50">
+        <p className="hidden lg:block mt-1.5 font-mono text-[10px] opacity-50">
           Enter to send · Shift+Enter for new line
         </p>
       </div>

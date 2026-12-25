@@ -9,9 +9,11 @@ import {
   COURSES_PAGE_SIZE,
   type Course,
 } from '@/lib/services/courses';
+import { enrolInCourse } from '@/lib/services/enrolment';
 import { getDocumentListRows } from '@/lib/api/documents';
 import { CourseCard } from '@/components/courses/CourseCard';
 import { CreateCourseModal } from '@/components/courses/CreateCourseModal';
+import { useToast } from '@/components/ui/Toast';
 
 type Filter = 'all';
 
@@ -22,7 +24,8 @@ interface DocStats {
   error: number;
 }
 
-async function loadDocumentStats(data: Course[], token?: string) {
+async function loadDocumentStats(courses: Course[], token?: string) {
+  const data = courses.filter((course) => course.can_read !== false);
   const docsResults = await Promise.allSettled(
     data.map((course) => getDocumentListRows(String(course.id), token))
   );
@@ -50,7 +53,9 @@ async function loadDocumentStats(data: Course[], token?: string) {
 
 export default function CoursesPage() {
   const { data: session, status } = useSession();
+  const token = session?.user?.accessToken;
   const router = useRouter();
+  const { showToast } = useToast();
   const [courses, setCourses] = useState<Course[]>([]);
   const [docStats, setDocStats] = useState<Record<string | number, DocStats>>({});
   const [globalStats, setGlobalStats] = useState({ docs: 0, indexed: 0, processing: 0 });
@@ -60,6 +65,7 @@ export default function CoursesPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [enrollingId, setEnrollingId] = useState<Course['id'] | null>(null);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -79,8 +85,6 @@ export default function CoursesPage() {
     }
     if (status !== 'authenticated') return;
 
-    const token = session?.user?.accessToken;
-
     async function fetchAll() {
       try {
         const page = await getCoursesPage(undefined, COURSES_PAGE_SIZE, token);
@@ -96,13 +100,12 @@ export default function CoursesPage() {
       }
     }
     fetchAll();
-  }, [status, session, router]);
+  }, [status, token, router]);
 
   async function loadMoreCourses() {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const token = session?.user?.accessToken;
       const page = await getCoursesPage(nextCursor, COURSES_PAGE_SIZE, token);
       const { statsMap, totals } = await loadDocumentStats(page.items, token);
       setCourses((current) => [...current, ...page.items]);
@@ -113,15 +116,26 @@ export default function CoursesPage() {
         processing: current.processing + totals.processing,
       }));
       setNextCursor(page.next_cursor);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load more courses');
+    } catch {
+      showToast('Could not load more courses. Try again.', 'err');
     } finally {
       setLoadingMore(false);
     }
   }
 
+  async function handleEnrol(course: Course) {
+    setEnrollingId(course.id);
+    try {
+      await enrolInCourse(String(course.id), token);
+      router.push(`/courses/${course.id}`);
+    } catch {
+      showToast('Could not enrol. The course may no longer be open: reload the page.', 'err');
+      setEnrollingId(null);
+    }
+  }
+
   async function handleCreate(title: string, description?: string) {
-    const created = await createCourse(title, description, session?.user?.accessToken);
+    const created = await createCourse(title, description, token);
     setCourses((prev) => [...prev, created]);
     router.push(`/courses/${created.id}`);
   }
@@ -179,7 +193,7 @@ export default function CoursesPage() {
                 Local index · QVAC
               </span>
               <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-60">
-                v0.1 MVP
+                v1.0
               </span>
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -196,7 +210,6 @@ export default function CoursesPage() {
               <span className="font-mono text-[11px] opacity-70">
                 Local-first · all data on device
               </span>
-              <span className="font-mono text-[10px] tracking-[0.2em] uppercase">v0.1</span>
             </div>
           </div>
         </div>
@@ -213,7 +226,7 @@ export default function CoursesPage() {
       {error ? (
         <div
           className="b-hard rounded-lg p-6 text-center"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           <p className="text-sm">{error}</p>
           <button
@@ -226,14 +239,15 @@ export default function CoursesPage() {
       ) : courses.length === 0 ? (
         <div className="b-hard rounded-lg p-10 text-center bg-white dark:bg-blue-dark">
           <div className="mx-auto w-10 h-10 b-thin rounded-md mb-4 stripes" />
-          <div className="font-medium text-lg mb-1">Crea il tuo primo corso</div>
+          <div className="font-medium text-lg mb-1">Create your first course</div>
           <div className="opacity-70 text-sm mt-1 mb-6 max-w-xs mx-auto leading-relaxed">
-            Ogni corso è un workspace isolato. Carica slide, appunti e dispense — Academy indicizza
-            tutto e mantiene ogni risposta ancorata alla fonte.
+            Each course is an isolated workspace. Upload slides, notes and handouts: Academy indexes
+            them and ties every answer to its source. To follow a course of someone else, open the
+            link they gave you.
           </div>
           <div className="flex items-center justify-center gap-3">
             <button className="btn-primary" onClick={() => setShowCreate(true)}>
-              Crea il tuo primo corso →
+              Create your first course →
             </button>
             <span className="font-mono text-[11px] opacity-50">⌘N</span>
           </div>
@@ -241,7 +255,13 @@ export default function CoursesPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {courses.map((course) => (
-            <CourseCard key={course.id} course={course} stats={docStats[course.id] ?? null} />
+            <CourseCard
+              key={course.id}
+              course={course}
+              stats={docStats[course.id] ?? null}
+              onEnrol={course.can_read === false ? () => handleEnrol(course) : undefined}
+              enrolling={enrollingId === course.id}
+            />
           ))}
           {/* Create course card */}
           <button
@@ -274,7 +294,7 @@ function StatBox({ n, k, warn }: { n: string; k: string; warn?: boolean }) {
     <div className="b-thin rounded-md p-3">
       <div
         className={`text-2xl font-medium tnum ${warn ? '' : ''}`}
-        style={warn ? { color: '#a55a00' } : {}}
+        style={warn ? { color: 'var(--color-warn)' } : {}}
       >
         {n}
       </div>

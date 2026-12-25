@@ -64,3 +64,24 @@ def test_init_db_keeps_application_loggers_enabled(fresh_engine):
     init_db(fresh_engine)
 
     assert app_logger.disabled is False
+
+
+@pytest.mark.unit
+def test_the_setup_script_migrates_an_existing_database(tmp_path, monkeypatch):
+    """It used to record the last migration as applied without running it."""
+    from alembic import command
+    from alembic.config import Config
+
+    from app.core.config import settings
+    from app.db import init_db as setup
+
+    url = f"sqlite:///{tmp_path / 'existing.db'}"
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    command.upgrade(Config("alembic.ini"), "0010")
+    engine = create_engine(url)
+    assert "owner_id" not in {c["name"] for c in inspect(engine).get_columns("course")}
+
+    setup.init_db()
+
+    assert "owner_id" in {c["name"] for c in inspect(engine).get_columns("course")}
+    engine.dispose()

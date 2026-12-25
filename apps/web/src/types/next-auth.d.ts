@@ -13,11 +13,14 @@ declare module 'next-auth' {
       displayName?: string | null;
     };
     error?: string;
+    accessTokenExpires?: number;
   }
 
   interface User {
     accessToken?: string;
     refreshToken?: string;
+    /** Lifetime of the access token, in seconds. */
+    expiresIn?: number;
     role?: string;
     displayName?: string | null;
   }
@@ -30,6 +33,8 @@ declare module 'next-auth/jwt' {
     role?: string;
     displayName?: string | null;
     accessTokenExpires?: number;
+    /** In milliseconds. */
+    accessTokenLifetime?: number;
     error?: string;
   }
 }

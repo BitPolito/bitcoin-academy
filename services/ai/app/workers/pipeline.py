@@ -6,10 +6,12 @@ import json
 import logging
 import os
 import re
+import zipfile
 from collections import Counter
 from pathlib import Path
-from collections.abc import Iterable
-from typing import Any
+from collections.abc import Iterable, Iterator
+from threading import Lock
+from typing import IO, Any
 import httpx
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,12 @@ _SERVICES_AI = _HERE.parents[2]          # services/ai/
 UPLOADS_DIR = Path(os.getenv("UPLOADS_DIR", str(_SERVICES_AI / "uploads")))
 QVAC_INGEST_DIR = Path(os.getenv("QVAC_INGEST_DIR", str(_SERVICES_AI / "qvac_ingest")))
 SUPPORTED_EXTENSIONS = (".pdf", ".pptx", ".docx", ".md", ".txt")
+# Unpacked sizes. The parsers need up to 40 bytes of memory for each byte of XML,
+# and the worker has 1 GB. A 500-page book has less than 2 MB of XML.
+MAX_OFFICE_XML_BYTES = 10 * 1024 * 1024
+# Images are compressed already, so a file at the upload limit of 50 MB stays below this.
+MAX_OFFICE_BYTES = 100 * 1024 * 1024
+_DOCX_MAX_COLUMNS = 63  # of a table in Word
 NO_TEXT_ERROR = (
     "No searchable text was extracted from this document. Image-only or scanned PDFs "
     "are not supported (no OCR). Upload a PDF with selectable text."
@@ -45,20 +53,40 @@ _DEFAULT_NO_TEXT_ERROR = (
 _INSUFFICIENT_TEXT_ERROR_BY_EXT = {
     ".pptx": (
         "Text was extracted from this presentation, but each slide had too little text "
-        "to index (minimum {min_words} words per slide). Add more text or speaker notes."
+        "to index (minimum {min_words} words besides the title). Add more text or speaker notes."
     ),
     ".pdf": (
-        "Text was extracted from this PDF, but no section contained enough text to index "
-        "(minimum {min_words} words per block)."
+        "Text was extracted from this PDF, but it is only page numbers, symbols or figure "
+        "captions. Image-only or scanned PDFs are not supported (no OCR). Upload a PDF with "
+        "selectable text."
     ),
     ".docx": (
-        "Text was extracted from this Word document, but no section contained enough text "
-        "to index (minimum {min_words} words per block)."
+        "Text was extracted from this Word document, but it is only numbers, symbols or figure "
+        "captions. Upload a DOCX containing sentences."
     ),
 }
 _DEFAULT_INSUFFICIENT_TEXT_ERROR = (
-    "Text was extracted from this document, but no section contained enough text to index "
-    "(minimum {min_words} words per block)."
+    "Text was extracted from this document, but it is only numbers, symbols or figure "
+    "captions. Upload a file containing sentences."
+)
+
+
+UNREADABLE_FILE_ERROR = (
+    "This file could not be read. It may be damaged, incomplete or protected by a password. "
+    "Open it on your computer, remove any password, save it again and upload the new copy."
+)
+OFFICE_FILE_TOO_LARGE_ERROR = (
+    f"This file has too much content: more than {MAX_OFFICE_XML_BYTES >> 20} MB of text, "
+    f"formatting and SVG images, or {MAX_OFFICE_BYTES >> 20} MB in total, once unpacked. "
+    "Split it into smaller files and upload them one by one."
+)
+KEYWORD_INDEX_DAMAGED_ERROR = (
+    "The keyword index of this course is damaged, so this document could not be added. "
+    "Contact an administrator."
+)
+PROCESSING_FAILED_ERROR = (
+    "Something went wrong on our side while processing this document. "
+    "Retry it, and contact an administrator if it fails again."
 )
 
 
@@ -66,7 +94,7 @@ def _no_text_error_for_ext(ext: str, *, filtered_out: bool = False) -> str:
     key = ext.lower()
     if filtered_out:
         template = _INSUFFICIENT_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_INSUFFICIENT_TEXT_ERROR)
-        return template.format(min_words=_MIN_WORDS)
+        return template.format(min_words=_MIN_WORDS_SLIDE)
     return _NO_TEXT_ERROR_BY_EXT.get(key, _DEFAULT_NO_TEXT_ERROR)
 
 _SYNTHETIC_SLIDE_HEADING_RE = re.compile(r"^##\s+Slide\s+\d+$")
@@ -87,10 +115,10 @@ def _has_extracted_text(pages: list[dict], ext: str) -> bool:
             return True
     return False
 
-from app.db.models import CourseDocument, DocumentProcessingStage, DocumentStatus  # noqa: E402
+from app.db.models import ChunkParent, CourseDocument, DocumentProcessingStage, DocumentStatus  # noqa: E402
 from app.db.session import get_db_context                                           # noqa: E402
 from app.repositories import document_repo                                          # noqa: E402
-from app.services import qvac_router                                                # noqa: E402
+from app.services import cache_service, qvac_router                                 # noqa: E402
 
 # ---------------------------------------------------------------------------
 # sys.modules aliasing — dual-import guard
@@ -135,8 +163,9 @@ _CHILD_MAX_TOKENS = 400
 _CHILD_OVERLAP = 30     # overlap between consecutive child chunks (words)
 _MAX_WORDS = 400        # legacy: only used by chunk_pages() (no longer called by run())
 _OVERLAP_WORDS = 50     # legacy: overlap used by chunk_pages()
-_MIN_WORDS = 25         # paragraph threshold: shorter chunks are discarded
+_MIN_WORDS = 25         # shorter texts are joined to a neighbour of their section
 _MIN_WORDS_TABLE = 4    # table threshold: one data row is enough (cells are short)
+_MIN_WORDS_SLIDE = 3    # slide threshold, title excluded: slides are short but written on purpose
 
 _RAG_CONTEXTUAL_CHUNKS = os.getenv("RAG_CONTEXTUAL_CHUNKS", "false").lower() == "true"
 _CONTEXTUAL_TIMEOUT = float(os.getenv("QVAC_CONTEXTUAL_TIMEOUT", "25"))
@@ -152,6 +181,12 @@ def _word_count(text: str) -> int:
 _TOKEN_PIECE_RE = re.compile(r"[A-Za-z]+|\d+|[^\sA-Za-z\d]")
 
 
+def _chars_per_token(piece: str) -> int:
+    if piece[0].isalpha():
+        return 6
+    return 2 if piece[0].isdigit() else 1
+
+
 def _estimate_tokens(text: str) -> int:
     """Conservative WordPiece-style token estimate for the embedding model.
 
@@ -159,15 +194,23 @@ def _estimate_tokens(text: str) -> int:
     2 characters (hashes and amounts split into short pieces), and every
     symbol is a token of its own (JSON, hex prefixes, CLI flags).
     """
-    tokens = 0
-    for piece in _TOKEN_PIECE_RE.findall(text):
-        if piece[0].isalpha():
-            tokens += -(-len(piece) // 6)
-        elif piece[0].isdigit():
-            tokens += -(-len(piece) // 2)
-        else:
-            tokens += 1
-    return tokens
+    return sum(
+        -(-len(piece) // _chars_per_token(piece)) for piece in _TOKEN_PIECE_RE.findall(text)
+    )
+
+
+def _cut_word(word: str, max_tokens: int) -> Iterator[str]:
+    """Cut a word into parts of at most max_tokens, reading it once."""
+    start, budget = 0, max_tokens
+    for match in _TOKEN_PIECE_RE.finditer(word):
+        per_token = _chars_per_token(match.group())
+        position = match.start()
+        while match.end() - position > budget * per_token:
+            position += budget * per_token
+            yield word[start:position]
+            start, budget = position, max_tokens
+        budget -= -(-(match.end() - position) // per_token)
+    yield word[start:]
 
 
 def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str]:
@@ -182,11 +225,7 @@ def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str
             units.append(line)
             continue
         for word in line.split():
-            while _estimate_tokens(word) > max_tokens:
-                cut = max(1, len(word) * max_tokens // _estimate_tokens(word))
-                units.append(word[:cut])
-                word = word[cut:]
-            units.append(word)
+            units.extend(_cut_word(word, max_tokens))
 
     segments: list[str] = []
     current: list[str] = []
@@ -203,13 +242,13 @@ def _split_by_tokens(text: str, max_tokens: int = _CHILD_MAX_TOKENS) -> list[str
     return [seg for seg in segments if seg]
 
 
-_FIGURE_CAPTION_RE = re.compile(r'_Figure\s+[\d][\d.-]*[^_]*_', re.IGNORECASE)
+_FIGURE_CAPTION_RE = re.compile(r'_Figure\s+\d[^_]*_', re.IGNORECASE)
 
 # Patterns da rimuovere da ogni pagina
 _STRIP_PATTERNS = [
-    re.compile(r'www\.\S+\.ir\b[^\S\n]*', re.IGNORECASE),       # watermark EBooksWorld e simili
-    re.compile(r'www\.\S+\.com/?\s*\n', re.IGNORECASE),          # altri watermark URL inline
-    re.compile(r'^\s*\d+\s*\|\s*Chapter[^\n]*', re.MULTILINE),   # "8 | Chapter 1: Introduction"
+    re.compile(r'www\.\S{1,253}\.ir\b[^\S\n]*', re.IGNORECASE),       # watermark EBooksWorld e simili
+    re.compile(r'www\.\S{1,253}\.com/?\s*\n', re.IGNORECASE),          # altri watermark URL inline
+    re.compile(r'^[^\S\n]*\d+\s*\|\s*Chapter[^\n]*', re.MULTILINE),   # "8 | Chapter 1: Introduction"
     re.compile(r'[­​‌‍﻿]'),                                         # unicode invisibili (soft-hyphen, ZWS, ecc.)
     # PDF running-header artifacts produced by pymupdf4llm for LaTeX books:
     # "## 32"  — even-page running header (just a page number formatted as heading)
@@ -314,23 +353,62 @@ def parse_pdf_pages(file_path: str) -> tuple[list[dict], int]:
     return pages, page_count
 
 
+def office_file_fits(source: str | IO[bytes]) -> bool:
+    """Whether the unpacked content of a DOCX or PPTX file is within the size limits.
+
+    Raises BadZipFile, RuntimeError, EOFError, ValueError or zlib.error on a damaged file.
+    """
+    total = xml = 0
+    with zipfile.ZipFile(source) as archive:
+        for info in archive.infolist():
+            # Office files use no other method, and reads of the others are not bounded.
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise zipfile.BadZipFile(f"Unexpected compression method in {info.filename}")
+            # zipfile stops at the declared size, which may be false: read up to the limit.
+            info.file_size = MAX_OFFICE_BYTES + 1
+            is_xml = None
+            with archive.open(info) as part:
+                while block := part.read(1024 * 1024):
+                    if is_xml is None:
+                        # By content: the type of a part does not depend on its name.
+                        start = block.lstrip(b" \t\r\n\0\xef\xbb\xbf\xff\xfe")
+                        is_xml = not start or start.startswith(b"<")
+                    total += len(block)
+                    xml += len(block) if is_xml else 0
+                    if total > MAX_OFFICE_BYTES or xml > MAX_OFFICE_XML_BYTES:
+                        return False
+    return True
+
+
+def _table_rows(rows: Iterable[Iterable[str]]) -> list[str]:
+    """Markdown rows of a table, keeping empty cells aligned."""
+    texts = ([" ".join(cell.split()) for cell in row] for row in rows)
+    return ["| " + " | ".join(cells) + " |" for cells in texts if any(cells)]
+
+
 def _extract_pptx_shape_text(
     shapes: Iterable[Any], skip_shape_id: int | None = None
 ) -> list[str]:
-    """Recursively extract selectable text from text boxes, placeholders, tables, and groups."""
+    """Recursively extract selectable text from text boxes, placeholders, tables, and groups.
+
+    Date, footer and slide number placeholders repeat on every slide and are skipped.
+    """
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
     parts: list[str] = []
     for shape in shapes:
         if skip_shape_id is not None and shape.shape_id == skip_shape_id:
+            continue
+        if shape.is_placeholder and shape.placeholder_format.type in (
+            PP_PLACEHOLDER.DATE, PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.SLIDE_NUMBER
+        ):
             continue
         if shape.has_text_frame:
             text = shape.text_frame.text.strip()
             if text:
                 parts.append(text)
         elif shape.has_table:
-            for row in shape.table.rows:
-                cells = [" ".join(cell.text.split()) for cell in row.cells]
-                if any(cells):
-                    parts.append("| " + " | ".join(cells) + " |")
+            parts.extend(_table_rows([cell.text for cell in row.cells] for row in shape.table.rows))
         elif hasattr(shape, "shapes"):
             parts.extend(_extract_pptx_shape_text(shape.shapes, skip_shape_id=skip_shape_id))
     return parts
@@ -370,21 +448,56 @@ def parse_pptx_pages(file_path: str) -> tuple[list[dict], int]:
     return slides, len(prs.slides)
 
 
+def _docx_cell_texts(cell: Any) -> Iterator[str]:
+    """Texts of the paragraphs of a cell, and of the tables inside it."""
+    from docx.text.paragraph import Paragraph
+
+    for item in cell.iter_inner_content():
+        if isinstance(item, Paragraph):
+            yield item.text
+        else:
+            for row in item.rows:
+                yield from _docx_row_texts(row)
+
+
+def _docx_row_texts(row: Any) -> Iterator[str]:
+    """Return one text per column. A merged cell has its text in the first one only.
+
+    `row.cells` would repeat the text in every row and column that the cell covers.
+    """
+    from docx.table import _Cell
+
+    for tc in row._tr.tc_lst:
+        is_covered = tc.vMerge == "continue"
+        yield "" if is_covered else " ".join(_docx_cell_texts(_Cell(tc, row.table)))
+        yield from [""] * (min(tc.grid_span, _DOCX_MAX_COLUMNS) - 1)
+
+
 def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
     """python-docx → singola entry [{page=1, text}] (nessun page count affidabile)."""
     from docx import Document
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.table import Table
 
     doc = Document(file_path)
+    # Paragraph.style searches all the styles again for each paragraph.
+    style_names = {s.style_id: s.name for s in doc.styles if s.type == WD_STYLE_TYPE.PARAGRAPH}
+    default_style = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH)
+    default_name = default_style.name if default_style is not None else None
     lines = []
-    for para in doc.paragraphs:
+    for para in doc.iter_inner_content():
+        if isinstance(para, Table):
+            rows = _table_rows(map(_docx_row_texts, para.rows))
+            if rows:
+                lines.append("\n".join(rows))
+            continue
         if not para.text.strip():
             continue
-        style_name = (para.style.name or "") if para.style is not None else ""
+        style_name = style_names.get(para._p.style, default_name) or ""
         if style_name.startswith("Heading"):
-            try:
-                level = int(style_name.split()[-1])
-            except ValueError:
-                level = 2
+            number = style_name.split()[-1]
+            # Word has nine levels.
+            level = int(number) if len(number) == 1 and number.isdecimal() else 2
             lines.append(f"{'#' * level} {para.text.strip()}")
         else:
             lines.append(para.text.strip())
@@ -536,45 +649,60 @@ def _split_into_blocks(text: str) -> list[dict]:
     return blocks
 
 
-def _split_paragraph(text: str, max_words: int, overlap_words: int = 0) -> list[str]:
+def _bare_length(text: str) -> int:
+    """Characters without the white space, which splitting changes."""
+    return sum(map(len, text.split()))
+
+
+def _split_sentences(text: str, max_words: int, overlap_words: int = 0) -> list[tuple[int, str]]:
     """Divide un paragrafo lungo in sub-chunk ancorati a fine frase.
 
     overlap_words > 0 aggiunge una sliding window: ogni sub-chunk (tranne il primo)
     inizia con le ultime ~overlap_words parole del chunk precedente.
+
+    Each piece comes with its position in text, counted without white space.
     """
     if _word_count(text) <= max_words:
-        return [text]
+        return [(0, text)]
 
     sentences = _SENTENCE_SPLIT_RE.split(text)
-    result: list[str] = []
+    result: list[tuple[int, list[str]]] = []
     current: list[str] = []
     current_words = 0
+    end = 0
 
     for sent in sentences:
         sent_words = _word_count(sent)
         if current_words + sent_words > max_words and current:
-            result.append(" ".join(current))
-            if overlap_words > 0:
-                overlap: list[str] = []
-                overlap_count = 0
-                for s in reversed(current):
-                    w = _word_count(s)
-                    if overlap_count + w > overlap_words:
-                        break
-                    overlap.insert(0, s)
-                    overlap_count += w
-                current = overlap
-                current_words = overlap_count
-            else:
-                current = []
-                current_words = 0
+            result.append((end - sum(map(_bare_length, current)), current))
+            overlap: list[str] = []
+            overlap_count = 0
+            for s in reversed(current):
+                w = _word_count(s)
+                if overlap_count + w > overlap_words:
+                    break
+                overlap.insert(0, s)
+                overlap_count += w
+            current = overlap
+            current_words = overlap_count
         current.append(sent)
         current_words += sent_words
+        end += _bare_length(sent)
 
-    if current:
-        result.append(" ".join(current))
+    if overlap_words == 0 and result:
+        # A short end takes the last sentences of the piece before it.
+        while current_words < _MIN_WORDS and len(result[-1][1]) > 1:
+            current_words += _word_count(result[-1][1][-1])
+            if current_words > max_words:
+                break
+            current.insert(0, result[-1][1].pop())
+    result.append((end - sum(map(_bare_length, current)), current))
 
-    return result
+    return [(start, " ".join(piece)) for start, piece in result]
+
+
+def _split_paragraph(text: str, max_words: int, overlap_words: int = 0) -> list[str]:
+    return [piece for _, piece in _split_sentences(text, max_words, overlap_words)]
 
 
 def _make_chunk(
@@ -687,9 +815,154 @@ def _clean_section_title(title: str) -> str:
     return re.sub(r'\*{1,3}|_{1,3}|`', '', title or '').strip()
 
 
+_ATOMIC_TYPES = ("table", "formula", "code")
+# A line with only a page number, such as "- 12 -", "Pagina 3 di 10" or "xiv", or with one letter.
+_PAGE_NUMBER_RE = re.compile(
+    r"[\s\-–—_*|.·•()\[\]~]*"
+    r"(?:(?i:page|pagina|pag|pg|p|slide)\b[\s.:]*)?"
+    r"(?:\d{1,4}|(?=[ivxl])(?:xl|l?x{0,3})(?:ix|iv|v?i{0,3})|[A-Za-z])"
+    r"(?:\s*(?:/|(?i:of|di))\s*\d{1,4})?"
+    r"[\s\-–—_*|.·•()\[\]~]*"
+)
+_FENCE_RE = re.compile(r"```\w*\n|```")
+_BREAK_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"])|\n\s*\n|\n(?=\|)")  # sentence, block, table row
+
+
+def _has_content(block_type: str, text: str) -> bool:
+    """Whether a text is more than separators, symbols and page numbers."""
+    if block_type in _ATOMIC_TYPES:
+        return any(map(str.isalnum, _FENCE_RE.sub("", text)))
+    return _word_count(text) >= _MIN_WORDS or any(
+        any(map(str.isalnum, line)) and not _PAGE_NUMBER_RE.fullmatch(line)
+        for line in text.splitlines()
+    )
+
+
+def _is_caption(block_type: str, text: str) -> bool:
+    """Whether a paragraph has nothing besides figure captions and headings."""
+    if block_type in _ATOMIC_TYPES:
+        return False
+    rest, captions = _FIGURE_CAPTION_RE.subn("", text)
+    return captions > 0 and not _has_content("paragraph", re.sub(r"(?m)^#{1,6}\s.*\n", "", rest))
+
+
+def _is_short(block_type: str, text: str, min_words: int) -> bool:
+    return _word_count(text) < (_MIN_WORDS_TABLE if block_type == "table" else min_words)
+
+
+def _join_blocks(blocks: list[tuple[str, str]]) -> tuple[str, str]:
+    """One block with the text of all. QVAC indexes "paragraph" and "table" by meaning."""
+    types = {block_type for block_type, _ in blocks}
+    joined_type = types.pop() if len(types) == 1 else "table" if "table" in types else "paragraph"
+    return joined_type, "\n\n".join(text for _, text in blocks)
+
+
+def _group_short_blocks(
+    blocks: list[tuple[str, str]], min_words: int
+) -> list[list[tuple[str, str]]]:
+    """Put each short block with the block before it, or with the next one when it is the first."""
+    groups: list[list[tuple[str, str]]] = []
+    for block in blocks:
+        if groups and (
+            _is_short(*block, min_words) or _is_short(*_join_blocks(groups[-1]), min_words)
+        ) and _word_count(_join_blocks([*groups[-1], block])[1]) <= _PARENT_WORDS:
+            groups[-1].append(block)
+        else:
+            groups.append([block])
+    return groups
+
+
+def _split_block(block_type: str, text: str) -> Iterator[tuple[int, str]]:
+    """Split a block into retrieval units that fit the embedding context (#228).
+
+    Each comes with its position in text, counted without white space.
+    """
+    parts = [(0, text)]
+    if block_type not in _ATOMIC_TYPES and _word_count(text) > _CHILD_WORDS:
+        parts = []
+        for start, sub in _split_sentences(text, _CHILD_WORDS, overlap_words=_CHILD_OVERLAP):
+            words = sub.split()
+            if len(words) <= _CHILD_MAX_WORDS:
+                parts.append((start, sub.strip()))
+                continue
+            # A single long sentence. The last words need no window when the one before has them.
+            step = _CHILD_MAX_WORDS - _CHILD_OVERLAP
+            for j in range(0, len(words) - _CHILD_OVERLAP, step):
+                parts.append((start, " ".join(words[j : j + _CHILD_MAX_WORDS])))
+                start += sum(map(len, words[j : j + step]))
+    for start, part in parts:
+        for segment in _split_by_tokens(part):
+            yield start, segment
+            start += _bare_length(segment)
+
+
+def _fits_child(text: str) -> bool:
+    return _word_count(text) <= _CHILD_WORDS and _estimate_tokens(text) <= _CHILD_MAX_TOKENS
+
+
+def _start_with_context(text: str, start: int, end: int, min_words: int) -> int:
+    """Move the start of a short segment back, to a sentence if possible, until it is not short."""
+    window = max(0, start - 6 * _CHILD_MAX_TOKENS)  # more characters than a child can have
+    starts = [m.end() for m in _BREAK_RE.finditer(text, window, start)]
+    sentence = next((s for s in reversed(starts) if _word_count(text[s:end]) >= min_words), None)
+    if sentence is not None and _fits_child(text[sentence:end]):
+        return sentence
+    words = [window + m.start() for m in re.finditer(r"\S+", text[window:start])]
+    missing = min_words - _word_count(text[start:end])
+    if len(words) > missing and _fits_child(text[words[-missing]:end]):
+        return words[-missing]
+    return start
+
+
+def _split_children(blocks: list[tuple[str, str]], min_words: int) -> list[tuple[str, str]]:
+    """Split the blocks of a parent into (type, text) retrieval units, each a part of its text.
+
+    A short unit joins the one before it. When that one is full, it repeats its last words.
+    """
+    block_type, text = _join_blocks(blocks)
+    if _fits_child(text):
+        blocks = [(block_type, text)]
+    segments: list[tuple[str, int, str]] = []  # type, position without white space, text
+    block_start = 0
+    lead: list[tuple[str, str]] = []  # short blocks that open the next unit
+    for block in blocks:
+        lead.append(block)
+        first_type, body = _join_blocks(lead)
+        if block is not blocks[-1] and _is_short(first_type, body, min_words):
+            continue
+        for position, segment in _split_block(block[0], body):
+            joined = position == 0 and len(lead) > 1
+            if joined or not _is_caption(block[0], segment):  # a short text must not go with a caption
+                kind = first_type if joined else block[0]
+                segments.append((kind, block_start + position, segment))
+        block_start += _bare_length(body)
+        lead = []
+
+    children: list[tuple[str, str]] = []
+    last_start = last_end = 0
+    places = [i for i, char in enumerate(text) if not char.isspace()]
+    for kind, position, segment in segments:
+        start, end = places[position], places[position + _bare_length(segment) - 1] + 1
+        if children and _is_short(kind, segment, min_words):
+            if end <= last_end or not any(map(str.isalnum, segment)):
+                continue
+            joined_kind, _ = _join_blocks([children[-1], (kind, segment)])
+            if _fits_child(text[last_start:end]):
+                start = last_start
+                kind, segment = joined_kind, text[start:end]
+                children.pop()
+            elif (context := _start_with_context(text, start, end, min_words)) < start:
+                start = context
+                kind, segment = joined_kind, text[start:end]
+        children.append((kind, segment))
+        last_start, last_end = start, end
+    return children
+
+
 def build_parent_child_chunks(
     pages: list[dict],
     doc_id: str,
+    is_slides: bool = False,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Chunking gerarchico: parent (1200 parole) → child (150 parole).
 
@@ -702,13 +975,21 @@ def build_parent_child_chunks(
     heading finiscono in una sezione preambolo con title="". La lista
     piatta viene annidata da build_section_tree().
 
+    Un testo breve si unisce a un vicino della stessa sezione e della stessa pagina,
+    così la citazione nomina la pagina giusta. Senza vicini resta un chunk a sé.
+
+    is_slides=True applies the per-slide minimum: a slide is a unit on its
+    own, and one with almost no text besides its title is dropped.
+
     Ritorna (parent_chunks, child_chunks, section_events).
     """
     parents: list[dict] = []
     children: list[dict] = []
     section_events: list[dict] = []
     current_section = ""
-    parent_idx = 0
+    pending_heading = ""
+    section_blocks: list[tuple[str, str]] = []  # of the current section, on the current page
+    min_words = _MIN_WORDS_SLIDE if is_slides else _MIN_WORDS
 
     def _record_parent_in_section(parent: dict) -> None:
         if not section_events:
@@ -724,24 +1005,29 @@ def build_parent_child_chunks(
         event["parent_chunk_ids"].append(parent["id"])
         event["page_end"] = max(event["page_end"], parent["citation_page"])
 
+    def _flush_section(page: int) -> None:
+        for group in _group_short_blocks(section_blocks, min_words):
+            _, parent_text = _join_blocks(group)
+            parent = _make_parent(doc_id, len(parents), page, parent_text, current_section)
+            parents.append(parent)
+            _record_parent_in_section(parent)
+            children.extend(
+                _make_child(parent["id"], doc_id, page, k, text, current_section, chunk_type=kind)
+                for k, (kind, text) in enumerate(_split_children(group, min_words))
+            )
+        section_blocks.clear()
+
     for page_data in pages:
         page_num = page_data["page"]
-        text = page_data["text"]
+        if is_slides:  # a slide has its own title
+            pending_heading = ""
 
-        if not text.strip():
-            continue
-
-        blocks = _split_into_blocks(text)
-        pending_heading = ""
-
-        for block in blocks:
+        for block in _split_into_blocks(page_data["text"]):
             btype = block["type"]
             btext = block["text"].strip()
 
-            if not btext:
-                continue
-
             if btype == "heading":
+                _flush_section(page_num)
                 _hashes = re.match(r'^#{1,4}', btext)
                 level = len(_hashes.group(0)) if _hashes else 1
                 heading_text = re.sub(r'^#{1,4}\s+', '', btext).strip()
@@ -757,68 +1043,30 @@ def build_parent_child_chunks(
                 continue
 
             full_text = f"{pending_heading}\n\n{btext}" if pending_heading else btext
+            if is_slides:
+                title_words = 0 if btype == "table" else _word_count(pending_heading)
+                if _is_short(btype, full_text, title_words + _MIN_WORDS_SLIDE):
+                    continue
+            elif not _has_content(btype, btext):
+                continue
+            elif _is_caption(btype, btext):
+                # Never joined: a long one is stored for the preview, but it is no search result.
+                if _is_short(btype, btext, min_words):
+                    continue
+                _flush_section(page_num)
+                section_blocks.append((btype, full_text))
+                _flush_section(page_num)
+                pending_heading = ""
+                continue
             pending_heading = ""
 
             # Suddividi in parent block (nessun overlap tra parent)
-            for parent_text in _split_paragraph(full_text, _PARENT_WORDS, overlap_words=0):
-                parent_text = parent_text.strip()
-                if not parent_text:
-                    continue
+            section_blocks.extend(
+                (btype, part.strip())
+                for part in _split_paragraph(full_text, _PARENT_WORDS, overlap_words=0)
+            )
 
-                wc = _word_count(parent_text)
-                min_thresh = _MIN_WORDS_TABLE if btype == "table" else _MIN_WORDS
-                if wc < min_thresh:
-                    continue
-
-                parent = _make_parent(doc_id, parent_idx, page_num, parent_text, current_section)
-                parents.append(parent)
-                _record_parent_in_section(parent)
-
-                # Genera child chunk dal parent
-                if btype in ("table", "formula", "code") or wc <= _CHILD_WORDS:
-                    # Tabelle, formule, code block e blocchi piccoli: un solo child = il parent
-                    # intero, diviso solo se supera il contesto dell'embedding (#228).
-                    segments = _split_by_tokens(parent_text)
-                    for k, seg in enumerate(segments):
-                        if len(segments) == 1 and _word_count(seg) < min_thresh:
-                            continue
-                        children.append(_make_child(
-                            parent["id"], doc_id, page_num, k,
-                            seg, current_section, chunk_type=btype,
-                        ))
-                else:
-                    child_subs = _split_paragraph(
-                        parent_text, _CHILD_WORDS, overlap_words=_CHILD_OVERLAP
-                    )
-                    ci = 0
-                    for child_text in child_subs:
-                        child_text = child_text.strip()
-                        if _word_count(child_text) < _MIN_WORDS:
-                            continue
-                        # Hard cap: single long sentences can exceed the target;
-                        # split further by words, then by estimated tokens so no
-                        # chunk exceeds the embedding context (#228).
-                        if _word_count(child_text) > _CHILD_MAX_WORDS:
-                            words = child_text.split()
-                            step = _CHILD_MAX_WORDS - _CHILD_OVERLAP
-                            word_segs = [
-                                " ".join(words[j : j + _CHILD_MAX_WORDS])
-                                for j in range(0, len(words), step)
-                            ]
-                        else:
-                            word_segs = [child_text]
-                        for word_seg in word_segs:
-                            for seg in _split_by_tokens(word_seg):
-                                if _word_count(seg) >= _MIN_WORDS:
-                                    children.append(
-                                        _make_child(
-                                            parent["id"], doc_id, page_num, ci,
-                                            seg, current_section,
-                                        )
-                                    )
-                                    ci += 1
-
-                parent_idx += 1
+        _flush_section(page_num)
 
     return parents, children, section_events
 
@@ -892,25 +1140,19 @@ def build_section_events_from_parents(parent_rows: list) -> list[dict]:
 # Stage 4 — Quality filter
 # ---------------------------------------------------------------------------
 
-def filter_chunks(chunks: list[dict]) -> list[dict]:
+def filter_chunks(chunks: list[dict], is_slides: bool = False) -> list[dict]:
     """Scarta chunk di qualità insufficiente.
 
     Criteri di scarto:
-    - Paragrafi con meno di _MIN_WORDS parole
-    - Tabelle con meno di _MIN_WORDS_TABLE parole
-    - Chunk dominati da caption figura (> 60% dei caratteri)
+    - Testi senza contenuto (separatori, numeri di pagina)
+    - Slide con meno di _MIN_WORDS_SLIDE parole (_MIN_WORDS_TABLE per le tabelle)
     """
     result = []
     for c in chunks:
         text = c["text"]
-        is_table = c.get("chunk_type") == "table"
-        threshold = _MIN_WORDS_TABLE if is_table else _MIN_WORDS
+        kind = c.get("chunk_type", "paragraph")
 
-        if _word_count(text) < threshold:
-            continue
-
-        caption_chars = sum(len(m.group()) for m in _FIGURE_CAPTION_RE.finditer(text))
-        if len(text) > 0 and caption_chars / len(text) > 0.6:
+        if _is_short(kind, text, _MIN_WORDS_SLIDE) if is_slides else not _has_content(kind, text):
             continue
 
         result.append(c)
@@ -970,55 +1212,79 @@ def _enrich_with_context(
 # BM25 index
 # ---------------------------------------------------------------------------
 
-def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> None:
-    """Aggiorna il corpus BM25 per il workspace e ricostruisce l'indice su disco.
+class KeywordIndexDamagedError(RuntimeError):
+    """The saved corpus of a course cannot be read, so it cannot be updated."""
 
-    Il corpus (corpus.json) accumula i child chunk di tutti i documenti del corso.
-    Su re-ingest dello stesso doc_id, i vecchi entry vengono prima rimossi.
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """Write a whole file in one step: a stop in the middle leaves the old one."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    with temporary.open("wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    temporary.replace(path)
+
+
+def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> None:
+    """Replace one document's entries in the workspace's BM25 files.
+
+    corpus.json holds the child chunks of every document in the course. An empty
+    child_chunks removes the document; the files go away with the last one.
     """
     try:
         from rank_bm25 import BM25Okapi
     except ImportError:
         logger.warning("rank_bm25 non installato — BM25 index non costruito")
         return
+    from filelock import FileLock  # noqa: PLC0415
 
     corpus_path = QVAC_INGEST_DIR / f"{workspace}_corpus.json"
     bm25_path = QVAC_INGEST_DIR / f"{workspace}_bm25.pkl"
+    if not child_chunks and not corpus_path.exists():
+        return
 
-    corpus: dict[str, dict] = {}
-    if corpus_path.exists():
-        try:
-            with corpus_path.open(encoding="utf-8") as f:
-                corpus = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            corpus = {}
+    # API workers and the ARQ worker rewrite these files: without the lock, one
+    # update can overwrite another and lose or restore a document.
+    with FileLock(QVAC_INGEST_DIR / f"{workspace}_bm25.lock"):
+        corpus: dict[str, dict] = {}
+        if corpus_path.exists():
+            try:
+                with corpus_path.open(encoding="utf-8") as f:
+                    corpus = json.load(f)
+            except ValueError as exc:
+                # An empty corpus here would drop every other document of the course.
+                raise KeywordIndexDamagedError(f"Keyword index {corpus_path} is damaged: {exc}") from exc
 
-    # Rimuovi entry stale per questo doc_id (gestione re-ingest)
-    corpus = {cid: info for cid, info in corpus.items() if info.get("doc_id") != doc_id}
+        # Rimuovi entry stale per questo doc_id (gestione re-ingest)
+        corpus = {cid: info for cid, info in corpus.items() if info.get("doc_id") != doc_id}
 
-    # Aggiungi nuovi child chunk
-    for c in child_chunks:
-        corpus[c["id"]] = {
-            "text": c["text"],
-            "label": c["citation_label"],
-            "page": c["citation_page"],
-            "slide": c.get("citation_slide", 0),
-            "section": c["citation_section"],
-            "doc_id": c["doc_id"],
-            "parent_id": c.get("parent_id", ""),
-        }
+        # Aggiungi nuovi child chunk
+        for c in child_chunks:
+            corpus[c["id"]] = {
+                "text": c["text"],
+                "label": c["citation_label"],
+                "page": c["citation_page"],
+                "slide": c.get("citation_slide", 0),
+                "section": c["citation_section"],
+                "doc_id": c["doc_id"],
+                "parent_id": c.get("parent_id", ""),
+            }
 
-    with corpus_path.open("w", encoding="utf-8") as f:
-        json.dump(corpus, f, ensure_ascii=False)
+        if not corpus:  # BM25Okapi cannot index an empty corpus
+            bm25_path.unlink(missing_ok=True)
+            corpus_path.unlink(missing_ok=True)
+            return
 
-    from app.services.hybrid_search import _tokenize  # noqa: PLC0415
-    ids = list(corpus.keys())
-    tokenized = [_tokenize(corpus[i]["text"]) for i in ids]
-    bm25 = BM25Okapi(tokenized)
+        _replace_file(corpus_path, json.dumps(corpus, ensure_ascii=False).encode())
 
-    import pickle
-    with bm25_path.open("wb") as f:
-        pickle.dump({"ids": ids, "bm25": bm25}, f)
+        from app.services.hybrid_search import TOKENIZER_VERSION, _tokenize  # noqa: PLC0415
+        ids = list(corpus.keys())
+        tokenized = [_tokenize(corpus[i]["text"]) for i in ids]
+        bm25 = BM25Okapi(tokenized)
+
+        import pickle
+        _replace_file(bm25_path, pickle.dumps({"ids": ids, "bm25": bm25, "tokenizer": TOKENIZER_VERSION}))
 
     logger.info("BM25 index aggiornato per workspace '%s': %d chunk totali", workspace, len(ids))
 
@@ -1029,8 +1295,6 @@ def _build_bm25_index(child_chunks: list[dict], workspace: str, doc_id: str) -> 
 
 def _save_parents_to_db(parents: list[dict], course_id: str, db) -> None:
     """Salva i parent chunk nella tabella ChunkParent (upsert per id)."""
-    from app.db.models import ChunkParent  # noqa: PLC0415
-
     for p in parents:
         existing = db.query(ChunkParent).filter_by(id=p["id"]).first()
         if existing:
@@ -1053,6 +1317,23 @@ def _save_parents_to_db(parents: list[dict], course_id: str, db) -> None:
     logger.debug("Saved %d parent chunks to DB for course '%s'", len(parents), course_id)
 
 
+def _lock_document(document_id: str, db) -> None:
+    """Make another run of the same document wait until this transaction ends.
+
+    Always the first lock of a transaction that writes parents, so that two cannot deadlock.
+    """
+    db.query(CourseDocument.id).filter_by(id=document_id).with_for_update().first()
+
+
+def _delete_old_parents(document_id: str, parents: list[dict], db) -> None:
+    """Remove the parents that only an earlier run of the document had. The caller commits."""
+    current = {p["id"] for p in parents}
+    for row in db.query(ChunkParent).filter_by(doc_id=document_id):
+        if row.id not in current:
+            db.delete(row)
+    db.flush()  # the session does not autoflush
+
+
 # ---------------------------------------------------------------------------
 # JSONL helpers
 # ---------------------------------------------------------------------------
@@ -1071,18 +1352,24 @@ def _write_jsonl(chunks: list[dict], document_id: str) -> Path:
 # QVAC ingest
 # ---------------------------------------------------------------------------
 
+# The model service indexes one document at a time. Waiting here, a document spends its time
+# limit on its own indexing and not in the queue behind the others.
+_qvac_turn = Lock()
+
+
 def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str:
-    """POST the JSONL path to QVAC for embedding + HyperDB indexing.
+    """POST the JSONL path to QVAC for embedding + indexing.
 
     Returns the document's indexing_status: "indexed" on success,
-    "qvac_pending" when QVAC is unreachable (BM25-only until a reindex),
+    "qvac_pending" when QVAC is unreachable or its models are not ready
+    (BM25-only until a reindex),
     "qvac_failed" when QVAC rejected the batch.
-    Timeout configurable via QVAC_INGEST_TIMEOUT env (default 300s).
+    Timeout configurable via QVAC_INGEST_TIMEOUT env (default 3600s: a whole book on a CPU).
     """
     try:
-        timeout = float(os.getenv("QVAC_INGEST_TIMEOUT", "300"))
+        timeout = float(os.getenv("QVAC_INGEST_TIMEOUT", "3600"))
         base_url = qvac_router.resolve("retrieval").base_url
-        with httpx.Client(timeout=timeout) as client:
+        with _qvac_turn, httpx.Client(timeout=timeout) as client:
             resp = client.post(
                 f"{base_url}/ingest",
                 json={"jsonlPath": str(jsonl_path), "workspace": workspace, "rebuild": rebuild},
@@ -1091,6 +1378,9 @@ def _qvac_ingest(jsonl_path: Path, workspace: str, rebuild: bool = False) -> str
             logger.info("QVAC ingest accepted — workspace '%s', status %d", workspace, resp.status_code)
             return "indexed"
     except httpx.HTTPStatusError as exc:
+        if qvac_router.models_not_ready(exc):
+            logger.warning("QVAC models are not ready, skipping QVAC ingest: %s", exc)
+            return "qvac_pending"
         logger.error("QVAC rejected the ingest for workspace '%s': %s", workspace, exc)
         return "qvac_failed"
     except httpx.HTTPError as exc:
@@ -1145,6 +1435,10 @@ def run(
             # ------------------------------------------------------------------
             _set_stage(doc, DocumentProcessingStage.PARSING, db)
 
+            if ext in (".docx", ".pptx") and not office_file_fits(file_path):
+                _mark_error(doc, OFFICE_FILE_TOO_LARGE_ERROR, db)
+                return
+
             if ext == ".pdf":
                 if _USE_DOCLING:
                     try:
@@ -1193,13 +1487,13 @@ def run(
             # ------------------------------------------------------------------
             _set_stage(doc, DocumentProcessingStage.CHUNKING, db)
             parent_chunks, raw_children, section_events = build_parent_child_chunks(
-                pages, document_id
+                pages, document_id, is_slides=ext == ".pptx"
             )
 
             # ------------------------------------------------------------------
             # Stage 3b — QUALITY FILTER (child chunks only)
             # ------------------------------------------------------------------
-            chunks = filter_chunks(raw_children)
+            chunks = filter_chunks(raw_children, is_slides=ext == ".pptx")
             if ext == ".pptx":
                 for chunk in (*parent_chunks, *chunks):
                     chunk["citation_slide"] = chunk["citation_page"]
@@ -1240,10 +1534,11 @@ def run(
             # ------------------------------------------------------------------
             # Stage 3d — SAVE PARENTS TO DB
             # ------------------------------------------------------------------
-            try:
-                _save_parents_to_db(parent_chunks, course_id, db)
-            except Exception as exc:
-                logger.warning("Could not save parent chunks to DB for %s: %s", document_id, exc)
+            # One commit: the sources of the lessons always name the stored rows.
+            from app.services.outline_staleness_service import move_sources
+            _lock_document(document_id, db)
+            move_sources(db, course_id, document_id, [(p["id"], p["text"]) for p in parent_chunks])
+            _save_parents_to_db(parent_chunks, course_id, db)
 
             # ------------------------------------------------------------------
             # Stage 5 — INDEXING
@@ -1260,6 +1555,8 @@ def run(
             # ------------------------------------------------------------------
             try:
                 _build_bm25_index(chunks, course_id, document_id)
+            except KeywordIndexDamagedError:
+                raise  # the document would look ready and be missing from the keyword search
             except Exception as exc:
                 logger.warning("BM25 index build failed for %s: %s", document_id, exc)
 
@@ -1291,9 +1588,14 @@ def run(
             doc.sections_json = json.dumps(sections)
             doc.section_tree_json = json.dumps(build_section_tree(section_events))
             doc.sample_chunks_json = json.dumps(sample)
+            # Only here: a run that fails before this point keeps the earlier parents.
+            _lock_document(document_id, db)
+            _delete_old_parents(document_id, parent_chunks, db)
             from app.services.outline_staleness_service import mark_overlapping_new_source
             mark_overlapping_new_source(db, document_id)
             db.commit()
+            # Cached answers do not know the new material.
+            cache_service.invalidate_course(course_id)
 
             logger.info(
                 "Pipeline done for %s — %d chunks, parser=%s, indexing_status=%s",
@@ -1304,8 +1606,24 @@ def run(
             # document_service.delete_document removes it when the document is deleted.
 
         except Exception as exc:
+            db.rollback()
+            if document_repo.get_by_id(db, document_id) is None:
+                # Deleted while this ingest was running: a commit above failed on
+                # the missing row. Remove what was written after the deletion.
+                logger.info("Document %s was deleted during its ingest", document_id)
+                db.query(ChunkParent).filter(ChunkParent.doc_id == document_id).delete()
+                db.commit()
+                from app.services.document_service import remove_document_artifacts  # noqa: PLC0415
+                remove_document_artifacts(course_id, document_id)
+                return
             logger.exception("Pipeline failed for %s: %s", document_id, exc)
-            _mark_error(doc, str(exc), db)
+            if isinstance(exc, KeywordIndexDamagedError):
+                message = KEYWORD_INDEX_DAMAGED_ERROR
+            elif doc.processing_stage == DocumentProcessingStage.PARSING:
+                message = UNREADABLE_FILE_ERROR
+            else:
+                message = PROCESSING_FAILED_ERROR
+            _mark_error(doc, message, db)
 
 
 # ---------------------------------------------------------------------------
@@ -1325,6 +1643,9 @@ def reindex_qvac(document_id: str, course_id: str) -> None:
             logger.error("Document %s not found — aborting reindex", document_id)
             return
 
-        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=True)
+        # The workspace holds the whole course: rebuilding it from one document
+        # would drop the vectors of every other document.
+        doc.indexing_status = _qvac_ingest(jsonl_path, workspace=course_id, rebuild=False)
         db.commit()
+        cache_service.invalidate_course(course_id)
         logger.info("Reindex QVAC for %s: indexing_status=%s", document_id, doc.indexing_status)

@@ -22,6 +22,8 @@ from app.schemas.study_schemas import StudyAction
 from app.services import evidence_pack_service, study_service
 from tests.conftest import make_course_with_lessons, make_user
 
+pytestmark = pytest.mark.usefixtures("documents_exist")
+
 COURSE_A = "11111111-1111-1111-1111-111111111111"
 COURSE_B = "22222222-2222-2222-2222-222222222222"
 
@@ -189,7 +191,6 @@ async def test_cache_key_separates_actions_for_the_same_question():
 async def test_retrieval_failure_reports_service_unavailability():
     """A failed search must not look like a successful search with no matches."""
     with patch("httpx.AsyncClient.post", new=AsyncMock(side_effect=httpx.ConnectError("refused"))), \
-         patch("app.rag.retriever._chroma_retrieve", return_value=[]), \
          patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.services.cache_service.set_cached", side_effect=lambda *a, **k: None), \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)):
@@ -202,13 +203,9 @@ async def test_retrieval_failure_reports_service_unavailability():
 
 
 @pytest.mark.asyncio
-async def test_generation_failure_falls_back_to_retrieved_context():
-    """When retrieval succeeds but generation fails, the student should still
-    get the source passages rather than an error page."""
-    call_count = {"n": 0}
-
+async def test_generation_failure_reports_service_unavailability():
+    """Source passages must not be returned as if they were the answer (#316)."""
     async def _post(url, json=None, **kwargs):
-        call_count["n"] += 1
         if str(url).endswith("/generate"):
             raise httpx.ConnectError("LLM unreachable")
         return _qvac_response([_source("a1", "docA", "Bitcoin uses proof of work.")])
@@ -218,12 +215,11 @@ async def test_generation_failure_falls_back_to_retrieved_context():
          patch("app.services.cache_service.set_cached", side_effect=lambda *a, **k: None), \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)):
 
-        result = await study_service.dispatch(
-            question="Explain proof of work", course_id=COURSE_A, action=StudyAction.EXPLAIN
-        )
-
-    assert result.answer, "Fallback must still produce an answer"
-    assert result.citations, "Fallback must surface the retrieved passages as citations"
+        with pytest.raises(ExternalServiceError) as error:
+            await study_service.dispatch(
+                question="Explain proof of work", course_id=COURSE_A, action=StudyAction.EXPLAIN
+            )
+    assert error.value.code == "GENERATION_FAILED"
 
 
 @pytest.mark.asyncio

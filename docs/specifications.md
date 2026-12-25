@@ -37,15 +37,30 @@ The system must support multi-file upload with per-file lifecycle tracking, expo
 progress, backend processing status, success/failure state, a retry option, and clear error
 messages.
 
-**Implementation.** The upload component tracks each file independently; the documents API exposes
-processing status per document, supports retry and deletion, and surfaces actionable errors. A
-processing panel and progress indicator render the state in the course workspace.
+**Implementation.** The upload component tracks each file until it is uploaded, two at a time; from
+then on the document list follows its processing. A file over the limit of uploads per minute waits
+one minute and is sent again. The browser asks before it closes or reloads the page while files are
+still waiting or being sent; opening another page of the site does not stop them. The documents API
+exposes processing status per document, supports retry and deletion, and surfaces actionable errors. A
+processing panel and progress indicator render the state in the course workspace. Its numbers and
+filters cover every document of the course.
 
-Changing course material is restricted to instructors and admins: uploading a document, retrying or
-re-indexing it, deleting it, and re-indexing a whole course (`POST /api/courses/{id}/reindex`)
-return `403` for students. Students keep read access to the material (document list, status, detail,
-preview, structure and original file), and the course workspace hides the upload panel, "Reindex
-all" and the per-document delete action from them.
+`POST /api/documents/{id}/retry` accepts only a document that failed and answers `409` for any other.
+"Reindex all" processes every document of the course again, whatever its state, including one left in
+`processing` because its job was lost.
+
+Changing course material is restricted to the course owner, instructors and admins: uploading a
+document, retrying or re-indexing it, deleting it, and re-indexing a whole course
+(`POST /api/courses/{id}/reindex`) return `403` for any other student. Enrolled students have read
+access to the material (document list, status, detail, preview, structure and original file), and the
+course workspace hides the upload panel, "Reindex all", "Students", "Review" and the per-document
+delete action from them.
+
+Deleting a document removes its original file, its extracted text, its BM25 entries and its QVAC
+vectors, and clears the cached answers of the course. If QVAC does not confirm, the deletion still
+succeeds and a warning is logged: retrieval drops any chunk whose document no longer exists. A text
+that several documents share is stored once in QVAC, stays until all are deleted and is cited from one
+that still exists. Reindexing a document replaces its vectors.
 
 ---
 
@@ -56,7 +71,7 @@ extracted text, page/slide segmentation, document hierarchy, source anchors, and
 for downstream chunking, retrieval, and source-grounded UI.
 
 **Implementation.** `pymupdf4llm` (PDF, page-chunked), `python-pptx` (per slide) and DOCX parsers
-feed a normalisation stage. Parser-specific artefacts (LaTeX running headers, typesetting noise,
+feed a normalisation stage. Tables in all three formats are kept in document order as Markdown rows. Parser-specific artefacts (LaTeX running headers, typesetting noise,
 OCR noise) are cleaned. Docling is available as an opt-in parser — see requirement 25.
 
 ---
@@ -79,7 +94,16 @@ section, page/slide, chunk identifier, chunk type.
 **Implementation.** Parent-child hierarchical chunking with configurable overlap. Child chunks are
 used for retrieval precision; parents provide context at generation time via parent expansion. All
 required metadata fields are carried, plus dedicated chunk types (including formula/code blocks and
-`past_exam`).
+`past_exam`). A paragraph, code block or formula under 25 words is joined to the text before it, or after it
+when it opens the section, in the same section and on the same page, so that its citation names the right
+page. The result is a paragraph, or a table when it holds one; both are indexed by meaning. A text
+without such a neighbour, for example a definition of one line, is a passage of its own with its heading.
+When the search passage before a short text is full, the short text is indexed with the last words of that
+passage. Separators, lone symbols and lone page numbers are dropped, and so is a heading without text. A
+figure caption under 25 words that stands alone is dropped too; a longer one is stored, but is not a search
+result. A file with nothing else is refused. A slide is kept from 3 words
+besides its title, so short slides stay searchable under their own number; slides with only a title,
+and repeated date, footer and slide number fields, are not indexed.
 
 ---
 
@@ -89,10 +113,13 @@ Chunks must be indexed to support semantic retrieval and metadata-aware filterin
 the RAG pipeline and local execution constraints.
 
 **Implementation.** Chunks are written as JSONL to the QVAC ingest directory and indexed into a
-per-course QVAC workspace with a sidecar metadata map. ChromaDB remains a passive fallback,
-disabled by default.
+per-course QVAC workspace with a sidecar metadata map.
 QVAC runs one ingestion batch at a time. If the upload worker retries an indexing request
 while that same batch is running, both requests receive the result of the original batch.
+When a document is processed again, its passages, keyword index and vectors are replaced by those of the
+last run. The sources of the lessons follow their text to its new passages, and a source whose text is gone
+is removed from the lesson. A failed run does not remove passages. While QVAC is unreachable, the earlier vectors stay
+until the semantic index is retried.
 Documents with a pending or failed semantic index are shown as keyword-only in the workspace.
 
 ---
@@ -117,10 +144,33 @@ deduplication, action-specific boosting, cross-encoder reranking, MMR diversific
 truncation, parent expansion, and contextual compression.
 
 Both the study actions and the conversational path run one shared pipeline
-(`app/rag/retriever.py`): dense QVAC retrieval (ChromaDB fallback) and BM25 sparse retrieval over a
+(`app/rag/retriever.py`): dense QVAC retrieval and BM25 sparse retrieval over a
 `RAG_RETRIEVE_K` candidate pool, normalised fusion, cross-encoder reranking, MMR down to `RAG_TOP_K`,
 and parent expansion. Action-specific boosting and two-hop retrieval stay in the study layer;
-compression and the context token budget stay in the chat layer.
+compression and the context token budget stay in the chat layer. For `compare` and `derive`, a
+question that names two sides ("A vs B", "difference between A and B") gives one search for each
+side, and each side gets half of the evidence budget. Every selected passage reaches the model with its
+short text; the best ones get the text of their whole section instead, while it fits in one budget of
+3200 tokens.
+
+QVAC keeps the vectors in a TurboVec index (`workers/qvac-service/qvac.config.json`), which gives the
+same results every time the same documents are ingested. The index `@qvac/rag` uses without this
+setting searches 3 groups of vectors out of 16, formed from a random start. The old index
+of a course is not used after the change and is deleted at the first ingest or deletion, so keyword
+search works alone until "Reindex all".
+
+QVAC keeps the citation data of a course in `{course_id}_turbovec.json` and replaces it in one step,
+so an interrupted write loses nothing. While that file is damaged, only the keyword search finds
+passages. The next document indexed is marked "Semantic indexing failed" and the damaged file is set
+aside as `{course_id}_turbovec.json.damaged`. The index then starts again from empty, so the course
+needs "Reindex all". If "Reindex all" itself finds the damage, its first document fails and needs one
+more reindex.
+
+The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
+change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
+one, so courses need no reindex. The index files are replaced in one step, so an interrupted ingest
+leaves the earlier index. If the saved corpus cannot be read, the ingest ends in error and the file is
+kept: the index is never rebuilt from one document.
 
 **Gap.** The quality improvement for the study actions has not yet been measured with the RAG
 evaluation suite (`services/ai/tests/test_rag.py`); no before/after numbers are recorded.
@@ -152,13 +202,13 @@ generation runs: the action answers "No relevant content found." with no citatio
 result is not cached, so material uploaded later can answer the same request.
 
 Retrieval failure is distinct from a successful search with no matches. If
-retrieval fails after attempting the QVAC/ChromaDB fallback path, buffered Study requests return
+retrieval fails, buffered Study requests return
 HTTP 503 using the standard error envelope, with `RETRIEVAL_UNAVAILABLE`,
 `RETRIEVAL_TIMEOUT`, or `RETRIEVAL_FAILED`. Streaming requests emit an `[ERROR]`
 frame followed by `[DONE]`. The Study UI displays the service error and retry
 guidance instead of claiming that no course passages matched. Neither failure
-path generates an answer or caches the failure. Useful fallback evidence is
-still accepted; retrieval, ranking, and evidence-pack structure are unchanged.
+path generates an answer or caches the failure. A question in two parts keeps
+the evidence of the part that succeeded.
 
 If Study generation fails after streaming begins, the server emits an `[ERROR]`
 frame with "Answer interrupted. Please retry." followed by `[DONE]`. A QVAC stream
@@ -166,11 +216,25 @@ ending without its completion marker or reporting an error is also a failure.
 Partial answers are not cached or reported as completed action results. The UI
 marks the partial output interrupted and offers Retry for the same action and
 question. A browser connection ending without `[DONE]` also triggers this retry
-path instead of silently accepting the truncated answer. Failure before any
-upstream output retains the existing buffered/evidence fallback. During Quiz and
+path instead of silently accepting the truncated answer. A generation that hangs or
+breaks before its first token is reported the same way, without a second attempt. If
+the QVAC service refuses the stream, the server tries buffered generation once. If that
+also fails or returns an empty answer, the stream emits an `[ERROR]` frame with "Answer
+generation failed. Please try again." followed by `[DONE]`, and the UI offers the same
+Retry. Buffered Study requests return HTTP 503 with `GENERATION_FAILED`. The failure is
+not cached, and source passages are never presented as the generated answer. During Quiz and
 Oral generation, the UI shows a progress message and displays the practice cards
 on completion. Interrupted Quiz and Oral streams display the interruption and
 retry option without exposing unfinished questions or answers.
+
+After a reload in the middle of an answer the Study page keeps the thread, marks every unfinished
+answer as interrupted and offers Retry for the last one. An action started from the document preview is taken out of the
+address when it starts, so a reload or "Back" does not run it again. If the course cannot be
+loaded, the page shows the error with Retry.
+
+Lessons and answers are rendered as Markdown. Raw HTML in them stays text, images are replaced by
+their description and links by their text and address: the content comes from the model and from
+uploaded documents.
 
 Generated course lessons are judged as a whole, including their learning objectives,
 glossary definitions and self-check questions, against the complete selected source
@@ -189,10 +253,22 @@ must be able to inspect and navigate back to the relevant source location.
 
 **Implementation.** The model emits inline `[ref_N]` markers which are parsed back into citation
 objects carrying document, page, slide and section. The UI renders citation cards and a source pane
-that navigates to the originating passage.
+that navigates to the originating passage. An explanation repeats the rule on citations after
+the question, because the model can forget it after a long text.
 PowerPoint citation links open passages from the cited slide, even when the slide is outside
 the initial document preview sample. Older PowerPoint links using a page parameter also
-resolve by slide number.
+resolve by slide number. The "Chunks" view of a PDF works the same way: it
+shows the passages of the cited page, or says that the page has no extracted text.
+
+The preview shows the whole stored text of a document, in groups of 50 passages, with an outline of
+all its sections. A passage longer than 10,000 characters is shown in several parts. It reads the
+passages saved at ingestion, so documents uploaded earlier need no new ingestion. Separators,
+lone symbols, lone page numbers and short lone figure captions are not stored and not shown.
+Documents ingested before version 1.0 also miss their paragraphs under 25 words until they are processed again. A citation also carries
+the id of its passage: "View in source" opens the group that holds it, marks the cited words and
+scrolls to them. When the id is unknown, for example after a new ingestion, or belongs to another
+document, the preview opens at the start. The short samples under "Course material" end at a word,
+with "…" when the text is cut.
 
 Original uploads are retained after ingestion until their document or course is
 deleted. PDF previews fetch the source with the signed-in user's bearer token and
@@ -213,6 +289,9 @@ for each action whether retrieval, generation, and source grounding are required
 with description, output type and an example query, and is exposed to the frontend. The six
 required actions are implemented, plus `derive` and `compare`.
 
+On a short screen the answer keeps a minimum height and the study actions scroll away; the question
+field stays on the screen, except on a very short one, such as a phone held sideways.
+
 ---
 
 ### 13. Minimal request dispatcher — ✅ Implemented
@@ -222,8 +301,8 @@ retrieval + generation flows, fallback handling on failure, and structured reque
 handling.
 
 **Implementation.** The dispatcher routes by registry metadata, supports a retrieval-only mode for
-every action, falls back to raw retrieval when generation is unavailable, validates input, and
-emits a structured trace per request.
+every action, reports generation failures as errors, validates input, and emits a structured
+trace per request.
 
 ---
 
@@ -273,6 +352,38 @@ key is required. SQLite is the development database. Generation can be disabled 
 memory-constrained machines, leaving retrieval fully functional.
 Docker downloads the default model files from pinned HTTPS URLs. The native setup continues to
 use the QVAC registry; Docker can opt into the registry too, including to reuse an existing cache.
+
+The QVAC service listens as soon as it starts and loads its models in the background. Its
+`GET /health` returns `status` (`loading`, `ready` or `failed`) and the state of each model, with
+HTTP 200 only when every enabled model is ready and 503 otherwise. A route whose model is not ready
+answers 503 with code `MODELS_NOT_READY`, so retrieval works as soon as the embedding model is
+loaded. A failed load is logged, reported as `failed` and retried every 30 seconds, also when the
+embedding model is loaded again after a failed ingest. At shutdown the service stops taking requests,
+gives the running ones 5 seconds, then unloads the models, within Docker's limit of 10 seconds.
+
+The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`, `failed` or
+`unreachable`. Study requests that need a model that is not ready return HTTP 503 with
+`MODELS_NOT_READY` and chat answers with a message to that effect. When streaming, both send it as an
+`[ERROR]` frame, so that the page offers "Retry". None is cached. A document ingested in the meantime is marked `qvac_pending`. The study page
+polls this endpoint every 30 seconds and shows a different banner for loading, failed and
+unreachable, which clears when the models are ready.
+
+A generation has no overall time limit. The QVAC service alone decides that the model hangs, after
+`QVAC_STALL_TIMEOUT` seconds (600) without a token: it cancels the run and answers with an error
+(HTTP 504, or an `[ERROR]` frame when streaming). Until then a waiting or running request gets a
+sign of life every 15 seconds: an SSE comment on `/stream`, and `102 Processing` on the JSON routes
+for callers that send `X-Wait-For-Model`. The API gives up after 60 seconds of silence, which means
+that the service itself is gone.
+
+The embedding model takes one job at a time too. Searches and ingests share its queue, and an ingest
+gives the model back after every 8 texts, so a search made meanwhile waits for one batch and not for
+the whole document. A document has an hour for its indexing (`QVAC_INGEST_TIMEOUT`), which starts when
+its turn comes. At the end the index of
+the course is rebuilt, and a search waits for that too: about 2 seconds for 1,500 texts and 10 for
+8,000.
+
+When the caller of a generation route disconnects, the service cancels that run, or drops it if it
+is still queued, so the model is free for the next request.
 
 ---
 
@@ -325,25 +436,111 @@ when `ENVIRONMENT=production`.
 If Redis goes offline while an authenticated request is checking token or token
 family revocation, the API stops the request and returns HTTP 503 with
 `SESSION_VALIDATION_UNAVAILABLE`. The client can retry after Redis recovers.
+A Redis that does not answer counts as offline after one second.
 
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
+Only a refused refresh signs the user out: after a network error, HTTP 429 or 5xx the
+session is kept and the next session read tries again.
+The web app takes the lifetime of the access token from `expires_in`, which the API sends at sign-in
+and at every refresh, so `ACCESS_TOKEN_EXPIRE_MINUTES` is set in the API only. It renews the token one
+minute before the end, or halfway through a lifetime shorter than two minutes.
+In the browser, `withRenewal` in `lib/api.ts` handles an access token that expires while a page
+stays open: a request refused with HTTP 401 renews the session once and is sent again. This is
+safe because every protected endpoint checks the token before it acts.
+The pages do not ask for the session again when the user comes back to the tab: one failed request
+would show them to a signed-in user as to a visitor, and lose what they typed.
+When the user signs out in another tab, the Study page opens the sign-in page, which then comes
+back to the same address. It first asks the server whether the session ended, because NextAuth
+reports a lost connection in the same way.
 
-The authenticated top bar offers Sign out using the existing NextAuth session flow.
+Requests without a valid token are rate-limited by client address. Sign-up, login and token
+refresh each allow 120 requests a minute per address, so that a class behind one public address
+can sign in together. In Docker the API accepts `X-Forwarded-For` only from Caddy and the web
+server, which have fixed addresses in the Compose network; for any other sender it counts the
+address of the connection. Do not publish the port of `web` in production: its clients could
+then choose the address that the API counts. With a CDN or load balancer in front of Caddy, set
+Caddy's `trusted_proxies`, or all users count as one.
+
+The authenticated top bar offers Sign out using the existing NextAuth session flow. The initials
+next to it open the account page, where users change their password or delete their account:
+
+- **Change the password.** It needs the current one. The user's other sessions end, this one stays.
+- **Recover a forgotten password.** The login page links to a form that asks for the address. If an
+  account has it, an email brings a link that works once and for 30 minutes. The answer is the same
+  without an account, and an address gets at most 3 emails in 30 minutes. Setting the new password ends
+  every session and the lockout. Without the SMTP settings the form says that recovery is not
+  available, and there is no other way to set a forgotten password.
+- **Delete the account.** It needs the password and cannot be undone. Quiz attempts, progress,
+  badges, enrolments and certificates are deleted, so the codes of those certificates stop being valid. The
+  courses the user created stay online without an owner: only instructors and admins can manage
+  them. Ratings of answers stay, because they do not say who gave them. The only administrator
+  cannot delete their account.
+
+Wrong passwords on the account page count for the same lockout as the login. Redis keeps the time
+from which older tokens of a user are refused.
+
 Login distinguishes account lockout from general request throttling without promising
 a retry in seconds; server diagnostics are not shown in the login error.
 
 CORS permits `PATCH` requests from configured frontend origins so course, outline
 and lesson edits can pass browser preflight checks. The editing endpoints still
-require authentication and the appropriate instructor/admin role.
+require authentication and the right to manage the course (see below).
 
-Course-material writes (document upload, retry, reindex, delete and course reindex) require the
-instructor/admin role, the same guard as course create, update and delete;
-`tests/integration/test_document_write_authorization.py` asserts `403` for students and success for
-both roles on each of them.
+Any signed-in user can create a course and becomes its owner. The owner can run the whole course
+builder in it: rename and delete the course; upload, retry, reindex and delete documents; generate
+and edit the outline; generate, edit, approve and publish lessons, drafts included; and build chapter
+tests. Instructors and admins can do the same in every course. A course without an owner is open to
+instructors and admins only. Courses are not moderated.
 
-These write endpoints use the shared authentication dependency before checking
-the instructor/admin role. Invalid, expired or revoked credentials return `401`
+**Who can read a course.** Its owner, the enrolled students, instructors and admins. Everybody else
+gets the `404` of a course that does not exist, so an id reveals nothing. The rule covers everything
+in a course: details, documents and their files, lessons, search, study actions, chat, quizzes,
+chapter tests, progress, feedback, generation runs, claiming a certificate and the debug endpoints.
+Enrolled students see the documents and the published lessons. A student who can no longer read a
+course keeps their own attempts and certificates. The public check of a certificate code needs no
+sign-in.
+
+**How a student enrols.** Who manages a course chooses one of three settings, in "Students" on the
+course page:
+
+| Setting | Who sees the course in the list | How a student enrols |
+|---|---|---|
+| Private (default) | Owner and enrolled students | Nobody new can |
+| With the link | Owner and enrolled students | Opens the link of the course, also shown as a QR code, and confirms |
+| Open | Every signed-in user | Presses "Enrol" in the list |
+
+Instructors and admins see every course. Before enrolling, the list shows only the title and the
+description of an open course (`can_read` is `false`). The link (`/join/{code}`) names the course and
+asks to confirm; a visitor who is not signed in signs in or signs up first and comes back to it. A
+wrong link, a replaced one and the one of a private course get the same `404`, and a user can try 20
+links per minute. The link keeps working while the course is open.
+
+Who manages the course sees the name and email address of the enrolled students, and can remove one
+or replace the link. The page tells students this before they enrol; those enrolled by the migration
+were not told. Changing the setting or the link keeps the students already enrolled. Making a course
+private discards its link. A removed student can enrol again while the course is open, or
+with a link that still works: replace the link to prevent it. Only who manages the course receives
+the link from the API.
+
+Migration `0012` makes every existing course private and enrols the students who already have
+progress, attempts or a certificate in it. Instructors and admins are not enrolled.
+
+Reading uses `require_course_reader` and `check_course_reader` in
+`app/middleware/course_access.py`. `tests/integration/test_course_access.py` takes the endpoints from
+the OpenAPI schema and fails when one that takes the id of a course, or of something inside it, does
+not check who is asking.
+
+The endpoints that change a course use one check, `require_course_manager` in the same file, which
+finds the course on the server from the course, document, chapter or lesson id in the URL.
+Uploads are limited to 50 MB per file and 10 per minute per user; retry, reindex, outline generation
+and content generation are also limited to 10 per minute per user. DOCX and PPTX files are limited
+once unpacked too, to 10 MB of XML, SVG images included, and 100 MB in total.
+`tests/integration/test_course_manager_authorization.py` asserts the result for the owner, another
+student, both reviewer roles and an anonymous caller on each endpoint.
+
+These endpoints use the shared authentication dependency before checking the
+right to manage the course. Invalid, expired or revoked credentials return `401`
 without changing documents or scheduling ingestion work.
 
 Endpoint protection is asserted structurally rather than by convention:
@@ -355,8 +552,6 @@ Two defects in this area were found and fixed by that suite: sixteen endpoints a
 and documents APIs declared no authentication at all, and logout blacklisted a refresh token whose
 `jti` the refresh endpoint never checked — so a revoked token kept minting access tokens until it
 expired on its own.
-
-**Not yet implemented.** Refresh token rotation with reuse detection.
 
 ---
 
@@ -374,7 +569,10 @@ and exposed through the courses API and lesson navigation UI.
 The system must track study progress and reward milestones.
 
 **Implementation.** Progress is tracked at lesson, chapter and course level, with a progress API and
-a badge system (definitions plus per-user awards) rendered in the UI.
+a badge system (definitions plus per-user awards) rendered in the UI. Course progress is computed
+from the current data each time it is shown. It counts only the lessons students can see, meaning
+published lessons in published chapters, so drafts do not block completion and a newly published
+lesson lowers the percentage.
 
 ---
 
@@ -391,13 +589,25 @@ Course-filtered attempt history includes course quizzes, lesson quizzes through
 their chapter, and chapter tests through their chapter. It remains restricted to
 the authenticated learner's attempts.
 
-The Study source pane links to a saved lesson quiz. Lesson quizzes and chapter
+The Study source pane links to a saved lesson quiz, which the page reads from
+`GET /lessons/{id}/quiz`. Lesson quizzes and chapter
 tests share one authenticated answer-submission form, which displays the server's
 passing threshold, score and corrections. A missing saved quiz shows an explicit
-unavailable state instead of submitting an ad-hoc Study action.
+unavailable state instead of submitting an ad-hoc Study action. After a failed attempt the student
+can clear the answers and try again: only answers that are sent count as an attempt.
 
-**Quiz question quality (#134).** Both quiz callers (the course builder's
-per-lesson quizzes and the study page's ad-hoc topic quizzes) generate
+Students can open and attempt a lesson quiz only when the lesson and its chapter
+are published, and a chapter test only when the chapter is published. Otherwise
+the API answers `404`. The course owner, instructors and admins can also open unpublished ones.
+
+**Gap.** The **Quiz** action on the study page is separate from all of this. It streams plain
+text from the model (`POST /courses/{course_id}/study/stream`), and the browser parses that text
+into question cards (`StudyOutput.tsx`). It creates no quiz and saves no attempt or score. The API
+can generate and save a quiz on a topic (`POST /courses/{course_id}/quizzes/generate`), but the web
+app does not call it.
+
+**Quiz question quality (#134).** Lesson quizzes from the course builder and
+topic quizzes from `POST /courses/{course_id}/quizzes/generate` generate
 questions through an agent harness (`quiz_harness.py`) rather than a single
 schema-validated model call. For a target of `N` questions, the harness runs:
 
@@ -415,7 +625,9 @@ schema-validated model call. For a target of `N` questions, the harness runs:
    failed.
 4. **Repair** (up to `2N` calls) — a question that fails critique is
    regenerated once, with the failed criteria fed back as explicit feedback,
-   then re-critiqued; whatever that second verdict is, it is final.
+   then re-critiqued. A question whose only fault is that general knowledge can
+   answer it is kept: introductory lessons would have no quiz otherwise. Any other
+   failure is final.
 
 The loop is bounded by construction at `4*N + 1` calls (17 for the default
 `N=4`), never unbounded. Every returned question carries a resolvable source
@@ -423,7 +635,9 @@ chunk id, now persisted on the `Question` row as well as in the API payload.
 If the harness cannot reach the target count, it returns fewer questions
 (or none) rather than malformed output, and reports why in a `trace` object
 (targets planned, generated, rejected with reasons, repaired, final count,
-calls used/budget). `POST /courses/{course_id}/quizzes/generate` returns this
+calls used/budget), and the worker logs why the model gave no question. When a content run
+leaves lessons without a quiz, the review page names them, so they can be regenerated before the
+course is published. `POST /courses/{course_id}/quizzes/generate` returns this
 `trace` as an additive field alongside the generated quiz; the course-builder
 path logs it instead of surfacing it in the UI. A manual review of 20
 generated questions against real course material is a follow-up to this
@@ -431,15 +645,27 @@ implementation, tracked in #134.
 
 ---
 
-### 25. Completion certificates — 🔴 Not implemented
+### 25. Completion certificates — 🟡 Partially implemented
 
 The system must issue completion certificates and allow public verification by code.
 
-**Implementation.** The certificate entity is modelled and migrated, and both endpoints (list own
-certificates, verify by code) are defined.
+**Implementation.** A student who has completed every published lesson of a course, and passed the
+test of every published chapter that has one, can claim a certificate on the study page, which then
+shows its code, also after a reload. The study page links to the chapter tests and shows which ones
+are still to pass. The grade on the certificate is the average of the best passing scores; without
+chapter tests there is no grade. A pass on an earlier version of a test counts. Progress is computed
+when the certificate is requested. A certificate that was already issued stays valid when lessons or
+tests are added later, and asking again returns the same one. Every course can give certificates,
+whoever created it.
 
-**Gap.** The endpoints are stubs returning an empty list and an always-invalid verification. The
-certificate service contains no logic.
+`GET /certificates/verify/{code}` is public and ignores letter case. It returns whether the
+certificate is valid or revoked, the course name and the issue date, and nothing about the student.
+Codes are 16 random hexadecimal characters.
+
+Only admins can revoke a certificate. Deleting a course revokes all of its certificates. A student
+whose certificate was revoked cannot get a new one for that course: the request fails with `409`.
+
+**Gap.** The web app has no page to verify a code, only the API does.
 
 ---
 
@@ -449,8 +675,8 @@ Beyond explicit study actions, the system must support free-form follow-up quest
 conversational context.
 
 **Implementation.** A chat endpoint accepts conversation history and answers through the full
-hybrid retrieval pipeline, with token streaming to the client. See the consolidation note in
-requirement 8.
+hybrid retrieval pipeline, with token streaming to the client. The answer is in the
+language of the question. See the consolidation note in requirement 8.
 
 ---
 
@@ -458,29 +684,47 @@ requirement 8.
 
 The system must avoid recomputing identical work, degrade gracefully, and collect quality signals.
 
-**Implementation.** A semantic cache keyed by query, action and course short-circuits near-identical
-requests. Background ingestion runs on a queue. Generation failures fall back to raw retrieval.
+**Implementation.** A cache keyed by query, action and course short-circuits identical requests.
+The cache of a course is cleared when a document is ingested, re-indexed or deleted.
+Background ingestion runs on a queue. Generation failures are reported with a retry
+option and are not cached; retrieval-only mode keeps working without generation.
 Students can submit feedback on answer quality, persisted for later analysis.
 
 ---
 
 ### 28. Manual course-outline editing — ✅ Implemented
 
-Reviewers must be able to correct a generated course outline without regenerating it. They can
-rename, reorder, create and delete chapters and lessons; move lessons between chapters; and merge
-or split chapters from the course review page. Every operation is persisted immediately.
+Reviewers (the course owner, instructors and admins) must be able to correct a generated course
+outline without regenerating it. They can rename, reorder, create and delete chapters and lessons;
+move lessons between chapters; and merge or split chapters from the course review page. Every
+operation is persisted immediately.
 
-**Implementation.** Instructor/admin-only outline actions are applied transactionally. Moving a
-lesson keeps its generated content, quiz relationship and source references intact. Destructive
+**Implementation.** The review page shows draft and published chapters, so lessons can still be corrected
+and chapter tests built after publishing. Outline actions, open to those reviewers only, are applied
+transactionally.
+Moving a lesson keeps its generated content, quiz relationship and source references intact. Destructive
 operations require explicit UI confirmation, and deleting a non-empty chapter requires the API
 caller to either confirm cascading deletion or identify a destination chapter. Chapters and
 lessons record whether and when a human modified them, and the review UI displays that provenance.
 
-Document changes invalidate the outline without deleting it. Lessons retain source snapshots with
+On a phone the review page shows the outline and the lesson in two tabs, and choosing a lesson opens
+its tab. Opening another lesson asks first when the text of the current one is not saved. When a generation fails, the page says why in plain words; the exception is in the log only.
+
+Document changes invalidate the outline, if the course has one, without deleting it. Lessons retain source snapshots with
 document IDs and content hashes, so deletion and parser-driven chunk changes remain detectable.
 Affected lessons and chapters are marked stale, reviewers can accept them or regenerate them, and
-human-edited content requires explicit overwrite confirmation. Stale lessons block publication,
+human-edited content requires explicit overwrite confirmation. Edits made while a generation run is
+in progress are kept, and a run that fails leaves the existing outline unchanged. A lesson that the model bases on no
+existing topic is left out. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
+
+A course has one generation run at a time: a second request is refused until the first run ends.
+The review page follows a run in progress also when it opens or reloads: it shows the progress, keeps
+the buttons that start a generation disabled, and at the end reports the result and updates the content.
+A generation run ends with the worker that executes it: the queue does not retry it, and the reviewer
+starts it again (lessons already written are kept). While a job runs, its worker renews a two-minute
+mark in Redis. When the mark expires, the API closes the run the next time the outline or the run is
+read.
 
 ---
 
@@ -489,11 +733,11 @@ and student-facing lesson lists expose published content only.
 | Status | Count | Requirements |
 |---|---|---|
 | ✅ Implemented | 23 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23, 26, 27, 28 |
-| 🟡 Partial | 3 | 8, 15, 20 |
-| 🔴 Not implemented | 2 | 24, 25 |
+| 🟡 Partial | 5 | 8, 15, 20, 24, 25 |
+| 🔴 Not implemented | 0 | — |
 
-The study core specified in Part I is substantially complete. The open work concentrates in three
-areas: unifying the two retrieval paths (requirement 8, which also unblocks 20), completing the
+The study core specified in Part I is substantially complete. The open work concentrates in two
+areas: completing the
 assessment and certificate layer (requirements 24 and 25), and building a real past-exam flow
 (requirement 15).
 
@@ -508,10 +752,9 @@ Selected behaviours are configurable and their defaults matter when reading this
 | Generation enabled | on | Disable for retrieval-only mode on low-memory machines |
 | Hybrid/HyDE query expansion | on | Expands the retrieval query |
 | Query rewriting | off | Rewrites the raw question before dense retrieval |
-| Context compression | on | Trims passages to relevant sentences before generation |
+| Context compression | off | Trims passages to relevant sentences before generation |
 | Contextual chunking | off | Prepends generated context prefixes at ingest time |
 | Semantic cache | on | Requires Redis |
 | Docling parser | off | Opt-in higher-quality PDF parsing with fallback |
-| ChromaDB indexing | skipped | QVAC-only indexing by default |
 
 The full variable reference lives in the README and the configuration document.

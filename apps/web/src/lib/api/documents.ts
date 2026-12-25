@@ -1,4 +1,4 @@
-import { apiFetch, ApiError, errorMessageFromBody } from '@/lib/api';
+import { apiFetch, ApiError, authorizedFetch, errorMessageFromBody, withRenewal } from '@/lib/api';
 
 const _API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ||
@@ -32,15 +32,6 @@ export async function fetchDocumentsList(
   });
 }
 
-export async function fetchDocumentStatus(
-  documentId: string,
-  accessToken?: string
-): Promise<ApiDocumentStatusResponse> {
-  return apiFetch<ApiDocumentStatusResponse>(`/documents/${documentId}/status`, {
-    accessToken,
-  });
-}
-
 export async function fetchDocumentDetail(
   documentId: string,
   accessToken?: string
@@ -50,13 +41,23 @@ export async function fetchDocumentDetail(
   });
 }
 
+/** What to read: a page or slide, a cited passage, or the text from a position. None: a short sample. */
+interface PreviewPlace {
+  page?: number;
+  chunk?: string;
+  position?: number;
+}
+
 export async function fetchDocumentPreview(
   documentId: string,
   accessToken?: string,
-  page?: number
+  place: PreviewPlace = {}
 ): Promise<ApiDocumentPreview> {
-  const query = page === undefined ? '' : `?page=${page}`;
-  return apiFetch<ApiDocumentPreview>(`/documents/${documentId}/preview${query}`, {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(place))
+    if (value !== undefined) params.set(name, String(value));
+  const query = params.toString();
+  return apiFetch<ApiDocumentPreview>(`/documents/${documentId}/preview${query && `?${query}`}`, {
     accessToken,
   });
 }
@@ -67,11 +68,11 @@ export async function fetchDocumentPdf(
   accessToken: string,
   signal?: AbortSignal
 ): Promise<Blob> {
-  const response = await fetch(`${_API_BASE}/documents/${encodeURIComponent(documentId)}/file`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    signal,
-    cache: 'no-store',
-  });
+  const response = await authorizedFetch(
+    `${_API_BASE}/documents/${encodeURIComponent(documentId)}/file`,
+    accessToken,
+    { signal, cache: 'no-store' }
+  );
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new ApiError(
@@ -82,22 +83,6 @@ export async function fetchDocumentPdf(
   const pdf = await response.blob();
   if (pdf.type !== 'application/pdf') throw new Error('The source is not a PDF.');
   return pdf;
-}
-
-export async function uploadDocument(
-  courseId: string,
-  file: File,
-  accessToken?: string,
-  documentType = 'lecture'
-): Promise<ApiDocumentListItem> {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('document_type', documentType);
-  return apiFetch<ApiDocumentListItem>(`/courses/${courseId}/documents`, {
-    method: 'POST',
-    body: formData,
-    accessToken,
-  });
 }
 
 export async function retryDocument(
@@ -130,50 +115,48 @@ export async function deleteDocument(
   });
 }
 
-export function uploadDocumentWithProgress(
+export async function uploadDocumentWithProgress(
   courseId: string,
   file: File,
   accessToken: string | undefined,
   documentType: string,
   onProgress: (pct: number) => void
 ): Promise<ApiDocumentListItem> {
-  return new Promise((resolve, reject) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('document_type', documentType);
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('document_type', documentType);
 
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${_API_BASE}/courses/${courseId}/documents`);
-    if (accessToken) xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+  const send = (token?: string) =>
+    new Promise<XMLHttpRequest>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${_API_BASE}/courses/${courseId}/documents`);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 
-    xhr.upload.addEventListener('progress', (e) => {
-      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+      xhr.upload.addEventListener('progress', (e) => {
+        if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+      });
+      xhr.addEventListener('load', () => resolve(xhr));
+      xhr.addEventListener('error', () => reject(new Error('Network error during upload')));
+      xhr.addEventListener('abort', () => reject(new Error('Upload aborted')));
+
+      xhr.send(formData);
     });
 
-    xhr.addEventListener('load', () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText) as ApiDocumentListItem);
-        } catch {
-          reject(new Error('Invalid server response'));
-        }
-      } else {
-        let message = `Upload failed (${xhr.status})`;
-        try {
-          const body = JSON.parse(xhr.responseText) as { detail?: string };
-          if (body.detail) message = body.detail;
-        } catch {
-          /* use default message */
-        }
-        reject(new Error(message));
-      }
-    });
-
-    xhr.addEventListener('error', () => reject(new Error('Network error during upload')));
-    xhr.addEventListener('abort', () => reject(new Error('Upload aborted')));
-
-    xhr.send(formData);
-  });
+  const { status, responseText } = await withRenewal(accessToken, send);
+  if (status >= 200 && status < 300) {
+    try {
+      return JSON.parse(responseText) as ApiDocumentListItem;
+    } catch {
+      throw new Error('Invalid server response');
+    }
+  }
+  let message = `Upload failed (${status})`;
+  try {
+    message = errorMessageFromBody(JSON.parse(responseText)) ?? message;
+  } catch {
+    /* use default message */
+  }
+  throw new ApiError(status, message);
 }
 
 // ── Adapted calls (UI types) ───────────────────────────────────────────
@@ -213,34 +196,8 @@ export async function getDocumentDetailView(
 export async function getDocumentPreviewView(
   documentId: string,
   accessToken?: string,
-  page?: number
+  place?: PreviewPlace
 ): Promise<DocumentPreviewView> {
-  const item = await fetchDocumentPreview(documentId, accessToken, page);
+  const item = await fetchDocumentPreview(documentId, accessToken, place);
   return toDocumentPreviewView(item);
-}
-
-// ── Polling helper ──────────────────────────────────────────────────────
-
-export async function pollDocumentUntilTerminal(
-  documentId: string,
-  accessToken?: string,
-  intervalMs = 3000,
-  maxAttempts = 60
-): Promise<ApiDocumentStatusResponse> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const status = await fetchDocumentStatus(documentId, accessToken);
-      if (status.status === 'ready' || status.status === 'error') {
-        return status;
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.status >= 500) {
-        // transient — keep polling
-      } else {
-        throw err;
-      }
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error('Document processing timed out');
 }

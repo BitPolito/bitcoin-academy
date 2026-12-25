@@ -25,7 +25,7 @@ await mock.module("@qvac/sdk", {
 process.env.QVAC_LLM_ENABLED = "false";
 delete process.env.QVAC_MODEL_TRANSPORT;
 delete process.env.QVAC_EMB_SRC;
-const { initModels, reloadEmbeddingModel, getEmbeddingModelId } = await import("../src/models.js");
+const { initModels, reloadEmbeddingModel, getEmbeddingModelId, getModelStatus } = await import("../src/models.js");
 
 describe("reloadEmbeddingModel", () => {
   beforeEach(() => {
@@ -54,6 +54,24 @@ describe("reloadEmbeddingModel", () => {
 
     assert.equal(mockLoadModel.mock.calls.length, 1);
     assert.equal(getEmbeddingModelId(), after);
+  });
+
+  it("is not ready after a failed reload, until a retry succeeds", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const offline = async () => { throw new Error("load failed"); };
+    mockLoadModel.mock.mockImplementationOnce(offline, 0);
+    mockLoadModel.mock.mockImplementationOnce(offline, 1);
+
+    await assert.rejects(reloadEmbeddingModel(), /load failed/);
+    await settle();
+    assert.equal(getModelStatus().status, "failed");
+    assert.equal(getEmbeddingModelId(), null);
+
+    t.mock.timers.tick(30_000);
+    await settle();
+    assert.equal(getModelStatus().status, "ready");
+    assert.equal(getEmbeddingModelId(), `emb-${loadCount}`);
   });
 });
 

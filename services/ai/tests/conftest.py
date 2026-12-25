@@ -30,6 +30,7 @@ from app.db.models import (
     Base,
     Chapter,
     Course,
+    Enrolment,
     Lesson,
     Section,
     User,
@@ -96,6 +97,13 @@ def db(engine) -> Session:
     _seed_badges(session)
     yield session
     session.close()
+
+
+@pytest.fixture
+def enforce_foreign_keys(engine) -> None:
+    """Make SQLite reject orphan rows, as Postgres does in production."""
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 def _seed_badges(session: Session) -> None:
@@ -174,6 +182,21 @@ def make_course_with_lessons(db: Session, n_lessons: int = 2):
     for obj in [section, course, chapter] + lessons:
         db.refresh(obj)
     return course, lessons
+
+
+def enrol(db: Session, user: User, course: Course) -> None:
+    """Let a student read a course."""
+    db.add(Enrolment(user_id=user.id, course_id=course.id))
+    db.commit()
+
+
+@pytest.fixture
+def documents_exist(monkeypatch):
+    """Retrieval drops chunks of documents missing from the database: accept the
+    invented document ids of tests that have no database."""
+    from app.repositories import document_repo
+
+    monkeypatch.setattr(document_repo, "existing_ids", lambda db, ids: ids)
 
 
 # ---------------------------------------------------------------------------

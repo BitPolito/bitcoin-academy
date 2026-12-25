@@ -9,8 +9,10 @@ from app.rag import query_rewriter
 from app.core.errors import ExternalServiceError
 from app.schemas.study_schemas import StudyAction
 from app.services import study_service
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 from tests.integration.test_study_api import _auth, _study_payload
+
+pytestmark = pytest.mark.usefixtures("documents_exist")
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +32,7 @@ def isolated_retrieval(monkeypatch):
 def test_retrieval_failure_is_an_error_not_an_empty_answer(client, db, stream, error, code, message):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     suffix = "/stream" if stream else ""
     with patch.object(study_service, "unified_retrieval", side_effect=error), \
          patch.object(study_service, "_generate", new_callable=AsyncMock) as generate, \
@@ -84,27 +87,12 @@ async def test_two_hop_keeps_useful_evidence_but_does_not_hide_failure(
                 )
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_qvac_connection_error_still_accepts_chroma_fallback():
-    from tests.unit.test_study_service import _make_chunk
-
-    chunk = _make_chunk()
-    with patch.object(study_service._qvac_client, "post", side_effect=httpx.ConnectError("down")), \
-         patch("app.rag.retriever._chroma_retrieve", return_value=[chunk]), \
-         patch("app.services.hybrid_search.bm25_search", return_value=[]), \
-         patch("app.services.reranker.rerank", side_effect=lambda q, chunks: chunks), \
-         patch("app.services.reranker.mmr_select", side_effect=lambda chunks, k: chunks), \
-         patch("app.services.parent_expansion.expand_to_parents", side_effect=lambda chunks: chunks):
-        _, pack = await study_service._retrieve("Bitcoin", "course-1", StudyAction.EXPLAIN)
-    assert pack.chunks[0].chunk_id == chunk.chunk_id
-
-
 @pytest.mark.integration
 @pytest.mark.parametrize("stream", [False, True])
 def test_successful_empty_search_remains_a_normal_result(client, db, stream):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     suffix = "/stream" if stream else ""
     with patch.object(study_service, "unified_retrieval", return_value=([], [])), \
          patch.object(study_service, "_generate", new_callable=AsyncMock) as generate, \
@@ -123,3 +111,35 @@ def test_successful_empty_search_remains_a_normal_result(client, db, stream):
     generate.assert_not_called()
     stream_generate.assert_not_called()
     cache.assert_not_called()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["study", "study/stream"])
+def test_an_unknown_course_answers_404_before_retrieval_and_cache(client, db, path):
+    cached = {"answer": "cached answer", "citations": []}
+    with patch("app.services.cache_service.get_cached", return_value=cached) as cache, \
+         patch.object(study_service, "unified_retrieval", return_value=([], [])) as retrieval:
+        response = client.post(
+            f"/api/courses/no-such-course/{path}",
+            json=_study_payload(), headers=_auth(make_user(db).id),
+        )
+
+    assert response.status_code == 404
+    cache.assert_not_called()
+    retrieval.assert_not_called()
+
+
+@pytest.mark.integration
+def test_an_unexpected_stream_failure_is_logged_but_not_shown(client, db, caplog):
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
+    with patch.object(study_service, "_retrieve_multi", side_effect=RuntimeError("private path")):
+        response = client.post(
+            f"/api/courses/{course.id}/study/stream",
+            json=_study_payload(), headers=_auth(user.id),
+        )
+
+    assert response.text.split("\n\n") == [
+        'data: "[ERROR] The answer could not be completed. Please retry."', "data: [DONE]", ""]
+    assert "private path" in caplog.text

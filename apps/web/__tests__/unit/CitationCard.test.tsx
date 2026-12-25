@@ -54,6 +54,15 @@ describe('CitationCard', () => {
     );
   });
 
+  it('names the cited passage, so two citations of one document open two places', () => {
+    const citation = { ...baseCitation, page: 1, chunk_id: 'doc-abc_p0007_c0002' };
+    render(<CitationCard citation={citation} courseId="c1" index={1} />);
+    fireEvent.click(screen.getByText(/View in source/));
+    expect(mockPush).toHaveBeenCalledWith(
+      '/courses/c1/documents/doc-abc/preview?page=1&chunk=doc-abc_p0007_c0002'
+    );
+  });
+
   it('uses slide parameter in URL when only slide is set', () => {
     const citation = { ...baseCitation, page: 0, slide: 3 };
     render(<CitationCard citation={citation} courseId="c2" index={2} />);
@@ -83,6 +92,12 @@ describe('CitationCard', () => {
     const longSnippet = 'x'.repeat(200);
     render(<CitationCard citation={{ ...baseCitation, snippet: longSnippet }} courseId="c1" index={1} />);
     expect(screen.getByText(/x{1,180}…/)).toBeInTheDocument();
+  });
+
+  it('cuts a long snippet between words', () => {
+    const snippet = 'unspent outputs '.repeat(20);
+    render(<CitationCard citation={{ ...baseCitation, snippet }} courseId="c1" index={1} />);
+    expect(screen.getByText(/(unspent|outputs)…”$/)).toBeInTheDocument();
   });
 
   it('renders "Source" as fallback label when label and location are empty', () => {

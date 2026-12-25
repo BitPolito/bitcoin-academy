@@ -24,6 +24,7 @@ function streamingResponse(chunks: string[], status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
+    json: async () => ({}),
     body: {
       getReader: () => ({
         read: async () =>
@@ -162,6 +163,16 @@ describe('sendStudyActionStream', () => {
     expect(tokens).toEqual(['real token']);
   });
 
+  it('reports interruption when the connection breaks', async () => {
+    const response = streamingResponse([]);
+    response.body!.getReader = () =>
+      ({ read: async () => { throw new TypeError('network error'); } }) as never;
+    mockFetch.mockResolvedValue(response);
+    await expect(
+      sendStudyActionStream('c1', 'explain', 'q', () => {}, () => {})
+    ).rejects.toThrow('Answer interrupted. Please retry.');
+  });
+
   it('reports interruption when the connection ends without [DONE]', async () => {
     await expect(collect([sse('token')])).rejects.toThrow('Answer interrupted. Please retry.');
   });
@@ -192,15 +203,15 @@ describe('sendStudyActionStream', () => {
 
     await expect(
       sendStudyActionStream('c1', 'explain', 'q', () => {}, () => {})
-    ).rejects.toThrow(/Troppe richieste/);
+    ).rejects.toThrow(/Too many requests/);
   });
 
-  it('reports the status code for other failures', async () => {
+  it('reports other failures without a status code', async () => {
     mockFetch.mockResolvedValue(streamingResponse([], 500));
 
     await expect(
       sendStudyActionStream('c1', 'explain', 'q', () => {}, () => {})
-    ).rejects.toThrow('Stream request failed (500)');
+    ).rejects.toThrow('Something went wrong. Please try again.');
   });
 
   it('surfaces the validation message for a rejected query', async () => {

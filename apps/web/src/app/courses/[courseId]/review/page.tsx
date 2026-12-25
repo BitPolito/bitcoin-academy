@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
-import { SplitPane } from '@/components/study/SplitPane';
+import { SplitPane, type PaneTab } from '@/components/study/SplitPane';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { useToast } from '@/components/ui/Toast';
+import { ApiError } from '@/lib/api';
 import { getCourse, type Course } from '@/lib/services/courses';
+import { canEditCourse } from '@/lib/auth/roles';
 import { generateChapterTest } from '@/lib/services/chapterTests';
 import {
   approveLesson,
@@ -19,18 +21,18 @@ import {
   patchLesson,
   publishCourse,
   type ChapterDraft,
+  type GenerationRun,
   type LessonContent,
   type LessonDraft,
   type OutlineResponse,
 } from '@/lib/services/courseBuilder';
 
 const POLL_INTERVAL_MS = 3_000;
-const POLL_TIMEOUT_MS = 20 * 60 * 1_000;
 
 const STATUS_DOT: Record<string, string> = {
-  published: '#1a7f3a',
-  needs_review: '#a55a00',
-  draft: '#7a7f9a',
+  published: 'var(--color-ok)',
+  needs_review: 'var(--color-warn)',
+  draft: 'var(--color-idle)',
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -39,9 +41,19 @@ const STATUS_LABEL: Record<string, string> = {
   draft: 'Draft',
 };
 
+const PROGRESS_WARNING = 'Students also lose their progress on it. ';
+
+const RUN_RESULT: Record<string, string> = { done: 'finished', error: 'failed' };
+
+/** How far a run is, as " (3/12)": the other stages have internal names. */
+function progress(stage?: string): string {
+  const count = stage?.match(/\d+\/\d+/)?.[0];
+  return count ? ` (${count})` : '';
+}
+
 function StatusChip({ status }: { status?: string }) {
   const s = status || 'draft';
-  const dot = STATUS_DOT[s] || '#7a7f9a';
+  const dot = STATUS_DOT[s] || 'var(--color-idle)';
   return (
     <span className="chip" style={{ color: dot, borderColor: dot, border: '1px solid' }}>
       <span
@@ -54,49 +66,69 @@ function StatusChip({ status }: { status?: string }) {
 }
 
 // ---------------------------------------------------------------------------
-// Run polling — reused for outline generation and content generation
+// Run polling — a course has one generation run at a time, of its outline or of its content
 // ---------------------------------------------------------------------------
 
-function usePollRun(accessToken: string | undefined, onDone: () => void) {
-  const [runId, setRunId] = useState<string | null>(null);
-  const [run, setRun] = useState<{ status: string; stage?: string; error_message?: string } | null>(
-    null
-  );
-  const startRef = useRef<number | null>(null);
+type RunKind = 'outline' | 'content';
+type FollowedRun = Pick<GenerationRun, 'id' | 'status' | 'stage' | 'error_message'> & {
+  kind?: RunKind;
+};
 
-  const start = useCallback((id: string) => {
-    setRunId(id);
-    setRun({ status: 'queued' });
-    startRef.current = Date.now();
+const isUnfinished = (run?: Pick<GenerationRun, 'status'> | null) =>
+  run?.status === 'queued' || run?.status === 'running';
+
+/** What a run generates: only its stages tell, and not the first ("init") or the last ("done"). */
+function kindOfStage(stage?: string): RunKind | undefined {
+  if (stage?.startsWith('lesson_')) return 'content';
+  return /^(map_|reduce|persist)/.test(stage ?? '') ? 'outline' : undefined;
+}
+
+const RUN_NAME = { outline: 'Outline generation', content: 'Content generation' };
+const runName = (run: FollowedRun) => (run.kind ? RUN_NAME[run.kind] : 'Generation');
+
+function usePollRun(accessToken: string | undefined, onEnd: (run: FollowedRun) => void) {
+  const [run, setRun] = useState<FollowedRun | null>(null);
+  // The run can end long after it starts: call what the page needs then, not at the start.
+  const onEndRef = useRef(onEnd);
+  useEffect(() => {
+    onEndRef.current = onEnd;
+  });
+
+  /** Follows *next*, unless another run is still being followed. */
+  const follow = useCallback((next: FollowedRun) => {
+    const kind = next.kind ?? kindOfStage(next.stage);
+    setRun((current) => (isUnfinished(current) ? current : { ...next, kind }));
   }, []);
 
+  const runId = run?.id;
+  const runKind = run?.kind;
+  const isRunning = isUnfinished(run);
   useEffect(() => {
-    if (!runId) return;
-    if (run?.status === 'done' || run?.status === 'error') return;
+    if (!runId || !isRunning) return;
 
-    const id = setInterval(async () => {
-      if (Date.now() - (startRef.current ?? Date.now()) >= POLL_TIMEOUT_MS) {
-        clearInterval(id);
-        return;
-      }
+    let isStopped = false;
+    const stop = () => {
+      isStopped = true;
+      clearInterval(timer);
+    };
+    const timer = setInterval(async () => {
       try {
-        const updated = await getGenerationRun(runId, accessToken);
+        const latest = await getGenerationRun(runId, accessToken);
+        if (isStopped) return;
+        const updated = { ...latest, id: runId, kind: runKind ?? kindOfStage(latest.stage) };
         setRun(updated);
-        if (updated.status === 'done') {
-          clearInterval(id);
-          onDone();
-        } else if (updated.status === 'error') {
-          clearInterval(id);
+        if (!isUnfinished(updated)) {
+          stop();
+          onEndRef.current(updated);
         }
       } catch {
         /* transient — keep polling */
       }
     }, POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runId, run?.status, accessToken]);
+    return stop;
+  }, [runId, runKind, isRunning, accessToken]);
 
-  return { runId, run, start };
+  return { run, isRunning, follow };
 }
 
 export default function CourseReviewPage() {
@@ -113,7 +145,15 @@ export default function CourseReviewPage() {
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
   const [lesson, setLesson] = useState<LessonContent | null>(null);
   const [lessonLoading, setLessonLoading] = useState(false);
+  // The lesson chosen last: answers about any other one must not change the panel.
+  const openLessonId = useRef<string | null>(null);
+  const lastLoad = useRef(0);
+  const regenerated = useRef<{ lessonId: string; text: string } | null>(null);
   const [editedContent, setEditedContent] = useState('');
+  const hasUnsavedText =
+    !!lesson && lesson.id === selectedLessonId && editedContent !== lesson.content;
+  const [tab, setTab] = useState<PaneTab>('left');
+  const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
@@ -126,25 +166,40 @@ export default function CourseReviewPage() {
     }
   }, [courseId, accessToken, showToast]);
 
-  const outlinePoll = usePollRun(accessToken, () => {
-    showToast('Outline generated.', 'ok');
+  const { run, isRunning, follow } = usePollRun(accessToken, (ended) => {
+    const succeeded = ended.status === 'done';
+    if (succeeded)
+      showToast(
+        ended.kind === 'outline' ? 'Outline generated.' : `${runName(ended)} finished.`,
+        'ok'
+      );
     refreshOutline();
+    if (ended.kind === 'outline' || !selectedLessonId) return;
+    // A run that fails may have written this lesson already. Unsaved text gives way only to
+    // the regeneration of this lesson, and only if it is what the reviewer agreed to replace.
+    const replaced = regenerated.current;
+    const replaceText =
+      succeeded && replaced?.lessonId === selectedLessonId && replaced.text === editedContent;
+    loadLesson(selectedLessonId, { keepText: hasUnsavedText && !replaceText });
   });
-  const contentPoll = usePollRun(accessToken, () => {
-    showToast('Content generation finished.', 'ok');
-    refreshOutline();
-    if (selectedLessonId) loadLesson(selectedLessonId);
-  });
+
+  // A run started before this page opened, or elsewhere. An outline read before the end of a
+  // run still shows it as running: do not follow that one again.
+  const lastRun = outline?.generation_run;
+  const runId = run?.id;
+  useEffect(() => {
+    if (lastRun && isUnfinished(lastRun) && lastRun.id !== runId) {
+      regenerated.current = null;
+      follow(lastRun);
+    }
+  }, [lastRun, runId, follow]);
 
   useEffect(() => {
     async function load() {
       try {
-        const [c, o] = await Promise.all([
-          getCourse(courseId, accessToken),
-          getOutline(courseId, accessToken),
-        ]);
+        const c = await getCourse(courseId, accessToken);
+        if (canEditCourse(c, session?.user)) setOutline(await getOutline(courseId, accessToken));
         setCourse(c);
-        setOutline(o);
       } catch {
         showToast('Could not load course.', 'err');
       } finally {
@@ -156,53 +211,86 @@ export default function CourseReviewPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [courseId, accessToken]);
 
-  async function loadLesson(lessonId: string) {
+  async function loadLesson(lessonId: string, { keepText = false } = {}) {
+    const load = ++lastLoad.current;
+    openLessonId.current = lessonId;
     setSelectedLessonId(lessonId);
-    setLessonLoading(true);
+    if (!keepText) setLessonLoading(true);
+    let data: LessonContent | null = null;
     try {
-      const data = await getLessonContent(lessonId, accessToken);
-      setLesson(data);
-      setEditedContent(data.content);
+      data = await getLessonContent(lessonId, accessToken);
     } catch {
       showToast('Could not load lesson.', 'err');
-    } finally {
-      setLessonLoading(false);
     }
+    if (load !== lastLoad.current) return;
+    setLessonLoading(false);
+    if (keepText) {
+      if (data) setLesson(data);
+      return;
+    }
+    setLesson(data);
+    setEditedContent(data?.content ?? '');
+  }
+
+  function handleSelectLesson(lessonId: string) {
+    const isOpen = lessonId === selectedLessonId;
+    if (
+      hasUnsavedText &&
+      !isOpen &&
+      !window.confirm('Open another lesson and lose the unsaved changes to this one?')
+    )
+      return;
+    setTab('right');
+    if (!(hasUnsavedText && isOpen)) loadLesson(lessonId);
+  }
+
+  /** The API explains a refused run (409: another one is active); other errors use *fallback*. */
+  function reportStartError(err: unknown, fallback: string) {
+    const isRefused = err instanceof ApiError && err.status === 409;
+    showToast(isRefused ? err.message : fallback, 'err');
+    if (isRefused) refreshOutline(); // it reports the active run, which the page then follows
   }
 
   async function handleGenerateOutline() {
     const hasHumanEdits = outline?.chapters.some(
       (chapter) =>
-        chapter.is_human_modified || chapter.lessons.some((item) => item.is_human_modified)
+        chapter.status === 'draft' &&
+        (chapter.is_human_modified || chapter.lessons.some((item) => item.is_human_modified))
     );
     if (hasHumanEdits && !window.confirm('Regenerate the full outline and replace manual edits?'))
       return;
     try {
       const { run_id } = await generateOutline(courseId, accessToken, !!hasHumanEdits);
-      outlinePoll.start(run_id);
+      follow({ id: run_id, status: 'queued', kind: 'outline' });
       showToast('Outline generation started…', 'ok');
-    } catch {
-      showToast('Could not start outline generation.', 'err');
+    } catch (err) {
+      reportStartError(err, 'Could not start outline generation.');
     }
   }
 
   async function handleGenerateContent() {
     try {
       const { run_id } = await generateContent(courseId, undefined, accessToken);
-      contentPoll.start(run_id);
+      regenerated.current = null;
+      follow({ id: run_id, status: 'queued', kind: 'content' });
       showToast('Content generation started…', 'ok');
-    } catch {
-      showToast('Could not start content generation. Generate an outline first.', 'err');
+    } catch (err) {
+      reportStartError(err, 'Could not start content generation. Generate an outline first.');
     }
   }
 
   async function handleRegenerateLesson() {
     if (!selectedLessonId) return;
-    const selected = outline?.chapters
-      .flatMap((chapter) => chapter.lessons)
-      .find((item) => item.id === selectedLessonId);
-    if (selected?.is_human_modified && !window.confirm('Replace the manual edits to this lesson?'))
-      return;
+    const chapter = outline?.chapters.find((item) =>
+      item.lessons.some(({ id }) => id === selectedLessonId)
+    );
+    const selected = chapter?.lessons.find((item) => item.id === selectedLessonId);
+    const warnings = [
+      (selected?.is_human_modified || hasUnsavedText) && 'Replace the manual edits to this lesson?',
+      chapter?.status === 'published' &&
+        'Students cannot read this lesson if the new text needs a review, until you approve it. Continue?',
+    ].filter(Boolean);
+    if (warnings.length && !window.confirm(warnings.join('\n\n'))) return;
     try {
       const { run_id } = await generateContent(
         courseId,
@@ -210,10 +298,11 @@ export default function CourseReviewPage() {
         accessToken,
         !!selected?.is_human_modified
       );
-      contentPoll.start(run_id);
+      follow({ id: run_id, status: 'queued', kind: 'content' });
+      regenerated.current = { lessonId: selectedLessonId, text: editedContent };
       showToast('Regenerating lesson…', 'ok');
-    } catch {
-      showToast('Could not start regeneration.', 'err');
+    } catch (err) {
+      reportStartError(err, 'Could not start regeneration.');
     }
   }
 
@@ -222,8 +311,10 @@ export default function CourseReviewPage() {
     setSaving(true);
     try {
       const updated = await patchLesson(selectedLessonId, { content: editedContent }, accessToken);
-      setLesson(updated);
-      setEditedContent(updated.content);
+      if (openLessonId.current === selectedLessonId) {
+        setLesson(updated);
+        setEditedContent(updated.content);
+      }
       showToast('Saved.', 'ok');
       refreshOutline();
     } catch {
@@ -238,7 +329,7 @@ export default function CourseReviewPage() {
     try {
       await approveLesson(selectedLessonId, accessToken);
       showToast('Lesson approved.', 'ok');
-      if (selectedLessonId) loadLesson(selectedLessonId);
+      if (openLessonId.current === selectedLessonId) loadLesson(selectedLessonId);
       refreshOutline();
     } catch {
       showToast('Could not approve lesson.', 'err');
@@ -277,7 +368,7 @@ export default function CourseReviewPage() {
       <main className="max-w-8xl mx-auto px-6 py-6">
         <div
           className="b-hard rounded-lg p-6 text-center"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           <p className="text-sm">Course not found</p>
         </div>
@@ -285,19 +376,40 @@ export default function CourseReviewPage() {
     );
   }
 
+  if (!canEditCourse(course, session?.user)) {
+    return (
+      <main className="max-w-8xl mx-auto px-6 py-6">
+        <div className="b-hard rounded-lg p-6 text-center">
+          <p className="text-sm">
+            Only the course owner, an instructor or an admin can review this course.
+          </p>
+          <button
+            className="btn-ghost mt-3"
+            onClick={() => router.push(`/courses/${courseId}`)}
+          >
+            ← Back
+          </button>
+        </div>
+      </main>
+    );
+  }
+
   const hasChapters = (outline?.chapters.length ?? 0) > 0;
-  const isOutlineRunning = outlinePoll.run && !['done', 'error'].includes(outlinePoll.run.status);
-  const isContentRunning = contentPoll.run && !['done', 'error'].includes(contentPoll.run.status);
+  const hasDrafts = !!outline?.chapters.some((chapter) => chapter.status === 'draft');
+  const lastRunStatus = lastRun && (run?.id === lastRun.id ? run : lastRun).status;
+  const lastRunTime = lastRun?.finished_at ?? lastRun?.started_at;
+  const isOutlineRunning = isRunning && run?.kind === 'outline';
+  const isContentRunning = isRunning && run?.kind === 'content';
 
   return (
-    <main className="page-fade max-w-8xl mx-auto px-6 py-6 h-[calc(100vh-5rem)] flex flex-col">
+    <main className="page-fade max-w-8xl mx-auto px-6 py-6 md:h-[calc(100dvh-5rem)] flex flex-col">
       {/* Header */}
-      <div className="b-hard rounded-lg bg-white dark:bg-blue-dark/30 px-6 py-4 mb-4 flex items-center gap-4 flex-shrink-0">
+      <div className="b-hard rounded-lg bg-white dark:bg-blue-dark/30 px-6 py-4 mb-4 flex flex-col lg:flex-row lg:items-center gap-4 flex-shrink-0">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 font-mono text-[11px] tracking-[0.12em] uppercase opacity-70 mb-1">
             <span>Academy</span>
             <span className="opacity-40">/</span>
-            <span>{course.title}</span>
+            <span className="truncate">{course.title}</span>
             <span className="opacity-40">/</span>
             <span className="font-semibold opacity-100">Review</span>
           </div>
@@ -306,14 +418,14 @@ export default function CourseReviewPage() {
           </h1>
         </div>
 
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-2 lg:flex-shrink-0">
           <button
             className="btn-ghost"
             onClick={handleGenerateOutline}
-            disabled={!!isOutlineRunning}
+            disabled={isRunning}
           >
             {isOutlineRunning
-              ? `Generating outline… (${outlinePoll.run?.stage || 'init'})`
+              ? `Generating outline…${progress(run?.stage)}`
               : hasChapters
                 ? '↺ Regenerate outline'
                 : 'Generate outline'}
@@ -321,10 +433,10 @@ export default function CourseReviewPage() {
           <button
             className="btn-ghost"
             onClick={handleGenerateContent}
-            disabled={!hasChapters || !!isContentRunning}
+            disabled={!hasDrafts || isRunning}
           >
             {isContentRunning
-              ? `Generating content… (${contentPoll.run?.stage || 'init'})`
+              ? `Generating content…${progress(run?.stage)}`
               : 'Generate content'}
           </button>
           <button
@@ -340,55 +452,53 @@ export default function CourseReviewPage() {
         </div>
       </div>
 
-      {outlinePoll.run?.status === 'error' && (
+      {run?.status === 'error' && (
         <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
+          style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
-          Outline generation failed: {outlinePoll.run.error_message}
+          {runName(run)} failed: {run.error_message}
         </div>
       )}
-      {contentPoll.run?.status === 'error' && (
+      {run?.status === 'done' && run.error_message && (
         <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
-          style={{ borderColor: '#b3261e', color: '#b3261e' }}
+          role="status"
+          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] wrap-anywhere flex-shrink-0"
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
-          Content generation failed: {contentPoll.run.error_message}
+          {run.error_message}
         </div>
       )}
-      {outlinePoll.run?.status === 'done' && outlinePoll.run.error_message && (
+      {outline?.is_stale && hasChapters && (
         <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 font-mono text-[11px] flex-shrink-0"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
-        >
-          {outlinePoll.run.error_message}
-        </div>
-      )}
-      {outline?.is_stale && (
-        <div
-          className="mb-4 b-thin rounded-lg px-4 py-3 text-sm flex-shrink-0"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          className="mb-4 b-thin rounded-lg px-4 py-3 text-sm wrap-anywhere flex-shrink-0"
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           <strong>Outline needs review.</strong> {outline.stale_reason}
         </div>
       )}
-      {outline?.generation_run && (
+      {lastRun && (
         <div className="mb-3 font-mono text-[10px] opacity-60 flex-shrink-0">
-          Last generation: {outline.generation_run.created_at} · prompt{' '}
-          {outline.generation_run.prompt_version || 'unknown'} · {outline.generation_run.status}
+          Last generation: {lastRunTime && `${new Date(lastRunTime).toLocaleString()} · `}
+          {lastRunStatus && (RUN_RESULT[lastRunStatus] ?? lastRunStatus)}
         </div>
       )}
 
       {/* Split view */}
-      <div className="flex-1 min-h-0 b-hard rounded-lg bg-white dark:bg-blue-dark/30 overflow-hidden">
+      <div className="h-[75dvh] md:h-auto md:flex-1 min-h-80 b-hard rounded-lg bg-white dark:bg-blue-dark/30 overflow-hidden">
         <ErrorBoundary>
           <SplitPane
             defaultLeftPercent={32}
+            tabNames={['Outline', 'Lesson']}
+            tab={tab}
+            onTabChange={setTab}
             left={
               <OutlineTree
                 outline={outline}
                 selectedLessonId={selectedLessonId}
-                onSelectLesson={loadLesson}
+                onSelectLesson={handleSelectLesson}
+                editing={editing}
+                onEditingChange={setEditing}
                 accessToken={accessToken}
                 showToast={showToast}
                 courseId={courseId}
@@ -405,7 +515,8 @@ export default function CourseReviewPage() {
                 onApprove={handleApprove}
                 onRegenerate={handleRegenerateLesson}
                 saving={saving}
-                regenerating={!!isContentRunning}
+                regenerating={isRunning && !isOutlineRunning}
+                generating={isRunning}
               />
             }
           />
@@ -419,6 +530,14 @@ export default function CourseReviewPage() {
 // Outline tree (left pane)
 // ---------------------------------------------------------------------------
 
+/** In a narrow pane the buttons go below the title, with room for a finger. */
+const NARROW_ROW =
+  'flex items-center @max-[400px]:flex-wrap @max-[400px]:[&>button[title]]:p-2';
+
+function NarrowRowBreak() {
+  return <span className="hidden @max-[400px]:block basis-full" />;
+}
+
 function OutlineTree({
   outline,
   selectedLessonId,
@@ -427,6 +546,8 @@ function OutlineTree({
   showToast,
   courseId,
   onOutlineChange,
+  editing,
+  onEditingChange,
 }: {
   outline: OutlineResponse | null;
   selectedLessonId: string | null;
@@ -435,20 +556,23 @@ function OutlineTree({
   showToast: (message: string, type?: 'ok' | 'err' | 'warn') => void;
   courseId: string;
   onOutlineChange: (outline: OutlineResponse) => void;
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
 }) {
   const router = useRouter();
   const [generatingTestFor, setGeneratingTestFor] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
 
   async function apply(action: Parameters<typeof editOutline>[1]) {
-    setEditing(true);
+    onEditingChange(true);
     try {
       onOutlineChange(await editOutline(courseId, action, accessToken));
       showToast('Outline saved.', 'ok');
-    } catch {
-      showToast('Could not update outline.', 'err');
+    } catch (err) {
+      // The API explains an edit that it refuses.
+      const refused = err instanceof ApiError && err.status === 422;
+      showToast(refused ? err.message : 'Could not update outline.', 'err');
     } finally {
-      setEditing(false);
+      onEditingChange(false);
     }
   }
 
@@ -484,7 +608,7 @@ function OutlineTree({
   }
 
   return (
-    <div className="p-2">
+    <div className="p-2 @container">
       <button
         className="btn-ghost w-full mb-2"
         disabled={editing}
@@ -497,11 +621,12 @@ function OutlineTree({
       </button>
       {outline.chapters.map((chapter: ChapterDraft, chapterIndex: number) => (
         <div key={chapter.id} className="mb-1">
-          <div className="flex items-center gap-2 px-3 py-2 font-mono text-[11px] tracking-[0.08em] uppercase opacity-80">
+          <div className={`${NARROW_ROW} gap-2 px-3 py-2 font-mono text-[11px] tracking-[0.08em] uppercase opacity-80`}>
             <StatusChip status={chapter.status} />
             {chapter.is_human_modified && <span title="Manually edited">✎</span>}
             {chapter.is_stale && <span title={chapter.stale_reason}>⚠</span>}
             <span className="truncate flex-1">{chapter.title}</span>
+            <NarrowRowBreak />
             <button
               disabled={editing}
               title="Rename chapter"
@@ -549,7 +674,13 @@ function OutlineTree({
               disabled={editing || chapterIndex === 0}
               title="Merge into previous chapter"
               onClick={() => {
-                if (window.confirm(`Merge “${chapter.title}” into the previous chapter?`))
+                const testWarning =
+                  chapter.status === 'published'
+                    ? ' Its chapter test and the results of students on it are deleted.'
+                    : '';
+                if (
+                  window.confirm(`Merge “${chapter.title}” into the previous chapter?${testWarning}`)
+                )
                   apply({
                     action: 'merge_chapters',
                     chapter_id: chapter.id,
@@ -565,7 +696,7 @@ function OutlineTree({
               onClick={() => {
                 if (
                   window.confirm(
-                    `Delete “${chapter.title}” and all its lessons and generated content? This cannot be undone.`
+                    `Delete “${chapter.title}” and all its lessons and generated content? ${chapter.status === 'published' ? PROGRESS_WARNING : ''}This cannot be undone.`
                   )
                 )
                   apply({
@@ -601,7 +732,7 @@ function OutlineTree({
             {chapter.lessons.map((lsn: LessonDraft, lessonIndex: number) => (
               <div
                 key={lsn.id}
-                className={`w-full text-left flex items-center gap-1 px-3 py-2 rounded-md text-[13px] transition-colors ${
+                className={`${NARROW_ROW} w-full text-left gap-1 px-3 py-2 rounded-md text-[13px] transition-colors ${
                   selectedLessonId === lsn.id
                     ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                     : 'hover:bg-blue-dark/5 dark:hover:bg-white/5'
@@ -609,7 +740,7 @@ function OutlineTree({
               >
                 <span
                   className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
-                  style={{ background: STATUS_DOT[lsn.status || 'draft'] || '#7a7f9a' }}
+                  style={{ background: STATUS_DOT[lsn.status || 'draft'] || 'var(--color-idle)' }}
                 />
                 {lsn.is_human_modified && <span title="Manually edited">✎</span>}
                 {lsn.is_stale && <span title={lsn.stale_reason}>⚠</span>}
@@ -619,6 +750,7 @@ function OutlineTree({
                 >
                   {lsn.title}
                 </button>
+                <NarrowRowBreak />
                 {lsn.is_stale && (
                   <button
                     disabled={editing}
@@ -682,8 +814,10 @@ function OutlineTree({
                       outline.chapters.find((c) => c.id !== chapter.id)?.title
                     );
                     const targetChapter = outline.chapters.find(
-                      (c) => c.id !== chapter.id && c.title === target
+                      (c) => c.id !== chapter.id && c.title.trim() === target?.trim()
                     );
+                    if (target?.trim() && !targetChapter)
+                      showToast(`No other chapter is called “${target.trim()}”.`, 'err');
                     if (targetChapter)
                       apply({
                         action: 'move_lesson',
@@ -716,7 +850,7 @@ function OutlineTree({
                   onClick={() => {
                     if (
                       window.confirm(
-                        `Delete “${lsn.title}”, including its content and quiz? This cannot be undone.`
+                        `Delete “${lsn.title}”, including its content and quiz? ${chapter.status === 'published' ? PROGRESS_WARNING : ''}This cannot be undone.`
                       )
                     )
                       apply({ action: 'delete_lesson', lesson_id: lsn.id });
@@ -741,13 +875,13 @@ function OutlineTree({
           {chapter.lessons.some((item) => item.sources.length > 0) && (
             <div className="px-6 pb-2 font-mono text-[9px] opacity-55">
               {chapter.lessons.flatMap((item) =>
-                item.sources.map((source) => (
+                item.sources.map((source, i) => (
                   <a
                     key={`${item.id}-${source.chunk_id}`}
                     className="mr-2 underline"
                     href={`/courses/${courseId}/documents/${source.document_id}/preview?chunk=${source.chunk_id}`}
                   >
-                    {item.title}: {source.chunk_id.slice(0, 8)}
+                    {item.title}: source {i + 1}
                   </a>
                 ))
               )}
@@ -773,6 +907,7 @@ function LessonPanel({
   onRegenerate,
   saving,
   regenerating,
+  generating,
 }: {
   lesson: LessonContent | null;
   loading: boolean;
@@ -782,7 +917,10 @@ function LessonPanel({
   onApprove: () => void;
   onRegenerate: () => void;
   saving: boolean;
+  /** The run may replace this lesson. */
   regenerating: boolean;
+  /** Any run is in progress: another one cannot start. */
+  generating: boolean;
 }) {
   if (loading) {
     return (
@@ -802,7 +940,8 @@ function LessonPanel({
   }
 
   const isDirty = editedContent !== lesson.content;
-  const canApprove = lesson.status !== 'published' && !!lesson.content.trim();
+  // Approving publishes the stored text, so it must be the one on screen.
+  const canApprove = lesson.status !== 'published' && !!lesson.content.trim() && !isDirty;
 
   return (
     <div className="flex flex-col h-full">
@@ -819,7 +958,7 @@ function LessonPanel({
       {lesson.review_issues.length > 0 && (
         <div
           className="mx-5 mt-4 b-thin rounded-md px-4 py-3 flex-shrink-0"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           <div className="font-mono text-[10px] tracking-[0.18em] uppercase mb-1.5">
             Groundedness issues
@@ -832,7 +971,7 @@ function LessonPanel({
         </div>
       )}
 
-      <div className="p-5 flex-1 min-h-0 flex flex-col">
+      <div className="p-5 flex-1 flex flex-col">
         <div className="flex items-end justify-between b-thin-b pb-1.5 mb-3 flex-shrink-0">
           <span className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
             Content
@@ -846,12 +985,13 @@ function LessonPanel({
         <textarea
           value={editedContent}
           onChange={(e) => onContentChange(e.target.value)}
+          readOnly={saving}
           className="flex-1 min-h-[240px] w-full resize-none rounded-md b-thin px-3 py-2 text-[13px] font-mono leading-relaxed bg-transparent outline-hidden focus:ring-1 focus:ring-blue-dark"
           placeholder="No content generated yet."
         />
       </div>
 
-      <div className="px-5 py-4 b-thin-t flex items-center gap-2 flex-shrink-0">
+      <div className="px-5 py-4 b-thin-t flex flex-wrap items-center gap-2 flex-shrink-0">
         <button
           className="btn-primary"
           onClick={onSave}
@@ -867,9 +1007,14 @@ function LessonPanel({
         <button className="btn-ghost" onClick={onApprove} disabled={!canApprove || regenerating}>
           Approve
         </button>
-        <button className="btn-ghost" onClick={onRegenerate} disabled={regenerating}>
+        <button className="btn-ghost" onClick={onRegenerate} disabled={generating}>
           {regenerating ? 'Regenerating…' : '↺ Regenerate'}
         </button>
+        {!lesson.quiz && lesson.content && (
+          <span className="ml-auto font-mono text-[10px]" style={{ color: 'var(--color-warn)' }}>
+            No quiz: regenerate to try again
+          </span>
+        )}
         {lesson.quiz && (
           <span className="ml-auto font-mono text-[10px] opacity-60">
             Quiz: {lesson.quiz.questions.length} question

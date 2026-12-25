@@ -13,6 +13,7 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from arq.jobs import JobStatus
 
 from app.db.models import (
     Chapter,
@@ -125,7 +126,9 @@ def student_headers(db) -> dict:
 
 @pytest.mark.integration
 def test_get_outline_empty(client, db, auth_headers):
-    course, _ = make_course_with_lessons(db)
+    course, _ = make_course_with_lessons(db, n_lessons=0)
+    db.query(Chapter).delete()
+    db.commit()
 
     resp = client.get(f"/api/courses/{course.id}/outline", headers=auth_headers)
     assert resp.status_code == 200
@@ -135,22 +138,22 @@ def test_get_outline_empty(client, db, auth_headers):
 
 
 # ---------------------------------------------------------------------------
-# GET /api/courses/{id}/outline — with draft chapters
+# GET /api/courses/{id}/outline — with chapters
 # ---------------------------------------------------------------------------
 
 @pytest.mark.integration
-def test_get_outline_returns_draft_chapters(client, db, auth_headers):
+def test_get_outline_returns_draft_and_published_chapters(client, db, auth_headers):
+    """After publishing, the review page still builds the chapter tests and corrects the lessons."""
     course, _ = make_course_with_lessons(db)
-    chapter, lesson = _make_draft_chapter(db, course.id)
+    _make_draft_chapter(db, course.id, order_index=1)
 
     resp = client.get(f"/api/courses/{course.id}/outline", headers=auth_headers)
     assert resp.status_code == 200
-    body = resp.json()
-    assert len(body["chapters"]) == 1
-    assert body["chapters"][0]["title"] == "Draft Chapter"
-    assert body["chapters"][0]["status"] == "draft"
-    assert len(body["chapters"][0]["lessons"]) == 1
-    assert body["chapters"][0]["lessons"][0]["source_refs"] == ["chunk1"]
+    published, draft = resp.json()["chapters"]
+    assert (published["title"], published["status"]) == ("Test Chapter", "published")
+    assert (draft["title"], draft["status"]) == ("Draft Chapter", "draft")
+    assert len(draft["lessons"]) == 1
+    assert draft["lessons"][0]["source_refs"] == ["chunk1"]
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +281,7 @@ def test_generate_outline_rejects_doc_ids_from_another_course(client, db, auth_h
 @pytest.mark.integration
 def test_patch_outline_renames_chapter(client, db, auth_headers):
     course, _ = make_course_with_lessons(db)
-    chapter, lesson = _make_draft_chapter(db, course.id)
+    chapter, lesson = _make_draft_chapter(db, course.id, order_index=1)
 
     resp = client.patch(
         f"/api/courses/{course.id}/outline",
@@ -297,8 +300,8 @@ def test_patch_outline_renames_chapter(client, db, auth_headers):
     )
     assert resp.status_code == 200
     body = resp.json()
-    assert body["chapters"][0]["title"] == "Renamed Chapter"
-    assert body["chapters"][0]["lessons"][0]["title"] == "Renamed Lesson"
+    assert body["chapters"][1]["title"] == "Renamed Chapter"
+    assert body["chapters"][1]["lessons"][0]["title"] == "Renamed Lesson"
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +332,72 @@ def test_patch_outline_reorders_chapters(client, db, auth_headers):
     assert ch1.order_index == 0
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("change", ["chapter", "lesson"])
+def test_patched_items_are_protected_from_regeneration(client, db, auth_headers, change):
+    course, _ = make_course_with_lessons(db)
+    chapter, lesson = _make_draft_chapter(db, course.id)
+    _make_ready_doc(db, course.id)
+    patch_body = {"id": chapter.id}
+    if change == "chapter":
+        patch_body.update(title="By hand", description="By hand", order_index=3)
+    else:
+        patch_body["lessons"] = [
+            {"id": lesson.id, "title": "By hand", "description": "By hand", "order_index": 2}
+        ]
+    resp = client.patch(
+        f"/api/courses/{course.id}/outline", headers=auth_headers, json={"chapters": [patch_body]})
+    assert resp.status_code == 200
+    db.expire_all()
+    edited = chapter if change == "chapter" else lesson
+    assert (edited.title, edited.description) == ("By hand", "By hand")
+
+    with patch("app.api.outline_api._run_outline_bg", new_callable=AsyncMock) as job:
+        resp = client.post(f"/api/courses/{course.id}/outline/generate", headers=auth_headers, json={})
+
+    assert resp.status_code == 422
+    job.assert_not_called()
+
+
+@pytest.mark.integration
+def test_patch_outline_ignores_chapters_and_lessons_of_another_course(client, db, auth_headers):
+    course, _ = make_course_with_lessons(db)
+    chapter, _ = _make_draft_chapter(db, course.id)
+    other, _ = make_course_with_lessons(db)
+    other_chapter, other_lesson = _make_draft_chapter(db, other.id)
+
+    resp = client.patch(f"/api/courses/{course.id}/outline", headers=auth_headers, json={"chapters": [
+        {"id": other_chapter.id, "delete": True},
+        {"id": chapter.id, "lessons": [{"id": other_lesson.id, "delete": True}]},
+    ]})
+
+    assert resp.status_code == 200
+    db.expire_all()
+    assert db.query(Chapter).filter_by(id=other_chapter.id).one().lessons[0].id == other_lesson.id
+
+
+@pytest.mark.integration
+def test_a_chapter_added_after_a_patch_delete_comes_last(client, db, auth_headers):
+    course, _ = make_course_with_lessons(db)
+    first, _ = _make_draft_chapter(db, course.id, title="First", order_index=1)
+    _make_draft_chapter(db, course.id, title="Second", order_index=2)
+    url = f"/api/courses/{course.id}/outline"
+
+    client.patch(url, headers=auth_headers, json={"chapters": [{"id": first.id, "delete": True}]})
+    resp = client.post(f"{url}/actions", headers=auth_headers, json={"action": "create_chapter", "title": "New"})
+
+    assert [(ch["order_index"], ch["title"]) for ch in resp.json()["chapters"]] == [
+        (0, "Test Chapter"), (1, "Second"), (2, "New")]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("method, path", [("patch", "outline"), ("post", "outline/actions")])
+def test_editing_the_outline_of_an_unknown_course_404(client, auth_headers, method, path):
+    body = {"chapters": []} if method == "patch" else {"action": "create_chapter"}
+    resp = client.request(method, f"/api/courses/{uuid.uuid4()}/{path}", headers=auth_headers, json=body)
+    assert resp.status_code == 404
+
+
 # ---------------------------------------------------------------------------
 # PATCH /api/courses/{id}/outline — delete chapter
 # ---------------------------------------------------------------------------
@@ -344,7 +413,7 @@ def test_patch_outline_deletes_chapter(client, db, auth_headers):
         json={"chapters": [{"id": chapter.id, "delete": True, "lessons": []}]},
     )
     assert resp.status_code == 200
-    assert resp.json()["chapters"] == []
+    assert [ch["title"] for ch in resp.json()["chapters"]] == ["Test Chapter"]
 
     assert db.query(Chapter).filter(Chapter.id == chapter.id).first() is None
     assert db.query(Lesson).filter(Lesson.id == lesson.id).first() is None
@@ -375,6 +444,26 @@ def test_patch_outline_deletes_lesson(client, db, auth_headers):
     assert db.query(Lesson).filter(Lesson.id == lesson.id).first() is None
     # Chapter still exists
     assert db.query(Chapter).filter(Chapter.id == chapter.id).first() is not None
+
+
+@pytest.mark.integration
+def test_patch_outline_deletes_two_lessons_of_a_chapter(client, db, auth_headers):
+    """Deleting the first renumbers the second, which is deleted too."""
+    course, _ = make_course_with_lessons(db)
+    chapter, lesson = _make_draft_chapter(db, course.id)
+    db.add(Lesson(id=str(uuid.uuid4()), chapter_id=chapter.id, title="Second", content="c", order_index=1))
+    db.commit()
+    ids = [row.id for row in db.query(Lesson.id).filter_by(chapter_id=chapter.id)]
+
+    resp = client.patch(
+        f"/api/courses/{course.id}/outline",
+        headers=auth_headers,
+        json={"chapters": [{"id": chapter.id, "lessons": [{"id": i, "delete": True} for i in ids]}]},
+    )
+
+    assert len(ids) == 2
+    assert resp.status_code == 200
+    assert db.query(Lesson).filter_by(chapter_id=chapter.id).count() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +507,86 @@ def test_get_generation_run_running_has_stage(client, db, auth_headers):
     resp = client.get(f"/api/generation-runs/{run.id}", headers=auth_headers)
     assert resp.status_code == 200
     assert resp.json()["stage"] == "map_1/2"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["generation-runs/{run}", "courses/{course}/outline"])
+def test_reading_a_run_whose_worker_died_shows_it_ended(client, db, auth_headers, monkeypatch, path):
+    """Nobody has to restart anything: the review page polls until the run ends."""
+    course, _ = make_course_with_lessons(db)
+    run = _make_run(db, course.id, status=GenerationRunStatus.RUNNING)
+    monkeypatch.setattr("app.services.generation_run_service.SECOND_LOOK_SECONDS", 0)
+    monkeypatch.setattr("app.services.generation_run_service.Job.status",
+                        AsyncMock(return_value=JobStatus.not_found))
+    monkeypatch.setattr(client.app.state, "arq_pool", object(), raising=False)
+
+    body = client.get(f"/api/{path.format(run=run.id, course=course.id)}", headers=auth_headers).json()
+
+    shown = body.get("generation_run", body)
+    assert shown["status"] == GenerationRunStatus.ERROR
+    assert "Start it again" in shown["error_message"]
+
+
+@pytest.fixture
+def start(client, db, auth_headers, monkeypatch):
+    """Ask for a generation of a course that has a ready document and a draft lesson."""
+    monkeypatch.setattr("app.api.outline_api._run_outline_bg", AsyncMock())
+    monkeypatch.setattr("app.api.content_api._run_content_bg", AsyncMock())
+
+    def _start(course, kind="outline"):
+        return client.post(f"/api/courses/{course.id}/{kind}/generate", headers=auth_headers, json={})
+
+    return _start
+
+
+@pytest.fixture
+def generable_course(db):
+    course, _ = make_course_with_lessons(db)
+    _make_ready_doc(db, course.id)
+    _make_draft_chapter(db, course.id)
+    return course
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("first", ["outline", "content"])
+@pytest.mark.parametrize("second", ["outline", "content"])
+def test_a_second_run_on_a_course_is_refused(db, start, generable_course, first, second):
+    assert start(generable_course, first).status_code == 202
+
+    refused = start(generable_course, second)
+
+    assert refused.status_code == 409
+    assert "already running" in refused.json()["error"]["message"]
+    assert db.query(GenerationRun).count() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("ended", [GenerationRunStatus.DONE, GenerationRunStatus.ERROR])
+def test_a_finished_run_or_another_course_does_not_block_a_new_run(db, start, generable_course, ended):
+    other, _ = make_course_with_lessons(db)
+    _make_run(db, other.id, status=GenerationRunStatus.RUNNING)
+    _make_run(db, generable_course.id, status=ended)
+
+    assert start(generable_course).status_code == 202
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind", ["outline", "content"])
+def test_a_run_whose_worker_died_does_not_block_the_course(client, db, start, generable_course, monkeypatch, kind):
+    dead = _make_run(db, generable_course.id, status=GenerationRunStatus.RUNNING)
+    queue = AsyncMock()
+    monkeypatch.setattr("app.services.generation_run_service.SECOND_LOOK_SECONDS", 0)
+    monkeypatch.setattr("app.services.generation_run_service.Job.status",
+                        AsyncMock(return_value=JobStatus.queued))
+    monkeypatch.setattr(client.app.state, "arq_pool", queue, raising=False)
+
+    response = start(generable_course, kind)
+
+    assert response.status_code == 202
+    db.expire_all()
+    assert db.get(GenerationRun, dead.id).status == GenerationRunStatus.ERROR
+    # The run is recognised in the queue by its id.
+    assert queue.enqueue_job.await_args.kwargs["_job_id"] == response.json()["run_id"]
 
 
 # ---------------------------------------------------------------------------
@@ -660,3 +829,49 @@ def test_delete_chapter_with_lessons_requires_explicit_choice(client, db, review
     assert confirmed.status_code == 200
     assert db.query(Lesson).filter_by(id=lesson_id).first() is None
     assert db.query(Quiz).filter_by(id=quiz_id).first() is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("published_first", [True, False])
+@pytest.mark.parametrize("action", ["move_lesson", "merge_chapters", "delete_chapter"])
+def test_lessons_do_not_pass_between_published_and_draft_chapters(
+    client, db, reviewer_headers, action, published_first
+):
+    """Students would lose lessons, or see unpublished ones, without the teacher noticing."""
+    course, lessons = make_course_with_lessons(db)
+    published = lessons[0].chapter
+    draft, draft_lesson = _make_draft_chapter(db, course.id, order_index=1)
+    source, target = (published, draft) if published_first else (draft, published)
+    body = {"action": action, "chapter_id": source.id, "target_chapter_id": target.id,
+            "lesson_id": lessons[0].id if published_first else draft_lesson.id}
+
+    response = client.post(
+        f"/api/courses/{course.id}/outline/actions", headers=reviewer_headers, json=body)
+
+    assert response.status_code == 422
+    assert "Publish the draft one first" in response.json()["error"]["message"]
+    db.expire_all()
+    assert (len(published.lessons), len(draft.lessons)) == (2, 1)
+
+
+@pytest.mark.integration
+def test_splitting_a_published_chapter_keeps_its_lessons_online(client, db, reviewer_headers):
+    course, lessons = make_course_with_lessons(db)
+
+    response = client.post(
+        f"/api/courses/{course.id}/outline/actions", headers=reviewer_headers,
+        json={"action": "split_chapter", "chapter_id": lessons[0].chapter_id,
+              "lesson_ids": [lessons[1].id]})
+
+    assert [chapter["status"] for chapter in response.json()["chapters"]] == ["published"] * 2
+
+
+@pytest.mark.integration
+def test_only_edits_to_drafts_need_a_confirmation_to_generate_the_outline(client, db, start):
+    """Generating the outline again never touches the published chapters."""
+    course, lessons = make_course_with_lessons(db)
+    db.add(CourseDocument(id=str(uuid.uuid4()), course_id=course.id, filename="a.pdf",
+                          status=DocumentStatus.READY))
+    lessons[0].is_human_modified = lessons[0].chapter.is_human_modified = True
+    db.commit()
+    assert start(course).status_code == 202

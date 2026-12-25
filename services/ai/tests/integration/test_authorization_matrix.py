@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import create_access_token
 from app.main import app
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 # ---------------------------------------------------------------------------
 # Endpoints that are intentionally reachable without a token.
@@ -26,6 +26,9 @@ PUBLIC_ENDPOINTS: set[tuple[str, str]] = {
     ("POST", "/api/auth/register"),
     # Refresh carries its own credential (the refresh token) in the body.
     ("POST", "/api/auth/refresh"),
+    # Whoever forgot the password cannot sign in. The reset carries the emailed token.
+    ("POST", "/api/auth/password/forgot"),
+    ("POST", "/api/auth/password/reset"),
     # Public certificate verification: a third party checks a code without an account.
     ("GET", "/api/certificates/verify/{code}"),
     # Static action metadata that drives the UI; contains no user data.
@@ -172,6 +175,8 @@ def test_progress_of_another_user_is_not_readable(client: TestClient, db):
     user_a = make_user(db)
     user_b = make_user(db)
     course, lessons = make_course_with_lessons(db, n_lessons=2)
+    enrol(db, user_a, course)
+    enrol(db, user_b, course)
 
     # User A completes a lesson.
     recorded = client.post(

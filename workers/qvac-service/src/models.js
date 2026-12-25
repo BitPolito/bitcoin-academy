@@ -1,3 +1,4 @@
+import os from "node:os";
 import {
   loadModel,
   unloadModel,
@@ -30,6 +31,33 @@ const WARMUP_ENABLED = process.env.QVAC_WARMUP_ENABLED !== "false";
 let embeddingModelId = null;
 let llmModelId = null;
 
+const LOAD_RETRY_MS = 30_000;
+// Per model: "loading" | "ready" | "failed", or "disabled" for the LLM.
+const modelStatus = { embedding: "loading", llm: LLM_ENABLED ? "loading" : "disabled" };
+
+export function getModelStatus() {
+  const states = Object.values(modelStatus);
+  const status = ["failed", "loading"].find((s) => states.includes(s)) ?? "ready";
+  return { status, models: { ...modelStatus } };
+}
+
+// Never rejects: the server is already listening, so a failed load (typically
+// an interrupted download) is reported and retried instead of ending the
+// process. The state stays "failed" until a retry succeeds.
+async function _loadWithRetry(name, load) {
+  for (;;) {
+    try {
+      await load();
+      modelStatus[name] = "ready";
+      return;
+    } catch (err) {
+      modelStatus[name] = "failed";
+      console.error(`\n[qvac] loading ${name} model failed, retrying in ${LOAD_RETRY_MS / 1000}s:`, err.message);
+      await new Promise((resolve) => setTimeout(resolve, LOAD_RETRY_MS));
+    }
+  }
+}
+
 async function _warmup(label, fn) {
   const started = Date.now();
   try {
@@ -44,6 +72,11 @@ async function _warmup(label, fn) {
 }
 
 export async function initModels() {
+  await _loadWithRetry("embedding", _loadEmbedding);
+  if (LLM_ENABLED) await _loadWithRetry("llm", _loadLlm);
+}
+
+async function _loadEmbedding() {
   console.log("[qvac] loading embedding model...");
   embeddingModelId = await loadModel({
     modelSrc: EMB_SRC,
@@ -54,26 +87,33 @@ export async function initModels() {
   if (WARMUP_ENABLED) {
     await _warmup("embedding model", () => embed({ modelId: embeddingModelId, text: "warmup" }));
   }
+}
 
-  if (LLM_ENABLED) {
-    console.log(`[qvac] loading LLM (Qwen3-4B Q4_K_M, ctx_size=${LLM_CTX})...`);
-    llmModelId = await loadModel({
-      modelSrc: LLM_SRC,
-      modelType: "llamacpp-completion",
-      modelConfig: { ctx_size: LLM_CTX },
-      onProgress: (p) => process.stdout.write(`\r  ${p.percentage.toFixed(0)}%`),
-    });
-    console.log("\n[qvac] LLM ready:", llmModelId);
-    if (WARMUP_ENABLED) {
-      await _warmup("LLM", async () => {
-        const result = completion({
-          modelId: llmModelId,
-          history: [{ role: "user", content: "Hi /nothink" }],
-          stream: false,
-        });
-        await result.text;
+// llama.cpp starts one thread per core of the machine, not of the container, and
+// the threads over the CPU limit make every answer about twice as slow (#516).
+function _threadLimit() {
+  const cpus = os.availableParallelism();
+  return cpus < os.cpus().length ? { threads: cpus } : {};
+}
+
+async function _loadLlm() {
+  console.log(`[qvac] loading LLM (Qwen3-4B Q4_K_M, ctx_size=${LLM_CTX})...`);
+  llmModelId = await loadModel({
+    modelSrc: LLM_SRC,
+    modelType: "llamacpp-completion",
+    modelConfig: { ctx_size: LLM_CTX, ..._threadLimit() },
+    onProgress: (p) => process.stdout.write(`\r  ${p.percentage.toFixed(0)}%`),
+  });
+  console.log("\n[qvac] LLM ready:", llmModelId);
+  if (WARMUP_ENABLED) {
+    await _warmup("LLM", async () => {
+      const result = completion({
+        modelId: llmModelId,
+        history: [{ role: "user", content: "Hi /nothink" }],
+        stream: false,
       });
-    }
+      await result.text;
+    });
   }
 }
 
@@ -90,10 +130,17 @@ export async function reloadEmbeddingModel() {
       console.warn("[qvac] unload of the failed embedding model failed:", err.message),
     );
   }
-  embeddingModelId = await loadModel({
-    modelSrc: EMB_SRC,
-    modelType: "embeddings",
-  });
+  try {
+    embeddingModelId = await loadModel({
+      modelSrc: EMB_SRC,
+      modelType: "embeddings",
+    });
+  } catch (err) {
+    embeddingModelId = null;
+    modelStatus.embedding = "failed";
+    _loadWithRetry("embedding", _loadEmbedding); // in the background, never rejects
+    throw err;
+  }
   console.log("[qvac] embedding model reloaded:", embeddingModelId);
   return embeddingModelId;
 }

@@ -6,6 +6,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { signIn, useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { openPage } from '@/lib/openPage';
 
 // Mock modules
 jest.mock('next-auth/react', () => {
@@ -18,6 +19,7 @@ jest.mock('next-auth/react', () => {
   };
 });
 
+jest.mock('@/lib/openPage', () => ({ openPage: jest.fn() }));
 jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
   useSearchParams: jest.fn(),
@@ -44,6 +46,7 @@ describe('Authentication Flow Integration', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useRouter as jest.Mock).mockReturnValue(mockRouter);
+    mockSearchParams.get.mockReset().mockReturnValue(null);
     (useSearchParams as jest.Mock).mockReturnValue(mockSearchParams);
     (useSession as jest.Mock).mockReturnValue({ data: null, status: 'unauthenticated' });
     (global.fetch as jest.Mock).mockReset();
@@ -108,7 +111,7 @@ describe('Authentication Flow Integration', () => {
 
       // Verify redirect
       await waitFor(() => {
-        expect(mockRouter.push).toHaveBeenCalledWith('/courses');
+        expect(openPage).toHaveBeenCalledWith('/courses');
       });
     });
 
@@ -138,7 +141,7 @@ describe('Authentication Flow Integration', () => {
 
       // Verify redirect
       await waitFor(() => {
-        expect(mockRouter.push).toHaveBeenCalledWith('/courses');
+        expect(openPage).toHaveBeenCalledWith('/courses');
       });
     });
   });
@@ -162,7 +165,7 @@ describe('Authentication Flow Integration', () => {
       });
 
       // Should not redirect
-      expect(mockRouter.push).not.toHaveBeenCalled();
+      expect(openPage).not.toHaveBeenCalled();
     });
 
     it('explains an account lockout without suggesting a retry in seconds', async () => {
@@ -175,7 +178,7 @@ describe('Authentication Flow Integration', () => {
       fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
       expect(await screen.findByText(/account is temporarily locked/i)).toBeInTheDocument();
       expect(screen.queryByText(/few seconds|qualche secondo/i)).not.toBeInTheDocument();
-      expect(mockRouter.push).not.toHaveBeenCalled();
+      expect(openPage).not.toHaveBeenCalled();
     });
 
     it('handles registration failure for duplicate email', async () => {
@@ -265,6 +268,24 @@ describe('Authentication Flow Integration', () => {
 
       const loginLink = screen.getByRole('link', { name: /sign in instead/i });
       expect(loginLink).toHaveAttribute('href', '/login');
+    });
+
+    it('keeps the page the visitor asked for, on both links', () => {
+      mockSearchParams.get.mockImplementation((key: string) =>
+        key === 'callbackUrl' ? '/join/abc?x=1' : null
+      );
+      render(<LoginPage />);
+      render(<SignupPage />);
+
+      const target = 'callbackUrl=%2Fjoin%2Fabc%3Fx%3D1';
+      expect(screen.getByRole('link', { name: /create an account/i })).toHaveAttribute(
+        'href',
+        `/signup?${target}`
+      );
+      expect(screen.getByRole('link', { name: /sign in instead/i })).toHaveAttribute(
+        'href',
+        `/login?${target}`
+      );
     });
   });
 

@@ -1,7 +1,7 @@
 """Chapter test API — P5 of the course builder roadmap.
 
 Endpoints:
-  POST /chapters/{id}/test/generate  → build/version a test from lesson quizzes (instructor/admin)
+  POST /chapters/{id}/test/generate  → build/version a test from lesson quizzes (course owner, instructor or admin)
   GET  /chapters/{id}/test           → current test, student-safe (no is_correct)
 
 Submitting answers reuses POST /quizzes/{quiz_id}/attempts from quizzes_api.py —
@@ -14,15 +14,16 @@ from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.quizzes_api import require_visible_quiz
+from app.core.config import TokenPayload
 from app.core.errors import NotFoundError, ValidationError_
-from app.db.models import Chapter, OptionChoice, Question, UserRole
+from app.db.models import Chapter, OptionChoice, Question
 from app.db.session import get_db
-from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.auth import CurrentUser
+from app.middleware.course_access import require_course_manager, require_course_reader
 from app.services import chapter_test_service
 
 router = APIRouter(prefix="/api", tags=["Chapter Tests"])
-
-_require_reviewer = CurrentUser(roles=[UserRole.ADMIN, UserRole.INSTRUCTOR])
 
 
 class ChapterTestOptionOut(BaseModel):
@@ -75,12 +76,12 @@ def _to_out(chapter_test, quiz, db: Session) -> ChapterTestOut:
 @router.post(
     "/chapters/{chapter_id}/test/generate",
     response_model=ChapterTestOut,
-    summary="Build (or version) a chapter test from its lessons' quizzes (instructor/admin only)",
+    summary="Build (or version) a chapter test from its lessons' quizzes (course owner, instructor or admin)",
 )
 def generate_chapter_test(
     chapter_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(_require_reviewer),
+    _current_user: CurrentUser = Depends(require_course_manager),
 ):
     chapter = db.query(Chapter).filter(Chapter.id == chapter_id).first()
     if chapter is None:
@@ -104,7 +105,7 @@ def generate_chapter_test(
 def get_chapter_test(
     chapter_id: str = Path(..., min_length=1, max_length=36),
     db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
 ):
     chapter = db.query(Chapter).filter(Chapter.id == chapter_id).first()
     if chapter is None:
@@ -114,7 +115,11 @@ def get_chapter_test(
     if chapter_test is None:
         raise NotFoundError("ChapterTest", chapter_id)
 
-    quiz = chapter_test_service.get_chapter_test_quiz(db, chapter_test)
-    if quiz is None:
-        raise NotFoundError("ChapterTest", chapter_id)
+    quiz = require_visible_quiz(
+        db,
+        chapter_test_service.get_chapter_test_quiz(db, chapter_test),
+        current_user,
+        "ChapterTest",
+        chapter_id,
+    )
     return _to_out(chapter_test, quiz, db)

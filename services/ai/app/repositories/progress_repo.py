@@ -2,10 +2,19 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import and_, case, func
 from sqlalchemy.orm import Session
 
-from app.db.models import Chapter, Lesson, UserCourseProgress, UserLessonProgress
+from app.db.models import (
+    Chapter,
+    ChapterTest,
+    ChapterTestQuiz,
+    Lesson,
+    QuizAttempt,
+    UserCourseProgress,
+    UserLessonProgress,
+)
+from app.repositories.course_repo import STUDENT_VISIBLE
 
 
 def get_lesson_progress(
@@ -84,10 +93,11 @@ def upsert_course_progress(
 
 
 def count_lessons_in_course(db: Session, course_id: str) -> int:
+    """Count the lessons students can see; drafts must not block completion."""
     return (
         db.query(func.count(Lesson.id))
         .join(Chapter, Lesson.chapter_id == Chapter.id)
-        .filter(Chapter.course_id == course_id)
+        .filter(Chapter.course_id == course_id, *STUDENT_VISIBLE)
         .scalar()
         or 0
     )
@@ -101,22 +111,8 @@ def count_started_lessons(db: Session, user_id: str, course_id: str) -> int:
         .join(Chapter, Lesson.chapter_id == Chapter.id)
         .filter(
             Chapter.course_id == course_id,
+            *STUDENT_VISIBLE,
             UserLessonProgress.user_id == user_id,
-        )
-        .scalar()
-        or 0
-    )
-
-
-def count_completed_lessons(db: Session, user_id: str, course_id: str) -> int:
-    return (
-        db.query(func.count(UserLessonProgress.lesson_id))
-        .join(Lesson, UserLessonProgress.lesson_id == Lesson.id)
-        .join(Chapter, Lesson.chapter_id == Chapter.id)
-        .filter(
-            Chapter.course_id == course_id,
-            UserLessonProgress.user_id == user_id,
-            UserLessonProgress.status == "completed",
         )
         .scalar()
         or 0
@@ -130,9 +126,37 @@ def get_completed_lesson_ids(db: Session, user_id: str, course_id: str) -> list[
         .join(Chapter, Lesson.chapter_id == Chapter.id)
         .filter(
             Chapter.course_id == course_id,
+            *STUDENT_VISIBLE,
             UserLessonProgress.user_id == user_id,
             UserLessonProgress.status == "completed",
         )
         .all()
     )
     return [row[0] for row in rows]
+
+
+def get_chapter_tests(
+    db: Session, user_id: str, course_id: str
+) -> list[tuple[str, str, Optional[int]]]:
+    """Id and title of each published chapter that has a test, with the user's best passing score.
+
+    A pass on an earlier version of the test counts: a new version must not take it away.
+    """
+    rows = (
+        db.query(
+            Chapter.id,
+            Chapter.title,
+            func.max(case((QuizAttempt.passed.is_(True), QuizAttempt.score_pct))),
+        )
+        .join(ChapterTest, ChapterTest.chapter_id == Chapter.id)
+        .join(ChapterTestQuiz, ChapterTestQuiz.chapter_test_id == ChapterTest.id)
+        .outerjoin(
+            QuizAttempt,
+            and_(QuizAttempt.quiz_id == ChapterTestQuiz.quiz_id, QuizAttempt.user_id == user_id),
+        )
+        .filter(Chapter.course_id == course_id, Chapter.status == "published")
+        .group_by(Chapter.id, Chapter.title, Chapter.order_index)
+        .order_by(Chapter.order_index)
+        .all()
+    )
+    return [(chapter_id, title, score) for chapter_id, title, score in rows]

@@ -4,7 +4,7 @@
 
 Educational platform for Bitcoin study built at BitPolito. Upload slides, PDFs, or textbooks and interact with them through eight study actions: **explain**, **summarize**, **retrieve**, **open\_questions**, **quiz**, **oral**, **derive**, **compare**.
 
-Everything runs locally — no external API keys needed. The retrieval pipeline uses QVAC dense search (GTE-Large FP16) combined with BM25, cross-encoder reranking, MMR diversity, and optional Qwen3-4B for answer generation. A semantic cache (fastembed + Redis) avoids recomputing identical or near-identical queries.
+Everything runs locally — no external API keys needed. The retrieval pipeline uses QVAC dense search (GTE-Large FP16) combined with BM25, cross-encoder reranking, MMR diversity, and optional Qwen3-4B for answer generation. A Redis cache reuses the answer when the same question is asked again.
 
 ---
 
@@ -17,13 +17,13 @@ Everything runs locally — no external API keys needed. The retrieval pipeline 
 | uv | latest |
 | Redis | ≥ 7 |
 
-Redis is optional in development but required in production for background ingestion, semantic cache, token blacklist, and account lockout. SQLite is used in development — no PostgreSQL setup needed.
+Redis is optional in development but required in production for background ingestion, answer cache, token blacklist, and account lockout. SQLite is used in development — no PostgreSQL setup needed.
 
 **Windows:** use `start.ps1` instead of `start.sh` (see [Windows Quick Start](#windows-quick-start) below), or use [Docker](#docker-full-stack) which works the same on all platforms.
 
-**Disk and RAM:** plan for ~4 GB of disk (embedding model ~670 MB + Qwen3-4B ~2.5 GB, downloaded on first run) and at least 8 GB RAM (~5 GB at runtime with the LLM loaded). 16 GB is more comfortable.
+**Disk and RAM:** plan for ~4 GB of disk (embedding model ~670 MB + Qwen3-4B ~2.5 GB, downloaded on first run) and at least 12 GB RAM for the whole app in Docker (~6 GB of it for the AI models). 16 GB is more comfortable. Docker Desktop has a memory limit of its own: raise it to match.
 
-If you're on a machine with less than 8 GB free, set `QVAC_LLM_ENABLED=false`. The system will run in retrieval-only mode (~670 MB total): all study actions still return source passages, but there's no prose generation.
+If you're on a machine with less than 12 GB, set `QVAC_LLM_ENABLED=false`. The system will run in retrieval-only mode (~670 MB total): all study actions still return source passages, but there's no prose generation.
 
 Each model also runs one warmup inference right after loading, so the first real question isn't the one paying for KV-cache allocation and similar first-call overhead — this adds a few seconds to startup (`QVAC_WARMUP_ENABLED=false` to skip it).
 
@@ -43,6 +43,10 @@ cp apps/web/.env.example     apps/web/.env.local
 ```
 
 `--setup` installs dependencies, initialises the SQLite database, and creates the demo accounts.
+After that, `npm run dev` from the repository root starts everything (it runs `./start.sh`; on
+Windows use `.\start.ps1`). The models start loading together with the site, and Ctrl+C stops all
+the services.
+
 On the first run QVAC downloads the embedding model (~670 MB) — expect 2–5 minutes before the
 chat becomes available. You can monitor progress with:
 
@@ -113,19 +117,18 @@ Runs Postgres, Redis, QVAC, API, frontend, and Caddy reverse proxy as containers
 cp services/ai/.env.example services/ai/.env
 cp apps/web/.env.example     apps/web/.env.local
 
-# Create root .env with the Postgres URL used by docker-compose variable substitution
-echo "DATABASE_URL=postgresql+psycopg2://bitcoin_academy:bitcoin_academy@postgres:5432/bitcoin_academy" > .env
-
 # Start (dev mode — hot reload, ports exposed)
 docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml up --build
 ```
 
 > **First run:** QVAC downloads the embedding model and, unless generation is disabled, the
-> Qwen model over HTTPS (~3.2 GB total). The API and worker wait until QVAC is healthy.
+> Qwen model over HTTPS (~3.2 GB total). The site starts
+> meanwhile, and the study page says that the models are loading. The background worker waits
+> until QVAC is healthy, so uploaded documents stay queued until then.
 > View progress with `docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml logs -f qvac`.
 > If the download is interrupted, rerun the startup command with the same Compose project
 > and model volume. If you already cached the default models via the QVAC registry, set
-> `QVAC_MODEL_TRANSPORT=registry` in the root `.env` to reuse that cache.
+> `QVAC_MODEL_TRANSPORT=registry` in `infra/.env` to reuse that cache.
 
 | Service | URL |
 |---|---|
@@ -137,8 +140,17 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml 
 
 Production base only (no dev overrides):
 ```bash
+cp .env.example infra/.env   # then set your own values
 docker compose -f infra/docker-compose.yml up --build
 ```
+
+The production base needs `SECRET_KEY`, `NEXTAUTH_SECRET`, `POSTGRES_PASSWORD` and `DATABASE_URL`
+in `infra/.env`, with values of your own: the API and the web app do not start with the
+published defaults. See `.env.example`.
+
+The site is then at http://localhost, where Caddy is the only entrance. To use another address, set
+`NEXT_PUBLIC_API_BASE_URL`, `NEXTAUTH_URL`, `CORS_ORIGINS` and `ALLOWED_HOSTS` in `infra/.env` before
+the build, and the domain in `infra/Caddyfile`.
 
 The production base does not publish the QVAC port: only the API reaches it, over the Compose
 network. The dev command above (with `docker-compose.override.yml`) maps it to `localhost:3001`,
@@ -153,9 +165,22 @@ cp services/ai/.env.example services/ai/.env
 cp apps/web/.env.example     apps/web/.env.local
 ```
 
-Docker Compose also needs a root-level `.env` with `DATABASE_URL` (used in variable substitution — see the Docker quick start above).
+Docker Compose reads its own variables from `infra/.env`, next to the Compose files, and from nowhere else. In development every variable has a default. See [`.env.example`](.env.example).
 
 Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
+
+### Email variables
+
+Users who forget their password receive a link by email. Any SMTP service works. In Docker set
+these in `infra/.env`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SMTP_HOST` | unset | SMTP server. Without it, or without `SMTP_FROM`, password recovery is off |
+| `SMTP_PORT` | `587` | `465` uses TLS from the start, any other port STARTTLS |
+| `SMTP_USER`, `SMTP_PASSWORD` | unset | Credentials, if the server asks for them |
+| `SMTP_FROM` | unset | Sender address |
+| `WEB_URL` | `http://localhost:3000` | Address of the web app in the links. In Docker it is `NEXTAUTH_URL` |
 
 ### RAG variables
 
@@ -165,7 +190,8 @@ Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
 | `QVAC_MODEL_TRANSPORT` | `https` in Docker, `registry` otherwise | Source for the default model downloads; HTTPS uses pinned copies of the same models |
 | `QVAC_EMB_SRC` | unset | Optional override of the embedding model source |
 | `QVAC_INGEST_DIR` | `./qvac_ingest` | Where the pipeline writes JSONL files for QVAC |
-| `QVAC_INGEST_TIMEOUT` | `300` | Timeout (s) for the QVAC `/ingest` call |
+| `QVAC_STALL_TIMEOUT` | `600`, set in `infra/.env` | Seconds without a token after which the QVAC service gives up on a generation; raise it if long prompts fail on slow hardware |
+| `QVAC_INGEST_TIMEOUT` | `3600` | Seconds to index one document, without the wait behind the others |
 | `RAG_TOP_K` | `5` | Chunks passed to the LLM after reranking |
 | `RAG_RETRIEVE_K` | `20` | Candidates fetched from the dense + sparse pool |
 | `RAG_MAX_CONTEXT_TOKENS` | `6000` | Token budget for context blocks |
@@ -174,14 +200,36 @@ Set `ENVIRONMENT=development` to enable Swagger UI and relaxed CORS.
 | `RAG_QUERY_REWRITE` | `false` | Rewrite the raw question into a dense retrieval query |
 | `RAG_COMPRESS_CONTEXT` | `false` | Trim each passage to relevant sentences before the LLM |
 | `RAG_CONTEXTUAL_CHUNKS` | `false` | Prepend an AI-generated context prefix at ingest time |
-| `RAG_SEMANTIC_CACHE` | `true` | Enable semantic cache (requires Redis) |
-| `RAG_CACHE_THRESHOLD` | `0.92` | Cosine similarity threshold for a cache hit |
+| `RAG_SEMANTIC_CACHE` | `true` | Reuse the stored answer when the same question is asked again (requires Redis) |
 | `RAG_CACHE_TTL_SECONDS` | `86400` | Cache entry lifetime (24 h) |
 | `USE_DOCLING` | `false` | Use Docling for PDF parsing instead of pymupdf4llm |
 
 Full list: [`services/ai/.env.example`](services/ai/.env.example).
 
 ---
+
+## Upgrading to v1.0
+
+For an installation that already has courses, with Docker:
+
+1. Make a copy of the database and of the volumes with the uploaded files.
+2. In `infra/.env` set your own `SECRET_KEY`, `NEXTAUTH_SECRET`, `POSTGRES_PASSWORD`, `DATABASE_URL`
+   and `ALLOWED_HOSTS` (the address of the site). The app does not start in production with the
+   example secrets and password. PostgreSQL
+   reads `POSTGRES_PASSWORD` only when it creates the database, so change the password there first,
+   with `ALTER USER`.
+3. Run `docker compose -f infra/docker-compose.yml down` once, then start the new version with
+   `docker compose -f infra/docker-compose.yml up -d --build`.
+4. In every course press "Reindex all" and wait until all documents are ready. Until then the search
+   finds passages by keyword only, and the page does not say so. On a CPU a book can take an hour.
+5. Generate new outlines and lessons only after that.
+
+Only enrolled students can read a course now. Students with progress, quiz attempts or a certificate
+stay enrolled. For the others the teacher opens "Students" in the course, chooses "With the link" and
+sends them the link.
+
+The earlier version does not start on the new database. To go back, restore the copies of step 1 and
+empty the Redis cache.
 
 ## Testing
 
@@ -232,11 +280,13 @@ CPU-only torch build, because `uv.lock` resolves the CUDA wheels on Linux (#175)
 |---|---|---|
 | `localhost:3000` — connection refused | Services not started, or `.env.local` missing | Run the two `cp` commands in Quick Start, then `./start.sh` (or `./start.sh --setup` on first run) |
 | Port 3000 occupied by a stale process | Previous run exited without cleanup | `./start.sh` kills stale processes automatically; if running manually: `kill $(lsof -ti :3000)` |
-| QVAC service fails to start | Model download timed out on first run | Re-run `node src/server.js` — models are cached in `~/.qvac/models` (the `qvac_models` volume in Docker) after the first successful download |
+| Study page says "The AI models are loading" | QVAC is downloading or loading its models | Wait: the message disappears by itself. `curl http://localhost:3001/health` shows the state of each model, `.logs/qvac.log` the download progress |
+| Study page says "The AI models could not be loaded" | A model failed to load, often an interrupted download | QVAC retries every 30 seconds; the reason is in `.logs/qvac.log` (in Docker, the `qvac` container log). Models are cached in `~/.qvac/models` (the `qvac_models` volume in Docker) after the first successful download |
 | `/health` returns `database: disconnected` | `DATABASE_URL` missing or wrong | Check `services/ai/.env`; confirm PostgreSQL is running (or use the SQLite default for dev) |
-| Document stuck in `processing` forever | Without `REDIS_URL`: in-process background task failed. With `REDIS_URL`: Redis not running or ARQ worker not started | Without `REDIS_URL`: check `.logs/backend.log` for errors. With `REDIS_URL`: start Redis (`docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml up -d redis`), then start the ARQ worker (`./start.sh` / `.\start.ps1` or `cd services/ai && uv run --no-sync arq app.workers.arq_worker.WorkerSettings`) |
+| Document stuck in `processing` forever | Without `REDIS_URL`: in-process background task failed. With `REDIS_URL`: ARQ worker not started, or Redis lost the queued job. If Redis is unreachable when a job is requested, the API logs a warning and runs it in-process | Without `REDIS_URL`: check `.logs/backend.log` for errors. With `REDIS_URL`: start Redis (`docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml up -d redis`), then start the ARQ worker (`./start.sh` / `.\start.ps1` or `cd services/ai && uv run --no-sync arq app.workers.arq_worker.WorkerSettings`) |
+| A document ends with "The keyword index of this course is damaged" | `<course id>_corpus.json` in `QVAC_INGEST_DIR` was left half written by an earlier version or a disk fault | First delete `<course id>_corpus.json` and `<course id>_bm25.pkl`, then press "Reindex all" on the course page. Lessons built on those documents are marked as changed |
 | Frontend CORS error | `CORS_ORIGINS` missing the frontend origin | Add the frontend URL to `CORS_ORIGINS` in `services/ai/.env` |
-| Chat returns "Il servizio di ricerca non è disponibile" | QVAC service not running | `cd workers/qvac-service && node src/server.js` |
+| Chat returns "The search service is not available" | QVAC service not running | `cd workers/qvac-service && node src/server.js` |
 | SSR API calls fail in Docker (`ECONNREFUSED localhost:8000`) | Next.js server-side calls resolve to the wrong host | `infra/docker-compose.yml` sets `API_BASE_URL=http://api:8000/api` for SSR; make sure the web container env is current |
 | `start.sh` fails on Windows | bash not available | Use `.\start.ps1` in PowerShell, or run Docker (works on all platforms) |
 | `execution of scripts is disabled` (PowerShell) | Execution policy blocks unsigned scripts | `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned` |

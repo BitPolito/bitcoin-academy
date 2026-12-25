@@ -1,11 +1,13 @@
 /**
  * Unit tests for login page component
  */
+import { readFileSync } from 'node:fs';
 import '@testing-library/jest-dom';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { signIn } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { openPage } from '@/lib/openPage';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const LoginPage = require('../../src/app/(auth)/login/page').default;
@@ -16,6 +18,7 @@ jest.mock('next-auth/react', () => ({
 }));
 
 // Mock next/navigation
+jest.mock('@/lib/openPage', () => ({ openPage: jest.fn() }));
 jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
   useSearchParams: jest.fn(),
@@ -61,7 +64,25 @@ describe('LoginPage', () => {
     });
   });
 
+  it('sends the form with POST', () => {
+    render(<LoginPage />);
+    expect(document.forms[0].method).toBe('post');
+  });
+
   describe('Validation', () => {
+    it('keeps a border around a field with an error', () => {
+      const style = document.createElement('style');
+      style.textContent = readFileSync('src/app/globals.css', 'utf8');
+      document.head.append(style);
+      render(<LoginPage />);
+      fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+
+      const email = screen.getByLabelText(/email/i);
+      expect(email).toHaveAttribute('aria-invalid', 'true');
+      expect(getComputedStyle(email).borderTopStyle).toBe('solid');
+      style.remove();
+    });
+
     it('shows error when email is empty', async () => {
       render(<LoginPage />);
 
@@ -137,8 +158,7 @@ describe('LoginPage', () => {
       fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
       await waitFor(() => {
-        expect(mockRouter.push).toHaveBeenCalledWith('/courses');
-        expect(mockRouter.refresh).toHaveBeenCalled();
+        expect(openPage).toHaveBeenCalledWith('/courses');
       });
     });
 
@@ -166,8 +186,35 @@ describe('LoginPage', () => {
       });
     });
 
-    it('displays error message on failed login', async () => {
-      (signIn as jest.Mock).mockResolvedValue({ ok: false, error: 'CredentialsSignin' });
+    it.each([
+      ['https://evil.example/phish', '/courses'],
+      ['//evil.example', '/courses'],
+      ['/\\evil.example', '/courses'],
+      ['/\t/evil.example', '/courses'],
+      ['javascript:alert(1)', '/courses'],
+      ['http://', '/courses'],
+      ['/x/..//evil.example', '/courses'],
+      ['/courses/c1/study?q=utxo', '/courses/c1/study?q=utxo'],
+      ['http://localhost/courses/c1', '/courses/c1'],
+    ])('after login, callbackUrl %j leads to %s', async (callbackUrl, target) => {
+      mockSearchParams.get.mockImplementation((key: string) =>
+        key === 'callbackUrl' ? callbackUrl : null
+      );
+      (signIn as jest.Mock).mockResolvedValue({ ok: true });
+      render(<LoginPage />);
+
+      fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'test@example.com' } });
+      fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'Password123' } });
+      fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+
+      await waitFor(() => expect(openPage).toHaveBeenCalledWith(target));
+    });
+
+    it.each([
+      ['CredentialsSignin', /invalid email or password/i],
+      ['ServiceUnavailable', /temporarily unavailable/i],
+    ])('displays error message on failed login: %s', async (error, message) => {
+      (signIn as jest.Mock).mockResolvedValue({ ok: false, error });
 
       render(<LoginPage />);
 
@@ -176,7 +223,7 @@ describe('LoginPage', () => {
       fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
       await waitFor(() => {
-        expect(screen.getByText(/invalid email or password/i)).toBeInTheDocument();
+        expect(screen.getByText(message)).toBeInTheDocument();
       });
     });
 

@@ -1,9 +1,10 @@
 """Quizzes API — generate, list, and evaluate quizzes.
 
-Course-level quizzes (ad-hoc, generated from a free-text topic on the study
-page) share the same DB-backed generation/persistence path as lesson quizzes
-(course builder, see lesson_service.py) via quiz_generation.py. No quiz data
-lives in memory; every attempt is persisted for analytics and for the
+Course-level quizzes (ad-hoc, generated from a free-text topic) share the same
+DB-backed generation/persistence path as lesson quizzes (course builder, see
+lesson_service.py) via quiz_generation.py. The web app does not call the
+course-level endpoints: its study-page quiz is streamed text (study_api.py).
+Every attempt submitted here is persisted for analytics and for the
 episodic-memory pipeline planned in docs/agent-memory-plan.md.
 """
 import uuid
@@ -32,6 +33,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.core.config import TokenPayload
 from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.course_access import can_manage_course, require_course_reader
 from app.services import quiz_generation
 
 router = APIRouter(prefix="/api", tags=["Quizzes"])
@@ -108,6 +110,29 @@ class QuizAttemptSummary(BaseModel):
 # Helpers
 # ---------------------------------------------------------------------------
 
+def require_visible_quiz(
+    db: Session, quiz: Optional[Quiz], user: TokenPayload, resource: str, identifier: str
+) -> Quiz:
+    """404 unless the quiz may be shown to a user who can read its course.
+
+    Users who cannot manage the course see the quizzes of published lessons in
+    published chapters, and the tests of published chapters. Course quizzes have
+    no draft state.
+    """
+    if quiz is not None:
+        chapters = [test.chapter for test in quiz.chapter_tests]
+        statuses = []
+        if quiz.lesson is not None:
+            chapters.append(quiz.lesson.chapter)
+            statuses.append(quiz.lesson.status)
+        statuses += [chapter.status for chapter in chapters]
+        if all(status == "published" for status in statuses) or any(
+            can_manage_course(db, user, course_id=chapter.course_id) for chapter in chapters
+        ):
+            return quiz
+    raise NotFoundError(resource, identifier)
+
+
 def _to_student_detail(quiz: Quiz, questions: List[Question], db: Session) -> QuizDetail:
     out_questions = []
     for q in questions:
@@ -148,7 +173,7 @@ async def generate_quiz(
     request: Request,
     body: GenerateQuizRequest,
     course_id: str = Path(..., description="Course to generate quiz from"),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     from app.schemas.study_schemas import StudyAction  # noqa: PLC0415
@@ -171,8 +196,8 @@ async def generate_quiz(
         )
 
     context_items = [
-        {"label": c.anchor.doc_name, "text": c.text, "chunk_id": c.chunk_id}
-        for c in result.evidence_pack.chunks
+        {"label": c.anchor.doc_name, "text": passage, "chunk_id": c.chunk_id}
+        for c, passage in zip(result.evidence_pack.chunks, result.evidence_pack.deduped_passages)
     ]
 
     quiz_data = await quiz_generation.generate_quiz_questions(body.query, context_items)
@@ -214,7 +239,7 @@ async def generate_quiz(
 )
 def list_quizzes(
     course_id: str = Path(..., description="Course ID"),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     quizzes = (
@@ -237,17 +262,44 @@ def list_quizzes(
 
 
 @router.get(
+    "/lessons/{lesson_id}/quiz",
+    response_model=QuizDetail,
+    summary="Get the current quiz of a lesson (without correct answers)",
+)
+def get_lesson_quiz(
+    lesson_id: str = Path(..., min_length=1, max_length=36),
+    current_user: TokenPayload = Depends(require_course_reader),
+    db: Session = Depends(get_db),
+) -> QuizDetail:
+    # An attempted quiz is kept next to its replacement: the newest is current.
+    newest = (
+        db.query(Quiz)
+        .filter(Quiz.lesson_id == lesson_id, Quiz.scope == QuizScope.LESSON)
+        .order_by(Quiz.created_at.desc())
+        .first()
+    )
+    quiz = require_visible_quiz(db, newest, current_user, "Quiz for lesson", lesson_id)
+    questions = (
+        db.query(Question)
+        .filter(Question.quiz_id == quiz.id)
+        .order_by(Question.order_index)
+        .all()
+    )
+    return _to_student_detail(quiz, questions, db)
+
+
+@router.get(
     "/quizzes/{quiz_id}",
     summary="Get quiz questions (without correct answers)",
 )
 def get_quiz(
     quiz_id: str = Path(..., description="Quiz ID"),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
-    quiz = db.query(Quiz).filter(Quiz.id == quiz_id).first()
-    if quiz is None:
-        raise NotFoundError("Quiz", quiz_id)
+    quiz = require_visible_quiz(
+        db, db.query(Quiz).filter(Quiz.id == quiz_id).first(), current_user, "Quiz", quiz_id
+    )
 
     questions = (
         db.query(Question)
@@ -268,12 +320,13 @@ def get_quiz(
 def submit_quiz(
     body: SubmitAnswersRequest,
     quiz_id: str = Path(..., description="Quiz ID"),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
-    quiz = db.query(Quiz).filter(Quiz.id == quiz_id).first()
-    if quiz is None:
-        raise NotFoundError("Quiz", quiz_id)
+    # The corrections contain the answers, so a hidden quiz cannot be attempted.
+    quiz = require_visible_quiz(
+        db, db.query(Quiz).filter(Quiz.id == quiz_id).first(), current_user, "Quiz", quiz_id
+    )
 
     questions = db.query(Question).filter(Question.quiz_id == quiz.id).all()
     total = len(questions)

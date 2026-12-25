@@ -52,7 +52,7 @@ _HYDE_SYSTEM_PROMPT = (
 )
 
 # QVAC fallback string when no LLM is loaded — used to detect no-op responses.
-_QVAC_NO_LLM_FALLBACK = "Nessun contesto disponibile."
+_QVAC_NO_LLM_FALLBACK = "No context available."
 
 
 def _is_enabled() -> bool:

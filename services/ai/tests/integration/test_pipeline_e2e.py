@@ -23,7 +23,7 @@ import pytest
 
 from app.core.config import create_access_token
 from app.db.models import ChunkParent, DocumentProcessingStage, DocumentStatus
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _DOCS = _REPO_ROOT / "docs" / "src"
@@ -267,15 +267,14 @@ def test_pipeline_pptx_status_becomes_ready(client, db):
 
 @pytest.mark.slow
 @pytest.mark.integration
-def test_pipeline_pptx_chunk_count_positive(client, db):
+def test_pipeline_pptx_indexes_every_slide(client, db):
     _skip_if_missing(PPTX_PATH)
     _try_import("fastembed")
 
     course, _ = make_course_with_lessons(db)
     _, doc = _run_pipeline(db, PPTX_PATH, course.id, "bitcoin_creative_commons_en.pptx")
 
-    assert doc.chunk_count is not None
-    assert doc.chunk_count > 0
+    assert doc.chunk_count == doc.page_count == 5
     parents = db.query(ChunkParent).filter_by(doc_id=doc.id).all()
     assert parents
     assert all(parent.citation_label == f"Slide {parent.citation_page}" for parent in parents)
@@ -313,6 +312,7 @@ def test_pptx_citation_preview_uses_slide_instead_of_sample_index(client, db, tm
     assert all(chunk["section"] == "Transaction overview" for chunk in sample)
 
     user = make_user(db)
+    enrol(db, user, course)
     token = create_access_token(user.id, user.email, "student")
     headers = {"Authorization": f"Bearer {token}"}
     preview = client.get(f"/api/documents/{doc_id}/preview?page=2", headers=headers)

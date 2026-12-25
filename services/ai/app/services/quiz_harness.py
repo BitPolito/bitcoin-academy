@@ -161,7 +161,8 @@ async def _generate_one(
 
     Returns None (rather than propagating) on StructuredGenerationError or a
     transport-level httpx.HTTPError (e.g. a connection error or a non-2xx
-    response that survived generate_json's own retries), so the caller can
+    response that survived generate_json's own retries), or when option letters
+    repeat, so the caller can
     treat a failed target as needing repair or being dropped. The same
     applies if target["chunk_id"] does not match any context_items entry: we
     must not fall back to a context-free generate_json call, since that would
@@ -193,7 +194,15 @@ async def _generate_one(
             generation_params={"temp": 0.3},
             task_type="content_gen",
         )
-    except (StructuredGenerationError, httpx.HTTPError):
+    except (StructuredGenerationError, httpx.HTTPError) as exc:
+        logger.warning("Quiz question not generated: %s %s", exc, getattr(exc, "errors", ""))
+        return None
+
+    # The JSON schema cannot require distinct letters: with a repeated one the
+    # question would show two correct answers, or none.
+    keys = [option["key"] for option in result["options"]]
+    if len(set(keys)) != len(keys):
+        logger.warning("Quiz question dropped: option letters %s repeat", keys)
         return None
 
     return {**result, "chunk_id": target["chunk_id"]}
@@ -273,6 +282,12 @@ async def _critique_one(
     return {"passed": not failed_criteria, "failed_criteria": failed_criteria}
 
 
+def _only_too_general(verdict: CritiqueVerdict) -> bool:
+    """A correct question that general knowledge can answer, as most are in an
+    introductory lesson. It is worth one repair, but better than no quiz."""
+    return bool(verdict["failed_criteria"] == ["requires_course_material"])
+
+
 HarnessResult = Dict[str, Any]
 
 DEFAULT_TARGET_COUNT = 4
@@ -319,7 +334,8 @@ async def run(
     Produces at most `target_count` questions, each one passing through at
     most two generate+critique rounds (an initial attempt and, on a failed
     critique, exactly one repair attempt built from the critique's
-    `failed_criteria`). The call budget is therefore bounded by
+    `failed_criteria`). A question whose only fault, after the repair, is that
+    general knowledge can answer it is kept. The call budget is therefore bounded by
     `4 * target_count + 1` (plan, plus up to generate+critique twice per
     target) — see `trace["calls_budget"]`.
 
@@ -394,6 +410,9 @@ async def run(
         trace["calls_used"] += 1
 
         if repaired_question is None:
+            if _only_too_general(verdict):
+                accepted.append(question)
+                continue
             # A None from a repair generate must not trigger an extra critique call.
             trace["rejected"].append(_rejection(
                 stage="generate", chunk_id=target["chunk_id"],
@@ -408,6 +427,10 @@ async def run(
         if repaired_verdict["passed"]:
             accepted.append(repaired_question)
             trace["repaired"] += 1
+        elif _only_too_general(repaired_verdict):
+            accepted.append(repaired_question)
+        elif _only_too_general(verdict):
+            accepted.append(question)
         else:
             trace["rejected"].append(_rejection(
                 stage="critique", chunk_id=target["chunk_id"],

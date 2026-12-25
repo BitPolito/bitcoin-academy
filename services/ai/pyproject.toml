@@ -54,6 +54,8 @@ dependencies = [
     "Pillow>=12.3.0",
     "transformers>=5.10.0",
     "rank-bm25>=0.2.2",
+    # Cross-process lock on the BM25 files (API workers and the ARQ worker)
+    "filelock>=3.20.3",
     # Hardware tier detection (RAM, cross-platform incl. Windows)
     "psutil>=5.9.0",
 ]

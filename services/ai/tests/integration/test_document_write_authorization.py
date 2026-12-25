@@ -1,8 +1,9 @@
 """Role checks on the endpoints that change course material.
 
-Uploading, re-ingesting and deleting documents (and re-indexing a whole course)
-is instructor/admin only, like course create/update/delete. Students keep read
-access to the material: listing, status, detail, preview, structure and file.
+In a course they do not own, students cannot upload, re-ingest or delete documents
+(or re-index the course). Those enrolled keep read access to the material: listing, status,
+detail, preview, structure and file. The course owner is covered in
+test_course_manager_authorization.py.
 """
 import uuid
 from unittest.mock import patch
@@ -11,17 +12,19 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 from app.api import documents_api
-from app.core.config import create_access_token
-from app.db.models import CourseDocument, UserRole
+from app.core.config import create_access_token, decode_token
+from app.db.models import Course, CourseDocument, UserRole
 from app.services import document_service
 from app.workers import pipeline
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 _WRITERS = [UserRole.INSTRUCTOR, UserRole.ADMIN]
 
 
-def _headers(db, role: UserRole) -> dict:
+def _headers(db, role: UserRole, enrolled_in: str | None = None) -> dict:
     user = make_user(db, role)
+    if enrolled_in:
+        enrol(db, user, db.get(Course, enrolled_in))
     token = create_access_token(user.id, user.email, role.value)
     return {"Authorization": f"Bearer {token}"}
 
@@ -38,7 +41,7 @@ def stored_document(db, tmp_path, monkeypatch):
     (tmp_path / "index" / f"{doc_id}_contingency.jsonl").write_text("{}\n")
     db.add(CourseDocument(
         id=doc_id, course_id=course.id, filename="source.pdf",
-        mime_type="application/pdf", size=13, status="ready",
+        mime_type="application/pdf", size=13, status="error",
     ))
     db.commit()
 
@@ -89,7 +92,7 @@ def test_student_cannot_change_course_material(client, db, stored_document, acti
     db.expire_all()
     docs = db.query(CourseDocument).filter(CourseDocument.course_id == course_id).all()
     assert [d.id for d in docs] == [doc_id]
-    assert docs[0].status == "ready"
+    assert docs[0].status == "error"
 
 
 @pytest.mark.integration
@@ -115,7 +118,7 @@ def test_student_keeps_read_access(client, db, stored_document, path):
     course_id, doc_id = stored_document
     resp = client.get(
         path.format(course_id=course_id, doc_id=doc_id),
-        headers=_headers(db, UserRole.STUDENT),
+        headers=_headers(db, UserRole.STUDENT, enrolled_in=course_id),
     )
     assert resp.status_code == 200
 
@@ -160,8 +163,9 @@ def test_revoked_writer_token_cannot_change_course_material(
     course_id, doc_id = stored_document
     headers = _headers(db, UserRole.INSTRUCTOR)
     token = headers["Authorization"].removeprefix("Bearer ")
+    jti = decode_token(token)["jti"]
     monkeypatch.setattr(
-        "app.middleware.auth.is_token_blacklisted", lambda token_id: token_id == token[:32]
+        "app.middleware.auth.is_token_blacklisted", lambda token_id: token_id == jti
     )
 
     with patch("app.workers.pipeline.run") as run, patch(
@@ -174,7 +178,7 @@ def test_revoked_writer_token_cannot_change_course_material(
     db.expire_all()
     docs = db.query(CourseDocument).filter(CourseDocument.course_id == course_id).all()
     assert [doc.id for doc in docs] == [doc_id]
-    assert docs[0].status == "ready"
+    assert docs[0].status == "error"
 
 
 @pytest.mark.integration

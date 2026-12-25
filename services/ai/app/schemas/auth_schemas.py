@@ -6,21 +6,16 @@ import bleach
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from zxcvbn import zxcvbn
 
-# Common passwords that should always be rejected
-COMMON_PASSWORDS = {
-    "password", "password123", "123456", "12345678", "qwerty", "abc123",
-    "monkey", "master", "dragon", "111111", "baseball", "iloveyou",
-    "trustno1", "sunshine", "ashley", "football", "shadow", "123123",
-    "654321", "superman", "qazwsx", "michael", "password1", "admin",
-    "letmein", "welcome", "login", "princess", "qwerty123", "solo",
-    "passw0rd", "starwars", "bitcoin", "blockchain", "satoshi", "nakamoto",
-}
-
 # Sequential patterns to detect
 SEQUENTIAL_PATTERNS = [
     "123456789", "987654321", "abcdefgh", "hgfedcba",
     "qwertyuiop", "asdfghjkl", "zxcvbnm",
 ]
+
+
+def plain_text(value: str) -> str:
+    """Undo the escaping of bleach. Dropping < and > keeps the result free of tags."""
+    return value.replace("&lt;", "").replace("&gt;", "").replace("&amp;", "&")
 
 
 def sanitize_string(value: str, max_length: int = 1000) -> str:
@@ -38,8 +33,8 @@ def sanitize_string(value: str, max_length: int = 1000) -> str:
         return value
     # Truncate to max length
     value = value[:max_length]
-    # Remove HTML tags and dangerous characters
-    value = bleach.clean(value, tags=[], strip=True)
+    # Remove HTML tags. bleach also escapes the rest, but the pages that show it do that.
+    value = plain_text(bleach.clean(value, tags=[], strip=True))
     # Remove null bytes and other control characters
     value = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', value)
     return value.strip()
@@ -60,30 +55,21 @@ class LoginRequest(BaseModel):
         return re.sub(r'[\x00]', '', v)
 
 
-class RegisterRequest(BaseModel):
-    """Request schema for user registration."""
+def password_contains_email(password: str, email: str) -> bool:
+    """Whether the part of the address before the @ is in the password."""
+    email_local = email.split('@')[0].lower()
+    return len(email_local) >= 3 and email_local in password.lower()
 
-    email: EmailStr = Field(..., description="User email address")
+
+class NewPassword(BaseModel):
+    """A password the user is choosing, checked for strength."""
+
     password: str = Field(
         ...,
         min_length=12,  # NIST recommends 12+ characters
         max_length=128,
         description="User password (min 12 characters, must be strong)"
     )
-    display_name: Optional[str] = Field(
-        None,
-        min_length=2,
-        max_length=100,
-        description="User display name"
-    )
-
-    @field_validator("display_name")
-    @classmethod
-    def sanitize_display_name(cls, v: Optional[str]) -> Optional[str]:
-        """Sanitize display name to prevent XSS."""
-        if v is None:
-            return v
-        return sanitize_string(v, max_length=100)
 
     @field_validator("password")
     @classmethod
@@ -92,15 +78,10 @@ class RegisterRequest(BaseModel):
         Validate password meets strength requirements.
 
         Implements NIST SP 800-63B guidelines:
-        - Minimum 12 characters (increased from 8)
-        - Check against common passwords
+        - Minimum 12 characters (Field above)
         - Check for sequential patterns
-        - Use zxcvbn for entropy analysis
+        - Use zxcvbn for common passwords and entropy analysis
         """
-        # Basic length check (NIST recommends 12+)
-        if len(v) < 12:
-            raise ValueError("Password must be at least 12 characters long")
-
         # Check for uppercase
         if not re.search(r"[A-Z]", v):
             raise ValueError(
@@ -119,11 +100,6 @@ class RegisterRequest(BaseModel):
         if not re.search(r"[!@#$%^&*(),.?\":{}|<>_\-+=\[\]\\;'/`~]", v):
             raise ValueError(
                 "Password must contain at least one special character")
-
-        # Check against common passwords (case-insensitive)
-        if v.lower() in COMMON_PASSWORDS:
-            raise ValueError(
-                "This password is too common. Please choose a more unique password")
 
         # Check for sequential patterns
         v_lower = v.lower()
@@ -154,18 +130,61 @@ class RegisterRequest(BaseModel):
 
         return v
 
+
+class RegisterRequest(NewPassword):
+    """Request schema for user registration."""
+
+    email: EmailStr = Field(..., description="User email address")
+    display_name: Optional[str] = Field(
+        None,
+        min_length=2,
+        max_length=100,
+        description="User display name"
+    )
+
+    @field_validator("display_name")
+    @classmethod
+    def sanitize_display_name(cls, v: Optional[str]) -> Optional[str]:
+        """Sanitize display name to prevent XSS."""
+        if v is None:
+            return v
+        v = sanitize_string(v, max_length=100)
+        if len(v) < 2:
+            raise ValueError("Display name must have at least 2 characters")
+        return v
+
     @model_validator(mode='after')
     def check_password_not_contains_email(self) -> 'RegisterRequest':
         """Ensure password doesn't contain parts of the email."""
-        email_local = self.email.split('@')[0].lower()
-        password_lower = self.password.lower()
-
-        # Check if significant part of email is in password
-        if len(email_local) >= 3 and email_local in password_lower:
+        if password_contains_email(self.password, self.email):
             raise ValueError(
                 "Password should not contain your email address")
 
         return self
+
+
+class ChangePasswordRequest(NewPassword):
+    """Request schema for changing the password of the signed-in user."""
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Request schema for the email that recovers a password."""
+
+    email: EmailStr
+
+
+class ResetPasswordRequest(NewPassword):
+    """Request schema for choosing a new password with an emailed token."""
+
+    token: str = Field(..., max_length=1000)
+
+
+class DeleteAccountRequest(BaseModel):
+    """Request schema for deleting the signed-in user's account."""
+
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class TokenResponse(BaseModel):
@@ -185,6 +204,12 @@ class UserResponse(BaseModel):
     email: str = Field(..., description="User email")
     display_name: Optional[str] = Field(None, description="User display name")
     role: str = Field(..., description="User role")
+
+    @field_validator("display_name")
+    @classmethod
+    def show_plain_display_name(cls, v: Optional[str]) -> Optional[str]:
+        """Names stored by earlier versions are HTML-escaped."""
+        return plain_text(v) if v else v
 
     class Config:
         from_attributes = True

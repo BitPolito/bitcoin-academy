@@ -1,11 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn } from 'next-auth/react';
-import { FormEvent, useState } from 'react';
+import { FormEvent, Suspense, useState } from 'react';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+import { API_BASE_URL } from '@/lib/api';
+import { localPath, withCallback } from '@/lib/auth/callback';
+import { openPage } from '@/lib/openPage';
 
 interface FormErrors {
   email?: string;
@@ -20,8 +22,9 @@ const inputBorder = 'form-input-border';
 const inputBorderErr = 'form-input-border-err';
 const labelClass = 'form-label';
 
-export default function SignupPage() {
+function SignupForm() {
   const router = useRouter();
+  const requestedPage = useSearchParams().get('callbackUrl');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -72,8 +75,9 @@ export default function SignupPage() {
     setErrors({});
     if (!validateForm()) return;
     setIsLoading(true);
+    const callbackUrl = localPath(requestedPage);
     try {
-      const registerResponse = await fetch(`${API_URL}/api/auth/register`, {
+      const registerResponse = await fetch(`${API_BASE_URL}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, display_name: displayName || null }),
@@ -88,7 +92,7 @@ export default function SignupPage() {
           : (error.detail as string | undefined);
 
         if (registerResponse.status === 429) {
-          setErrors({ general: 'Troppe richieste — riprova tra qualche secondo.' });
+          setErrors({ general: 'Too many requests. Try again in a few seconds.' });
         } else if (registerResponse.status === 409) {
           setErrors({ email: 'A user with this email already exists' });
         } else if (registerResponse.status === 400 || registerResponse.status === 422) {
@@ -103,14 +107,15 @@ export default function SignupPage() {
         email,
         password,
         redirect: false,
-        callbackUrl: '/courses',
+        callbackUrl,
       });
 
       if (result?.error) {
-        router.push('/login?message=Registration successful. Please log in.');
+        router.push(
+          withCallback('/login?message=Registration successful. Please log in.', requestedPage)
+        );
       } else if (result?.ok) {
-        router.push('/courses');
-        router.refresh();
+        openPage(callbackUrl);
       }
     } catch {
       setErrors({ general: 'An unexpected error occurred. Please try again.' });
@@ -131,11 +136,11 @@ export default function SignupPage() {
         </div>
       )}
 
-      <form className="space-y-5" onSubmit={handleSubmit} noValidate>
+      <form className="space-y-5" method="post" onSubmit={handleSubmit} noValidate>
         <div>
           <label htmlFor="displayName" className={labelClass}>
             Display name{' '}
-            <span className="normal-case text-[#001CE0]/35 dark:text-white/30 tracking-normal">
+            <span className="normal-case text-[#001CE0]/35 dark:text-white/60 tracking-normal">
               (optional)
             </span>
           </label>
@@ -223,7 +228,7 @@ export default function SignupPage() {
             </p>
           ) : (
             <p
-              className="mt-1 font-mono text-[11px] text-[#001CE0]/40 dark:text-white/30"
+              className="mt-1 font-mono text-[11px] text-[#001CE0]/40 dark:text-white/60"
               id="password-hint"
             >
               Min 12 chars · uppercase · lowercase · digit · special char
@@ -307,11 +312,26 @@ export default function SignupPage() {
         </div>
 
         <div className="mt-4">
-          <Link href="/login" className="btn-ghost w-full justify-center">
+          <Link
+            href={withCallback('/login', requestedPage)}
+            className="btn-ghost w-full justify-center"
+          >
             Sign in instead
           </Link>
         </div>
       </div>
     </div>
+  );
+}
+
+export default function SignupPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="mt-8 bg-white dark:bg-[#0f0f0f] py-8 px-4 b-thin sm:rounded-lg sm:px-10 min-h-[320px]" />
+      }
+    >
+      <SignupForm />
+    </Suspense>
   );
 }
