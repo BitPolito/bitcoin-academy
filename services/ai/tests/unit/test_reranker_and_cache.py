@@ -85,6 +85,26 @@ def test_flashrank_scores_are_applied_and_reorder_chunks():
     assert result[0].rerank_score == pytest.approx(0.95)
 
 
+def test_the_ranking_models_read_one_passage_at_a_time():
+    """They keep the memory of their largest batch: with 20 long passages in one
+    batch, a single API process went over the memory limit of its container."""
+    chunks = [_chunk(f"c{i}", f"text {i}") for i in range(20)]
+    ranker, embedder = MagicMock(), MagicMock()
+    ranker.rerank.side_effect = lambda request: [
+        {**p, "score": p["id"] / 100} for p in request.passages
+    ]
+    embedder.embed.return_value = [[1.0, 0.0]] * 20
+
+    with patch.object(reranker, "_get_flashrank", return_value=ranker), \
+         patch.object(reranker, "_get_mmr_emb", return_value=embedder):
+        ranked = reranker.rerank("query", chunks)
+        reranker.mmr_select(ranked, top_k=5)
+
+    assert [len(call.args[0].passages) for call in ranker.rerank.call_args_list] == [1] * 20
+    assert [c.chunk_id for c in ranked] == [f"c{i}" for i in reversed(range(20))]
+    assert embedder.embed.call_args.kwargs["batch_size"] == 1
+
+
 def test_original_vector_score_is_preserved_through_reranking():
     """`score` and `rerank_score` are separate signals; the debug view compares them."""
     chunks = [_chunk("c1", "text", 0.42)]
@@ -206,7 +226,7 @@ class _FakeEmbeddingModel:
     def __init__(self, vectors_by_chunk_id: dict[str, list[float]]):
         self._vectors = vectors_by_chunk_id
 
-    def embed(self, texts):
+    def embed(self, texts, batch_size):
         for text in texts:
             matched = next(cid for cid in self._vectors if cid in text)
             yield __import__("numpy").asarray(self._vectors[matched], dtype=float)

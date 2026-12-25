@@ -84,13 +84,15 @@ def rerank(query: str, chunks: List[EvidenceChunk]) -> List[EvidenceChunk]:
     if ranker is not None:
         try:
             from flashrank import RerankRequest
-            request = RerankRequest(
-                query=query,
-                passages=[{"id": i, "text": c.text} for i, c in enumerate(chunks)],
-            )
-            results = ranker.rerank(request)
-            # results: list[dict] with "id" (original index) and "score"
-            id_to_score = {int(r["id"]): float(r["score"]) for r in results}
+            # One passage at a time: the model keeps the memory of its largest batch,
+            # and 20 long passages together take over 0.5 GB for no gain in speed.
+            id_to_score = {
+                int(r["id"]): float(r["score"])
+                for i, c in enumerate(chunks)
+                for r in ranker.rerank(
+                    RerankRequest(query=query, passages=[{"id": i, "text": c.text}])
+                )
+            }
             reranked = sorted(
                 [
                     c.model_copy(update={"rerank_score": id_to_score.get(i, 0.0)})
@@ -173,7 +175,11 @@ def mmr_select(chunks: List[EvidenceChunk], top_k: int, lambda_: float = 0.6) ->
         return chunks[:top_k]
 
     try:
-        embs = [np.asarray(e, dtype=float) for e in model.embed([c.text for c in chunks])]
+        # One text at a time, for the same reason as in rerank().
+        embs = [
+            np.asarray(e, dtype=float)
+            for e in model.embed([c.text for c in chunks], batch_size=1)
+        ]
     except Exception as exc:
         logger.warning("MMR embed failed (%s) — fallback to top-k slice", exc)
         return chunks[:top_k]
