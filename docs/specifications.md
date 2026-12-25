@@ -149,6 +149,13 @@ setting searches 3 groups of vectors out of 16, formed from a random start. The 
 of a course is not used after the change and is deleted at the first ingest or deletion, so keyword
 search works alone until "Reindex all".
 
+QVAC keeps the citation data of a course in `{course_id}_turbovec.json` and replaces it in one step,
+so an interrupted write loses nothing. While that file is damaged, only the keyword search finds
+passages. The next document indexed is marked "Semantic indexing failed" and the damaged file is set
+aside as `{course_id}_turbovec.json.damaged`. The index then starts again from empty, so the course
+needs "Reindex all". If "Reindex all" itself finds the damage, its first document fails and needs one
+more reindex.
+
 The keyword index of a course records the version of the tokenizer that built it. After a tokenizer
 change, an older index is rebuilt in memory from its saved corpus until the next ingest saves a new
 one, so courses need no reindex.
@@ -337,7 +344,9 @@ The QVAC service listens as soon as it starts and loads its models in the backgr
 `GET /health` returns `status` (`loading`, `ready` or `failed`) and the state of each model, with
 HTTP 200 only when every enabled model is ready and 503 otherwise. A route whose model is not ready
 answers 503 with code `MODELS_NOT_READY`, so retrieval works as soon as the embedding model is
-loaded. A failed load is logged, reported as `failed` and retried every 30 seconds.
+loaded. A failed load is logged, reported as `failed` and retried every 30 seconds, also when the
+embedding model is loaded again after a failed ingest. At shutdown the service stops taking requests,
+gives the running ones 5 seconds, then unloads the models, within Docker's limit of 10 seconds.
 
 The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`, `failed` or
 `unreachable`. Study requests that need a model that is not ready return HTTP 503 with

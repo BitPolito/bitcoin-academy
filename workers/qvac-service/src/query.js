@@ -12,7 +12,10 @@ function loadMeta(workspace) {
   if (!existsSync(p)) return {};
   try {
     return JSON.parse(readFileSync(p, "utf-8"));
-  } catch {
+  } catch (err) {
+    // Not an error for the student: the API drops passages without a citation and
+    // still has the keyword search. The next ingest reports the damage.
+    console.error(`[query] cannot read the citation data of '${workspace}':`, err.message);
     return {};
   }
 }
