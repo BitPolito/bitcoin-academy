@@ -20,11 +20,14 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import asdict, dataclass, field
+from importlib.metadata import version
 from pathlib import Path
 from typing import Optional
+from unittest.mock import patch
 
 # ---------------------------------------------------------------------------
 # Environment — must be set before any app import
@@ -93,13 +96,12 @@ QUERIES: list[tuple[str, str]] = [
 
 # Technical golden queries, merged from the retired tests/rag/test_queries.json
 # and tests/eval/test_rag_quality.py. The JSON file also keeps each query's
-# ground truth and expected keywords for future answer-level metrics.
+# ground truth, and the expected keywords that decide whether a passage is relevant.
 _GOLDEN_TECHNICAL = Path(__file__).resolve().parent / "data" / "rag_golden_technical.json"
 BITCOIN_STANDARD_QUERIES = list(QUERIES)
-TECHNICAL_QUERIES = [
-    ("technical", q["query"])
-    for q in json.loads(_GOLDEN_TECHNICAL.read_text(encoding="utf-8"))["queries"]
-]
+_GOLDEN = json.loads(_GOLDEN_TECHNICAL.read_text(encoding="utf-8"))["queries"]
+EXPECTED_KEYWORDS: dict[str, list[str]] = {q["query"]: q["expected_keywords"] for q in _GOLDEN}
+TECHNICAL_QUERIES = [("technical", q["query"]) for q in _GOLDEN]
 QUERIES.extend(TECHNICAL_QUERIES)
 
 QUERY_SETS: dict[str, list[tuple[str, str]]] = {
@@ -144,6 +146,7 @@ class CitationResult:
     page: int
     score: float
     snippet: str
+    relevant: Optional[bool] = None  # None when the query has no expected keywords
 
 
 @dataclass
@@ -210,13 +213,35 @@ VERDICT_FMT = {
 # ---------------------------------------------------------------------------
 # Core runner
 # ---------------------------------------------------------------------------
-async def run_query(query: str, course_id: str, idx: int, category: str) -> QueryResult:
-    from app.services.chat_service import answer as rag_answer
+def _words(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
+
+def is_relevant(text: str, keywords: list[str]) -> bool:
+    """True when *text* contains one of *keywords*, ignoring case and punctuation."""
+    words = _words(text)
+    return any(_words(k) in words for k in keywords)
+
+
+async def run_query(query: str, course_id: str, idx: int, category: str) -> QueryResult:
+    from app.services import chat_service
+
+    # A citation carries a 200-character snippet; relevance needs the whole
+    # passage, so keep the ranked chunks the citations are built from.
+    ranked: list = []
+    retrieve = chat_service.unified_retrieval
+
+    async def recording_retrieval(*args, **kwargs):
+        context, chunks = await retrieve(*args, **kwargs)
+        ranked.extend(chunks)
+        return context, chunks
+
+    keywords = EXPECTED_KEYWORDS.get(query)
     result = QueryResult(idx=idx, category=category, query=query, answer="")
     t0 = time.perf_counter()
     try:
-        chat = await rag_answer(query, course_id)
+        with patch.object(chat_service, "unified_retrieval", recording_retrieval):
+            chat = await chat_service.answer(query, course_id)
         result.elapsed_s = round(time.perf_counter() - t0, 2)
         result.answer = chat.answer
         result.retrieval_used = chat.retrieval_used
@@ -227,8 +252,9 @@ async def run_query(query: str, course_id: str, idx: int, category: str) -> Quer
                 page=c.page,
                 score=round(c.score, 4),
                 snippet=c.snippet[:120],
+                relevant=is_relevant(chunk.text, keywords) if keywords else None,
             )
-            for c in chat.citations
+            for c, chunk in zip(chat.citations, ranked, strict=True)
         ]
     except Exception as exc:
         result.elapsed_s = round(time.perf_counter() - t0, 2)
@@ -362,6 +388,36 @@ def _to_dict(r: QueryResult, metrics_only: bool = False) -> dict:
     return data
 
 
+def environment() -> dict:
+    """What the numbers depend on: commit, corpus, models, versions and settings."""
+    from app.rag import retriever
+    from app.services import chat_service, reranker
+
+    repo = _ROOT.parent.parent
+    lock = json.loads((repo / "workers/qvac-service/package-lock.json").read_text(encoding="utf-8"))
+    fetch_script = (repo / "scripts/fetch_rag_corpus.py").read_text(encoding="utf-8")
+    packages = ("flashrank", "fastembed", "onnxruntime", "rank-bm25", "python-docx", "numpy")
+    return {
+        "commit": os.getenv("GITHUB_SHA", "local"),
+        "corpus_commit": re.search(r'^COMMIT = "(\w+)"', fetch_script, re.M).group(1),
+        "models": {
+            "embedding": "GTE-Large FP16 (QVAC)",
+            "reranker": reranker._FLASHRANK_MODEL,
+            "mmr": reranker._MMR_EMB_MODEL,
+        },
+        "packages": {
+            **{name: version(name) for name in packages},
+            "@qvac/sdk": lock["packages"]["node_modules/@qvac/sdk"]["version"],
+        },
+        "settings": {
+            "RAG_RETRIEVE_K": retriever._TOP_K_RETRIEVE,
+            "RAG_TOP_K": retriever._TOP_K_GENERATE,
+            "RAG_MAX_CONTEXT_TOKENS": chat_service._MAX_CONTEXT_TOKENS,
+            "QVAC_LLM_ENABLED": os.getenv("QVAC_LLM_ENABLED", "true"),
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # CLI entry point
 # ---------------------------------------------------------------------------
@@ -426,6 +482,7 @@ def main() -> None:
                 "course_id": course_id,
                 "query_set": args.query_set,
                 "metrics_only": args.metrics_only,
+                "environment": environment(),
                 "total": len(results),
                 "results": [_to_dict(r, metrics_only=args.metrics_only) for r in results],
             },
