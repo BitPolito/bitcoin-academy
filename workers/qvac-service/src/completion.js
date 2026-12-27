@@ -12,12 +12,17 @@ export class ModelStalledError extends Error {
   }
 }
 
+// The tokenizer reads "<|" in a message as the start of a control token of the chat template.
+function plainText(history) {
+  return history.map((m) => ({ ...m, content: m.content.replaceAll("<|", "< |") }));
+}
+
 async function* runCompletion(params, signal) {
   signal?.throwIfAborted(); // abandoned while it waited in the queue
   const { cancel, completion } = await import("@qvac/sdk");
 
   // Streamed even when the caller wants the whole text: tokens are the proof of life.
-  const run = completion({ ...params, stream: true });
+  const run = completion({ ...params, history: plainText(params.history), stream: true });
 
   const interrupted = Promise.withResolvers();
   interrupted.promise.catch(() => {});
