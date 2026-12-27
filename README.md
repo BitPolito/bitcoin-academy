@@ -124,7 +124,13 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml 
 > **First run:** QVAC downloads the embedding model and, unless generation is disabled, the
 > Qwen model over HTTPS (~3.2 GB total). The site starts
 > meanwhile, and the study page says that the models are loading. The background worker waits
-> until QVAC is healthy, so uploaded documents stay queued until then.
+> until QVAC reports ready, so uploaded documents stay queued until then.
+> The default QVAC healthcheck grace period is four hours for slow connections.
+> Set `QVAC_HEALTH_START_PERIOD` in `infra/.env` to change it. If uploads stay
+> queued, check `docker compose -f infra/docker-compose.yml logs qvac arq-worker`.
+> If the worker is stopped, run
+> `docker compose -f infra/docker-compose.yml up -d arq-worker`
+> (include your usual Compose override files, if any).
 > View progress with `docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml logs -f qvac`.
 > If the download is interrupted, rerun the startup command with the same Compose project
 > and model volume. If you already cached the default models via the QVAC registry, set
@@ -189,6 +195,7 @@ these in `infra/.env`.
 | `QVAC_SERVICE_URL` | `http://localhost:3001` | URL of the QVAC Node.js service |
 | `QVAC_MODEL_TRANSPORT` | `https` in Docker, `registry` otherwise | Source for the default model downloads; HTTPS uses pinned copies of the same models |
 | `QVAC_EMB_SRC` | unset | Optional override of the embedding model source |
+| `QVAC_HEALTH_START_PERIOD` | `4h`, set in `infra/.env` | Grace period for the QVAC healthcheck while models download and load |
 | `QVAC_INGEST_DIR` | `./qvac_ingest` | Where the pipeline writes JSONL files for QVAC |
 | `QVAC_STALL_TIMEOUT` | `600`, set in `infra/.env` | Seconds without a token after which the QVAC service gives up on a generation; raise it if long prompts fail on slow hardware |
 | `QVAC_INGEST_TIMEOUT` | `3600` | Seconds to index one document, without the wait behind the others |

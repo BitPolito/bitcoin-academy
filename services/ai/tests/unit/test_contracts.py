@@ -237,7 +237,7 @@ def test_required_settings_are_documented_in_env_example():
 
 
 def test_readme_documents_the_rag_variables_that_exist():
-    """Assert that documented variables are used by the API or QVAC service."""
+    """Assert that documented variables are used by the API, QVAC, or Compose."""
     readme = (_REPO_ROOT / "README.md").read_text(encoding="utf-8")
     documented = set(re.findall(r"^\|\s*`([A-Z][A-Z0-9_]+)`\s*\|", readme, re.MULTILINE))
     assert documented, "No configuration variables found in the README table"
@@ -251,8 +251,10 @@ def test_readme_documents_the_rag_variables_that_exist():
         for p in (_REPO_ROOT / "workers" / "qvac-service" / "src").rglob("*.js")
     )
     qvac_variables = set(re.findall(r"\bprocess\.env\.([A-Z][A-Z0-9_]*)\b", qvac_sources))
+    compose = (_REPO_ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+    compose_variables = set(re.findall(r"\$\{([A-Z][A-Z0-9_]+)[:}]", compose))
     for name in sorted(documented):
-        assert name in python_sources or name in qvac_variables, (
+        assert name in python_sources or name in qvac_variables | compose_variables, (
             f"README documents `{name}` but no module reads it. Either the "
             f"variable was removed and the README is stale, or it is misspelled."
         )
