@@ -679,12 +679,15 @@ async def dispatch(
     course_id: str,
     action: StudyAction,
     rag_only: bool = False,
+    use_cache: bool = True,
 ) -> DispatchResult:
     """Route a student query through retrieval and optional generation.
 
     Emits a single structured JSON log line at INFO level on every call,
     including when an exception is raised.  The request_id is not exposed
     in the HTTP response — it lives only in the log.
+
+    A cache hit carries no evidence_pack: pass use_cache=False to always get one.
     """
     if len(question.strip()) < MIN_STUDY_QUERY_LENGTH:
         raise ValueError(
@@ -713,7 +716,7 @@ async def dispatch(
         # Skip cache when rag_only changes the output format.
         cache_key = f"{question} [action:{action.value}]" + (" [rag_only]" if rag_only else "")
         from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
-        cached = get_cached(cache_key, course_id)
+        cached = get_cached(cache_key, course_id) if use_cache else None
         if cached is not None:
             return DispatchResult(
                 answer=cached["answer"],
@@ -729,11 +732,12 @@ async def dispatch(
         if not result.retrieval_used and STUDY_ACTION_REGISTRY[action].retrieval_required:
             return result
 
-        set_cached(cache_key, course_id, {
-            "answer": result.answer,
-            "citations": [dataclasses.asdict(c) for c in result.citations],
-            "retrieval_used": result.retrieval_used,
-        })
+        if use_cache:
+            set_cached(cache_key, course_id, {
+                "answer": result.answer,
+                "citations": [dataclasses.asdict(c) for c in result.citations],
+                "retrieval_used": result.retrieval_used,
+            })
         return result
     except Exception as exc:
         trace.error = str(exc)

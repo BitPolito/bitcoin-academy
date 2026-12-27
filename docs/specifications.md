@@ -698,6 +698,17 @@ Background ingestion runs on a queue. Generation failures are reported with a re
 option and are not cached; retrieval-only mode keeps working without generation.
 Students can submit feedback on answer quality, persisted for later analysis.
 
+Only the identical question gets a stored answer, and only from the same course and action. These
+are not stored:
+
+- an answer to a follow-up, which depends on the conversation;
+- a failure, or an answer without sources;
+- the quiz on a topic (`quizzes_api.generate_quiz`): a student who asks again expects new questions,
+  and a stored answer has no evidence pack to build them from;
+- the generated outlines and lessons, which have their own check on the content (`content_hash`).
+
+Stored answers are shared by the students of a course: no generation reads who is asking.
+
 ---
 
 ### 28. Manual course-outline editing — ✅ Implemented

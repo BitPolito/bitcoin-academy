@@ -107,3 +107,15 @@ async def test_without_the_model_the_reader_gets_a_passage_and_nothing_is_stored
     assert "the passage" in text.split("\x00")[0]
     assert "my own words" not in text
     assert store == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask", [_answer, _stream])
+async def test_an_answer_without_sources_is_not_stored(store, monkeypatch, ask):
+    async def retrieve(*_args):
+        return [{"label": "a.pdf", "text": "the passage"}], []
+
+    monkeypatch.setattr(chat_service, "_retrieve_and_rank", retrieve)
+    _model(monkeypatch)
+    assert await ask()
+    assert store == {}

@@ -229,3 +229,18 @@ def client(db: Session, monkeypatch) -> TestClient:
     c = TestClient(app)
     yield c
     app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.fixture
+def memory_cache(monkeypatch):
+    """The real answer cache on a dictionary in place of Redis."""
+    from app.services import cache_service
+
+    class _Redis(dict):
+        def set(self, key, value, ex=None):
+            self[key] = value
+
+    store = _Redis()
+    monkeypatch.setattr(cache_service, "_ENABLED", True)
+    monkeypatch.setattr(cache_service, "_redis_client", lambda *_args: store)
+    return store
