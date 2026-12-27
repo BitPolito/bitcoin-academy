@@ -52,7 +52,7 @@ export default function AccountPage() {
           submitLabel="Delete my account"
           onSubmit={async (form) => {
             await deleteAccount(form.get('deletePassword') as string, accessToken);
-            await signOut({ callbackUrl: '/login?message=Your account has been deleted.' });
+            await signOut({ callbackUrl: '/login?message=account-deleted' });
           }}
         >
           <Field

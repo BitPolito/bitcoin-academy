@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.core.token_blacklist import TokenBlacklist
 
@@ -134,15 +135,12 @@ def test_readding_a_token_refreshes_its_expiry(blacklist):
     assert blacklist.is_blacklisted("token-1") is True
 
 
-def test_falls_back_to_memory_when_redis_is_unreachable(monkeypatch):
-    """A Redis outage must not take authentication down with it — the blacklist
-    degrades to in-memory rather than raising at construction."""
-    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6390/0")  # nothing listening
-
-    bl = TokenBlacklist()
-
-    bl.add("token-1", _future())
-    assert bl.is_blacklisted("token-1") is True
+def test_a_redis_that_is_down_at_startup_is_not_replaced_by_memory(monkeypatch):
+    """Each API process would otherwise keep its own list until its next restart."""
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:9/0")
+    blacklist = TokenBlacklist()
+    with pytest.raises(RedisConnectionError):
+        blacklist.is_blacklisted("token")
 
 
 def test_rotation_state_survives_store_restart(monkeypatch):
