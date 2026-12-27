@@ -26,6 +26,7 @@ from app.db.models import (
     Quiz,
     QuizScope,
 )
+from app.repositories.course_repo import delete_quizzes_cascade
 
 MAX_QUESTIONS_PER_TEST = 10
 MAX_QUESTIONS_PER_LESSON = 2
@@ -173,12 +174,8 @@ def build_chapter_test(db: Session, chapter_id: str) -> Optional[ChapterTest]:
             and db.query(QuizAttempt).filter(QuizAttempt.quiz_id == prev_quiz_id).first()
         )
         if not has_attempts and prev_quiz_id:
-            for q in db.query(Question).filter(Question.quiz_id == prev_quiz_id).all():
-                db.query(OptionChoice).filter(OptionChoice.question_id == q.id).delete()
-                db.delete(q)
-            db.query(ChapterTestQuiz).filter(ChapterTestQuiz.chapter_test_id == previous.id).delete()
+            delete_quizzes_cascade(db, [prev_quiz_id])
             db.delete(previous)
-            db.query(Quiz).filter(Quiz.id == prev_quiz_id).delete()
             db.flush()
 
     quiz = Quiz(

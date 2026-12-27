@@ -16,6 +16,7 @@ from app.core.config import create_access_token
 from app.db.models import Base, Chapter, Course, GenerationRun, Lesson, Section
 from app.db.session import get_db
 from app.main import app
+from tests.conftest import enrol, make_user
 
 
 def _make_engine():
@@ -52,6 +53,13 @@ def client(db_session):
 def _auth(role: str = "instructor") -> dict:
     token = create_access_token(str(uuid.uuid4()), "reviewer@test.com", role)
     return {"Authorization": f"Bearer {token}"}
+
+
+def _student(db, course) -> dict:
+    """Headers of a student enrolled in the course."""
+    user = make_user(db)
+    enrol(db, user, course)
+    return {"Authorization": f"Bearer {create_access_token(user.id, user.email, 'student')}"}
 
 
 def _seed_course(db):
@@ -96,7 +104,7 @@ class TestStudentLessonVisibility:
         _seed_lesson(db_session, chapter.id, status="draft", content="Not ready")
 
         response = client.get(
-            f"/api/courses/{course.id}/lessons", headers=_auth("student")
+            f"/api/courses/{course.id}/lessons", headers=_student(db_session, course)
         )
 
         assert response.status_code == 200
@@ -108,7 +116,7 @@ class TestStudentLessonVisibility:
         _seed_lesson(db_session, chapter.id, status="published", content="Ready")
 
         response = client.get(
-            f"/api/courses/{course.id}/lessons", headers=_auth("student")
+            f"/api/courses/{course.id}/lessons", headers=_student(db_session, course)
         )
 
         assert response.status_code == 200
@@ -119,7 +127,7 @@ class TestStudentLessonVisibility:
         chapter = _seed_chapter(db_session, course.id)
         draft = _seed_lesson(db_session, chapter.id, status="draft", content="Not ready")
 
-        response = client.get(f"/api/lessons/{draft.id}", headers=_auth("student"))
+        response = client.get(f"/api/lessons/{draft.id}", headers=_student(db_session, course))
 
         assert response.status_code == 404
 
@@ -244,6 +252,17 @@ class TestApproveLesson:
         db_session.refresh(ls)
         assert ls.status == "published"
 
+    def test_students_do_not_receive_the_issues_the_reviewer_settled(self, client, db_session):
+        course = _seed_course(db_session)
+        ch = _seed_chapter(db_session, course.id, status="published")
+        flagged = "Lesson text.\n\n<!-- groundedness_issues:\n- Claim X unsupported\n-->"
+        ls = _seed_lesson(db_session, ch.id, status="needs_review", content=flagged)
+
+        assert client.post(f"/api/lessons/{ls.id}/approve", headers=_auth()).status_code == 200
+
+        resp = client.get(f"/api/lessons/{ls.id}", headers=_student(db_session, course))
+        assert resp.json()["content"] == "Lesson text."
+
     def test_rejects_approval_with_no_content(self, client, db_session):
         course = _seed_course(db_session)
         ch = _seed_chapter(db_session, course.id)
@@ -283,9 +302,9 @@ class TestRegenerateSpecificLessons:
         assert body["draft_lessons"] == 1
 
         mock_bg.assert_called_once()
-        args = mock_bg.call_args.args
-        assert args[0] == course.id
-        assert args[2] == [ls1.id]
+        kwargs = mock_bg.call_args.kwargs
+        assert kwargs["course_id"] == course.id
+        assert kwargs["lesson_ids"] == [ls1.id]
 
     def test_generate_with_lesson_ids_422_when_none_belong_to_course(self, client, db_session):
         course = _seed_course(db_session)

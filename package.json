@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "dev": "./start.sh",
     "dev:web": "cd apps/web && npm run dev",
     "dev:api": "cd services/ai && npm run dev",
     "dev:qvac": "cd workers/qvac-service && node src/server.js",

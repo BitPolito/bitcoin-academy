@@ -169,8 +169,8 @@ async def test_expand_query_hyde_takes_precedence_over_rewrite():
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_call_qvac_returns_none_on_no_llm_fallback():
-    """QVAC returns 'Nessun contesto disponibile.' when no LLM is loaded — treat as failure."""
-    mock_resp = _mock_qvac_resp("Nessun contesto disponibile.")
+    """QVAC returns 'No context available.' when no LLM is loaded — treat as failure."""
+    mock_resp = _mock_qvac_resp("No context available.")
 
     async def fake_post(*args, **kwargs):
         return mock_resp

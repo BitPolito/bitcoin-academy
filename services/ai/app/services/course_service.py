@@ -5,17 +5,27 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Course, Lesson
 from app.repositories import course_repo
+from app.schemas.course_schemas import CourseSchema
 from app.schemas.pagination import encode_cursor
 
 
-def list_courses(db: Session, skip: int = 0, limit: int = 100) -> List[Course]:
-    return course_repo.get_all_courses(db, skip=skip, limit=limit)
-
-
 def list_courses_page(
-    db: Session, *, after_id: str | None, limit: int
-) -> tuple[List[Course], str | None]:
-    courses, has_more = course_repo.get_courses_page(db, after_id=after_id, limit=limit)
+    db: Session, *, after_id: str | None, limit: int, reader_id: str | None = None
+) -> tuple[List[CourseSchema], str | None]:
+    """Of an open course that the user has not joined, show only what is needed to choose it."""
+    rows, has_more = course_repo.get_courses_page(
+        db, after_id=after_id, limit=limit, reader_id=reader_id
+    )
+    courses = [
+        CourseSchema(
+            id=course.id,
+            title=course.title,
+            description=course.description,
+            owner_id=course.owner_id if can_read else None,
+            can_read=can_read,
+        )
+        for course, can_read in rows
+    ]
     next_cursor = encode_cursor(courses[-1].id) if has_more and courses else None
     return courses, next_cursor
 
@@ -32,8 +42,10 @@ def get_lesson(db: Session, lesson_id: str) -> Optional[Lesson]:
     return course_repo.get_lesson_by_id(db, lesson_id)
 
 
-def create_course(db: Session, title: str, description: Optional[str] = None) -> Course:
-    return course_repo.create_course(db, title=title, description=description)
+def create_course(
+    db: Session, title: str, description: Optional[str] = None, owner_id: Optional[str] = None
+) -> Course:
+    return course_repo.create_course(db, title=title, description=description, owner_id=owner_id)
 
 
 def update_course(db: Session, course_id: str, **fields: object) -> Optional[Course]:
@@ -44,20 +56,18 @@ def update_course(db: Session, course_id: str, **fields: object) -> Optional[Cou
 def delete_course(db: Session, course_id: str) -> Optional[Dict[str, int]]:
     """Delete a course and every entity it owns.
 
-    Order: documents first (each carries its own file/QVAC/chunk_parent
-    cleanup via document_service), then the DB-level cascade (quizzes,
-    lessons, chapters, generation runs, progress — course_repo), then
-    certificate revocation and semantic-cache invalidation.
+    Order: document rows first, then the DB-level cascade (quizzes, lessons,
+    chapters, generation runs, progress — course_repo) and certificate
+    revocation, then, after the commit, each document's files and index
+    entries and the semantic cache.
 
     Everything DB-side is committed exactly once, at the end. Document
     deletions and the cascade no longer commit individually — a mid-delete
     exception (e.g. deleting document 3 of 5) now rolls back everything
     instead of leaving some documents permanently gone while the course
     stays is_active=True with its chapters/lessons/quizzes still intact.
-    File/QVAC side effects (physical file removal, best-effort vector
-    cleanup) happen before the commit and are not themselves transactional —
-    that residual gap is a known, separate limitation (see
-    document_service._qvac_delete_workspace_chunks).
+    Files and index entries are removed only after that commit, so a
+    rolled-back deletion loses nothing.
 
     Returns None if the course doesn't exist, otherwise a counts dict
     (document_count, plus every key from course_repo.delete_course_cascade,
@@ -71,14 +81,16 @@ def delete_course(db: Session, course_id: str) -> Optional[Dict[str, int]]:
     if course is None:
         return None
 
-    documents = document_repo.list_by_course(db, course_id)
-    for doc in documents:
-        document_service.delete_document(db, doc.id, commit=False)
+    document_ids = [doc.id for doc in document_repo.list_by_course(db, course_id)]
+    for document_id in sorted(document_ids):  # two deletions lock the documents in the same order
+        document_service.delete_document(db, document_id, commit=False)
+    # Deleting a document marks its lessons as stale: write that before they are deleted too.
+    db.flush()
 
     counts = course_repo.delete_course_cascade(db, course_id)
     if counts is None:
         return None
-    counts["documents"] = len(documents)
+    counts["documents"] = len(document_ids)
 
     certs = db.query(Certificate).filter(
         Certificate.course_id == course_id, Certificate.revoked == False  # noqa: E712
@@ -89,6 +101,8 @@ def delete_course(db: Session, course_id: str) -> Optional[Dict[str, int]]:
 
     db.commit()
 
+    for document_id in document_ids:
+        document_service.remove_document_artifacts(course_id, document_id)
     counts["cache_keys_invalidated"] = cache_service.invalidate_course(course_id)
 
     return counts

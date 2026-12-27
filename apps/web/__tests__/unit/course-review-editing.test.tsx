@@ -14,9 +14,8 @@ jest.mock('@/components/study/SplitPane', () => ({
     <div>{left}{right}</div>
   ),
 }));
-jest.mock('@/components/ui/Toast', () => ({
-  useToast: () => ({ showToast: jest.fn() }),
-}));
+const showToast = jest.fn();
+jest.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast }) }));
 jest.mock('@/lib/services/courses', () => ({ getCourse: jest.fn() }));
 jest.mock('@/lib/services/chapterTests', () => ({ generateChapterTest: jest.fn() }));
 jest.mock('@/lib/services/courseBuilder', () => ({
@@ -87,7 +86,7 @@ describe('manual outline editing UI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useParams as jest.Mock).mockReturnValue({ courseId: 'course-1' });
-    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'token' } } });
+    (useSession as jest.Mock).mockReturnValue({ data: { user: { accessToken: 'token', role: 'instructor' } } });
     (getCourse as jest.Mock).mockResolvedValue({ id: 'course-1', title: 'Bitcoin Academy' });
     (getOutline as jest.Mock).mockResolvedValue(outline);
     (editOutline as jest.Mock).mockResolvedValue(outline);
@@ -139,11 +138,53 @@ describe('manual outline editing UI', () => {
     });
   });
 
+  it('says that no chapter has the name typed for the move', async () => {
+    const prompt = jest.spyOn(window, 'prompt').mockReturnValue('Advancd');
+    await renderReview();
+    fireEvent.click(screen.getAllByTitle('Move lesson to another chapter')[0]);
+    expect(showToast).toHaveBeenCalledWith('No other chapter is called “Advancd”.', 'err');
+
+    showToast.mockClear();
+    prompt.mockReturnValue(null);
+    fireEvent.click(screen.getAllByTitle('Move lesson to another chapter')[0]);
+    expect(showToast).not.toHaveBeenCalled();
+    expect(editOutline).not.toHaveBeenCalled();
+  });
+
+  it('moves chapters and lessons down', async () => {
+    await renderReview();
+
+    fireEvent.click(screen.getAllByTitle('Move chapter down')[0]);
+    await expectAction({ action: 'reorder_chapters', ordered_ids: ['chapter-2', 'chapter-1'] });
+
+    fireEvent.click(screen.getAllByTitle('Move lesson down')[0]);
+    await expectAction({
+      action: 'reorder_lessons', chapter_id: 'chapter-1',
+      ordered_ids: ['lesson-2', 'lesson-1'],
+    });
+  });
+
+  it('keeps the outline and reports an edit that failed', async () => {
+    (editOutline as jest.Mock).mockRejectedValue(new Error('Internal error'));
+    await renderReview();
+    fireEvent.click(screen.getAllByTitle('Move chapter down')[0]);
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('Could not update outline.', 'err')
+    );
+    expect(await screen.findByRole('button', { name: '+ Add chapter' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Money' })).toBeInTheDocument();
+  });
+
   it('merges and splits chapters only after explicit reviewer input', async () => {
-    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
     jest.spyOn(window, 'prompt').mockReturnValue('Split chapter');
     await renderReview();
 
+    fireEvent.click(screen.getAllByTitle('Merge into previous chapter')[1]);
+    expect(editOutline).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
     fireEvent.click(screen.getAllByTitle('Merge into previous chapter')[1]);
     expect(confirm).toHaveBeenCalledWith('Merge “Advanced” into the previous chapter?');
     await expectAction({

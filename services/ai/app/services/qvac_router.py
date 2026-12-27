@@ -16,10 +16,28 @@ import logging
 from dataclasses import dataclass
 from typing import Dict, Tuple
 
+import httpx
+
 from app.core.config import settings
 from app.services.hardware_tier import detect_tier
 
 logger = logging.getLogger(__name__)
+
+# While a generation is queued or running, the worker sends a sign of life every
+# 15 s (HEARTBEAT_MS in server.js) and decides itself when the model hangs. The
+# read timeout is therefore only for a dead worker, and must exceed 15 s.
+GENERATION_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=5.0)
+
+
+def generation_client(base_url: str) -> httpx.AsyncClient:
+    """A client that waits for as long as the model is working.
+
+    The header asks for signs of life on the JSON routes too. Callers with a
+    short limit of their own, such as query expansion, do not send it.
+    """
+    return httpx.AsyncClient(
+        base_url=base_url, timeout=GENERATION_TIMEOUT, headers={"X-Wait-For-Model": "true"}
+    )
 
 # hardware tier -> model used for "local" task_types. Tier D has no usable
 # local model (thin client): local task_types fall back to the server.
@@ -93,6 +111,14 @@ async def resolve_async(task_type: str) -> Route:
     in-flight requests.
     """
     return await asyncio.to_thread(resolve, task_type)
+
+
+def models_not_ready(exc: Exception) -> bool:
+    """True when the worker answered but its models are loading or failed to load.
+
+    server.js returns 503 for that until the model a route needs is ready.
+    """
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 503
 
 
 def log_startup_routes() -> None:

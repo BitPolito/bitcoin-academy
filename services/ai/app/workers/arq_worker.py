@@ -1,10 +1,24 @@
 """ARQ worker — job definitions and WorkerSettings for document ingestion."""
 import asyncio
+import logging
 import os
 
+from arq import func
 from arq.connections import RedisSettings
+from arq.constants import in_progress_key_prefix
+from redis.exceptions import RedisError
 
 from app.workers import pipeline
+
+logger = logging.getLogger(__name__)
+
+HEARTBEAT_SECONDS = 30
+# On a CPU a whole course takes hours to generate, and a document waits for all those before it.
+# Each model call has its own time limit.
+JOB_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
+# Each document at work holds a thread while the model service indexes the one before it.
+# The others wait without one, so that a generation still finds the threads it needs.
+_documents_at_work = asyncio.Semaphore(3)
 
 
 async def ingest_document(
@@ -15,24 +29,26 @@ async def ingest_document(
     file_path: str,
     material_type: str = "lecture",
 ) -> None:
-    """ARQ job: parse → chunk → JSONL → QVAC. Timeout 600s, max_tries 2."""
-    await asyncio.to_thread(
-        pipeline.run,
-        document_id=document_id,
-        course_id=course_id,
-        filename=filename,
-        file_path=file_path,
-        material_type=material_type,
-    )
+    """ARQ job: parse → chunk → JSONL → QVAC. max_tries 2."""
+    async with _documents_at_work:
+        await asyncio.to_thread(
+            pipeline.run,
+            document_id=document_id,
+            course_id=course_id,
+            filename=filename,
+            file_path=file_path,
+            material_type=material_type,
+        )
 
 
 async def reindex_document_qvac(ctx, document_id: str, course_id: str) -> None:
     """ARQ job: retry QVAC ingest for a document with indexing_status=qvac_pending or qvac_failed."""
-    await asyncio.to_thread(
-        pipeline.reindex_qvac,
-        document_id=document_id,
-        course_id=course_id,
-    )
+    async with _documents_at_work:
+        await asyncio.to_thread(
+            pipeline.reindex_qvac,
+            document_id=document_id,
+            course_id=course_id,
+        )
 
 
 async def generate_course_outline(
@@ -72,14 +88,50 @@ async def generate_course_content(
         )
 
 
+async def heartbeat(ctx) -> None:
+    """Keep the queue's "in progress" mark of a job alive only while its process is.
+
+    ARQ sets the mark once, for longer than the longest time limit, so the job of
+    a killed worker would look busy until then.
+    """
+    failing = False
+    while True:
+        try:
+            await ctx["redis"].psetex(
+                in_progress_key_prefix + ctx["job_id"], int(4 * HEARTBEAT_SECONDS * 1000), b"1"
+            )
+            failing = False
+        except (RedisError, OSError) as exc:
+            if not failing:
+                logger.warning("Heartbeat of job %s failed: %s", ctx["job_id"], exc)
+            failing = True
+        # After an outage the mark must be back before close_lost_runs looks twice.
+        await asyncio.sleep(min(HEARTBEAT_SECONDS, 0.5) if failing else HEARTBEAT_SECONDS)
+
+
+async def _start_heartbeat(ctx) -> None:
+    ctx["heartbeat"] = asyncio.create_task(heartbeat(ctx))
+
+
+async def _stop_heartbeat(ctx) -> None:
+    ctx["heartbeat"].cancel()
+
+
 class WorkerSettings:
     functions = [
         ingest_document,
         reindex_document_qvac,
-        generate_course_outline,
-        generate_course_content,
+        # A run ends with its worker (generation_run_service): retrying its job
+        # could overlap with the run started in its place.
+        func(generate_course_outline, max_tries=1),
+        func(generate_course_content, max_tries=1),
     ]
+    on_job_start = _start_heartbeat
+    on_job_end = _stop_heartbeat
     redis_settings = RedisSettings.from_dsn(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
-    job_timeout = 600
+    job_timeout = JOB_TIMEOUT_SECONDS
     max_tries = 2
+    # A waiting document costs little: it must not take the place of another course's generation,
+    # nor stay in the queue until it expires.
+    max_jobs = 100
     retry_delay = 30

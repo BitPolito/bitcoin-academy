@@ -27,13 +27,13 @@ from app.schemas.study_schemas import (
     StudyAction,
 )
 from app.rag.retriever import unified_retrieval
-from app.services import evidence_pack_service, qvac_router
+from app.services import evidence_pack_service, qvac_router, reranker
 
 logger = logging.getLogger(__name__)
 
 # Bump when any prompt in _SYSTEM_PROMPTS below changes meaning (not just
 # wording) — tracked in app/prompts/registry.py for cross-system auditing.
-STUDY_PROMPT_VERSION = "v1"
+STUDY_PROMPT_VERSION = "v2"
 
 # Default (task_type-less) clients, kept as module-level singletons so
 # existing call sites and tests that don't care about the inference ladder
@@ -52,12 +52,8 @@ _qvac_client = httpx.AsyncClient(
 )
 _routed_retrieval_clients: Dict[str, httpx.AsyncClient] = {}
 
-# Generation client: 120 s read covers Qwen3-4B Q4 on CPU-only hardware for long
-# derivations/comparisons. Kept separate so retrieval timeouts remain tight.
-_qvac_gen_client = httpx.AsyncClient(
-    base_url=_DEFAULT_QVAC_URL,
-    timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
-)
+# Generation client, kept separate so retrieval timeouts remain tight.
+_qvac_gen_client = qvac_router.generation_client(_DEFAULT_QVAC_URL)
 _routed_gen_clients: Dict[str, httpx.AsyncClient] = {}
 
 # StudyAction -> inference ladder task_type. QUIZ is tagged separately
@@ -86,10 +82,7 @@ def _gen_client_for(base_url: str) -> httpx.AsyncClient:
         return _qvac_gen_client
     client = _routed_gen_clients.get(base_url)
     if client is None:
-        client = httpx.AsyncClient(
-            base_url=base_url,
-            timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
-        )
+        client = qvac_router.generation_client(base_url)
         _routed_gen_clients[base_url] = client
     return client
 
@@ -111,8 +104,8 @@ _SYSTEM_PROMPTS = {
         "2. Use the exact technical terminology present in the document: UTXO, block subsidy,"
         " hashrate, timechain, proof-of-work, mempool, scriptPubKey, etc. Do not paraphrase"
         " with imprecise equivalents.\n"
-        "3. Cite every factual claim with its source passage as [ref_N] inline"
-        " (e.g. 'The block subsidy halves every 210 000 blocks [ref_2].').\n"
+        "3. Cite every factual claim with its source passage as [ref_N] inline,"
+        " right after the claim.\n"
         "4. If a topic is not covered in the context, state explicitly:"
         f" \"{_REFUSAL_SENTENCE}\"\n"
         "5. Write in a pedagogical tone: clear, structured, building from fundamentals"
@@ -240,6 +233,7 @@ class SourceChunk:
     slide: int = 0
     section: str = ""
     doc_id: str = ""
+    chunk_id: str = ""
 
 
 @dataclass
@@ -345,6 +339,7 @@ def _cited_sources(
             slide=c.anchor.slide or 0,
             section=c.anchor.section or "",
             doc_id=c.anchor.doc_id,
+            chunk_id=c.chunk_id,
         )
         for c in chunks
     ]
@@ -373,13 +368,12 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
     """Run the shared hybrid pipeline and wrap the result into an EvidencePack.
 
     Returns (raw_answer, pack). raw_answer is always "" now: retrieval no
-    longer goes through QVAC /query, which pre-generated an answer, so the
-    generation-failure fallback relies on the pack alone.
+    longer goes through QVAC /query, which pre-generated an answer.
 
     Uses the same pipeline as the chat path (app.rag.retriever): a
     RAG_RETRIEVE_K candidate pool, BM25 fusion, reranking and MMR down to
-    RAG_TOP_K, parent expansion. Action-specific boosting is applied on top
-    by evidence_pack_service.build_from_chunks.
+    RAG_TOP_K. evidence_pack_service.build_from_chunks takes the short passages
+    and adds the action-specific boosting and the parent text within the budget.
 
     The retrieval query may be rewritten or HyDE-expanded before hitting QVAC;
     the original *question* is preserved for generation prompts and citations.
@@ -392,11 +386,13 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
     try:
         route = await qvac_router.resolve_async("retrieval")
         client = _retrieval_client_for(route.base_url)
-        context_chunks, _ = await unified_retrieval(
+        _, chunks = await unified_retrieval(
             question, course_id, retrieval_query, client=client
         )
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         logger.warning("Study retrieval failed: %s", exc)
+        if qvac_router.models_not_ready(exc):
+            raise _models_not_ready_error() from exc
         if isinstance(exc, httpx.TimeoutException):
             message = "The course search service took too long to respond. Please try again."
             code = "RETRIEVAL_TIMEOUT"
@@ -408,17 +404,36 @@ async def _retrieve(question: str, course_id: str, action: StudyAction) -> tuple
             code = "RETRIEVAL_FAILED"
         raise ExternalServiceError(message=message, code=code) from exc
 
-    if not context_chunks:
+    if not chunks:
         logger.info("Retrieval returned 0 chunks for course '%s'", course_id)
 
-    pack = evidence_pack_service.build_from_chunks(question, action.value, context_chunks)
+    pack = await reranker.in_ranking_thread(
+        evidence_pack_service.build_from_chunks, question, action.value, chunks
+    )
     return "", pack
 
 
-_AND_SPLIT = re.compile(
-    r'\b(?:vs\.?|versus|compare(?:d\s+to)?|differ(?:ence)?(?:\s+between)?|between\s+.+\s+and)\b',
+def _models_not_ready_error() -> ExternalServiceError:
+    return ExternalServiceError(
+        message="The AI models are not ready yet. Please try again in a few minutes.",
+        code="MODELS_NOT_READY",
+    )
+
+
+# shortcut: only these English forms, ask a model for the two names if students write others.
+_TWO_SIDES = re.compile(
+    r"(?:.*\b(?:compare|between) )?(.+?) (?:vs\.?|versus|compared (?:to|with)) (.+)"
+    r"|(?:how do(?:es)? )?(.+?) (?:differs? from|compares? (?:to|with)) (.+)"
+    r"|.*\b(?:compare|between) (.+?) (?:and|with|to) (.+)",
     re.IGNORECASE,
 )
+
+
+def _two_sides(question: str) -> list[str]:
+    """Return the two things a question compares, or the whole question."""
+    # Single spaces keep the pattern simple, and fast on a question full of blanks.
+    match = _TWO_SIDES.fullmatch(" ".join(question.split()).rstrip("?. "))
+    return [side for side in match.groups() if side] if match else [question]
 
 
 async def _retrieve_multi(
@@ -426,24 +441,24 @@ async def _retrieve_multi(
 ) -> tuple[str, EvidencePack]:
     """Parallel two-hop retrieval for COMPARE/DERIVE actions with multi-entity queries.
 
-    Splits the question on comparison keywords, runs one sub-retrieval per entity,
-    merges by chunk_id, and builds a unified EvidencePack covering both concepts.
-    Falls back to standard single retrieval when fewer than two parts are detected
+    Runs one sub-retrieval for each side of a comparison, merges by chunk_id, and
+    builds a unified EvidencePack in which each side has half of the budget.
+    Falls back to standard single retrieval when the question has no two sides
     or for any other action type.
     """
     if action not in (StudyAction.COMPARE, StudyAction.DERIVE):
         return await _retrieve(question, course_id, action)
 
-    parts = [p.strip() for p in _AND_SPLIT.split(question) if len(p.strip()) >= 3]
-    if len(parts) < 2:
+    sides = _two_sides(question)
+    if len(sides) < 2:
         return await _retrieve(question, course_id, action)
 
     results = await asyncio.gather(
-        *[_retrieve(p, course_id, action) for p in parts[:2]],
+        *[_retrieve(p, course_id, action) for p in sides],
         return_exceptions=True,
     )
 
-    merged: dict[str, EvidenceChunk] = {}
+    found: list[list[EvidenceChunk]] = []
     raw_answers: list[str] = []
     retrieval_errors: list[ExternalServiceError] = []
     for res in results:
@@ -455,11 +470,10 @@ async def _retrieve_multi(
         raw_ans, pack = res
         if raw_ans:
             raw_answers.append(raw_ans)
-        for chunk in pack.chunks:
-            if chunk.chunk_id not in merged:
-                merged[chunk.chunk_id] = chunk
+        if pack.chunks:
+            found.append(pack.chunks)
 
-    if not merged:
+    if not found:
         logger.info("Two-hop produced no chunks — falling back to single retrieval")
         result = await _retrieve(question, course_id, action)
         # An empty final search does not erase a failed sub-query. Useful
@@ -468,12 +482,19 @@ async def _retrieve_multi(
             raise retrieval_errors[0]
         return result
 
+    merged = {
+        chunk.chunk_id: chunk
+        for chunks in found
+        for chunk in evidence_pack_service.within_budget(chunks, share=len(found))
+    }
     logger.debug(
         "Two-hop retrieval for '%s': %d unique chunks from %d sub-queries",
-        action.value, len(merged), len(parts[:2]),
+        action.value, len(merged), len(sides),
     )
-    combined = evidence_pack_service.build_from_chunks(
-        question, action.value, list(merged.values())
+    # Each side is within its share already: a second cut could remove a whole side.
+    combined = await reranker.in_ranking_thread(
+        evidence_pack_service.build_from_chunks,
+        question, action.value, list(merged.values()), already_cut=True,
     )
     return raw_answers[0] if raw_answers else "", combined
 
@@ -481,14 +502,26 @@ async def _retrieve_multi(
 _THINKING_ACTIONS = frozenset({StudyAction.DERIVE})
 
 
-async def _generate(action: StudyAction, question: str, context: str) -> Optional[str]:
+def _with_citation_rule(action: StudyAction, question: str) -> str:
+    """Repeat the rule on citations after the question.
+
+    With a whole section between the instructions and the question the model
+    forgot the rule in 4 explanations of 15 (#520). The other actions follow a
+    template that has the citations, and a quiz would cite in its options too.
+    """
+    if action != StudyAction.EXPLAIN:
+        return question
+    return f"{question}\n\nCite the passage of every claim as [ref_N]."
+
+
+async def _generate(action: StudyAction, question: str, context: str) -> str:
     """Call QVAC /generate with the action-specific system prompt (local LLM via QVAC SDK).
 
     The pre-formatted context string (with [ref_N] markers) is passed as a single
     context block so the LLM sees the citation anchors embedded by evidence_pack_service.
 
-    Returns None when QVAC is unreachable or returns an empty answer, allowing
-    the caller to fall back to the raw retrieval context.
+    Raises ExternalServiceError when QVAC is unreachable or returns an empty
+    answer: source passages must never stand in for a generated answer (#316).
 
     preserveMarkdown is always True for study actions — their system prompts request
     structured output (tables, numbered steps, [ref_N] markers) that must not be stripped.
@@ -497,13 +530,14 @@ async def _generate(action: StudyAction, question: str, context: str) -> Optiona
     system_prompt = _SYSTEM_PROMPTS.get(action, "")
     enable_thinking = action in _THINKING_ACTIONS
     task_type = _ACTION_TASK_TYPE.get(action, _DEFAULT_GENERATION_TASK_TYPE)
+    answer: str = ""
     try:
         route = await qvac_router.resolve_async(task_type)
         client = _gen_client_for(route.base_url)
         resp = await client.post(
             "/generate",
             json={
-                "question": question,
+                "question": _with_citation_rule(action, question),
                 "context": [{"label": "", "text": context}],
                 "systemPrompt": system_prompt,
                 "preserveMarkdown": True,
@@ -511,11 +545,17 @@ async def _generate(action: StudyAction, question: str, context: str) -> Optiona
             },
         )
         resp.raise_for_status()
-        answer: str = resp.json().get("answer", "")
-        return answer or None
+        answer = resp.json().get("answer", "")
     except httpx.HTTPError as exc:
         logger.warning("QVAC /generate failed for action '%s': %s", action.value, exc)
-        return None
+        if qvac_router.models_not_ready(exc):
+            raise _models_not_ready_error() from exc
+    if not answer:
+        raise ExternalServiceError(
+            message="Answer generation failed. Please try again.",
+            code="GENERATION_FAILED",
+        )
+    return answer
 
 
 async def _stream_generate(
@@ -537,7 +577,7 @@ async def _stream_generate(
             "POST",
             "/stream",
             json={
-                "question": question,
+                "question": _with_citation_rule(action, question),
                 "context": [{"label": "", "text": context}],
                 "systemPrompt": system_prompt,
                 "enableThinking": enable_thinking,
@@ -563,9 +603,10 @@ async def _stream_generate(
                 raise httpx.RemoteProtocolError("QVAC stream ended without [DONE]")
     except httpx.HTTPError as exc:
         logger.warning("QVAC /stream failed for action '%s': %s", action.value, exc)
-        if tokens_yielded:
-            # Partial stream: propagate so the caller streams what it has but
-            # does NOT persist a truncated answer to the shared semantic cache.
+        if tokens_yielded or not isinstance(exc, (httpx.ConnectError, httpx.HTTPStatusError)):
+            # The generation was running: propagate, so the caller reports it once
+            # instead of repeating the wait with /generate, and does NOT persist a
+            # truncated answer to the shared semantic cache.
             raise
         return
 
@@ -609,6 +650,7 @@ async def _route(
                 slide=c.anchor.slide or 0,
                 section=c.anchor.section or "",
                 doc_id=c.anchor.doc_id,
+                chunk_id=c.chunk_id,
             )
             for c in pack.chunks
         ]
@@ -622,26 +664,10 @@ async def _route(
 
     # Step 3 — Generation using the pack's context block
     generated = await _generate(action, question, pack.context_block())
-    if generated is not None:
-        trace.generation_ran = True
-        answer, sources = _parse_citations(
-            generated, pack, source_grounding_required=meta.source_grounding_required
-        )
-    else:
-        trace.fallback_used = True
-        answer = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
-        sources = [
-            SourceChunk(
-                snippet=c.text,
-                score=c.score,
-                label=c.anchor.doc_name,
-                page=c.anchor.page or 0,
-                slide=c.anchor.slide or 0,
-                section=c.anchor.section or "",
-                doc_id=c.anchor.doc_id,
-            )
-            for c in pack.chunks
-        ]
+    trace.generation_ran = True
+    answer, sources = _parse_citations(
+        generated, pack, source_grounding_required=meta.source_grounding_required
+    )
 
     return DispatchResult(answer=answer, citations=sources, retrieval_used=bool(sources), evidence_pack=pack)
 
@@ -779,6 +805,7 @@ async def stream_dispatch(
                 slide=c.anchor.slide or 0,
                 section=c.anchor.section or "",
                 doc_id=c.anchor.doc_id,
+                chunk_id=c.chunk_id,
             )
             for c in chunks
         ]
@@ -833,14 +860,8 @@ async def stream_dispatch(
     else:
         # Stream yielded nothing — fall back to buffered generate
         generated = await _generate(action, question, pack.context_block())
-        if generated:
-            remapped_text, sources = _parse_citations(
-                generated, pack, source_grounding_required=meta.source_grounding_required
-            )
-            yield remapped_text
-            yield _cache_and_sentinel(remapped_text, sources)
-        else:
-            fallback = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
-            sources = _make_sources(pack.chunks)
-            yield fallback
-            yield _cache_and_sentinel(fallback, sources)
+        remapped_text, sources = _parse_citations(
+            generated, pack, source_grounding_required=meta.source_grounding_required
+        )
+        yield remapped_text
+        yield _cache_and_sentinel(remapped_text, sources)

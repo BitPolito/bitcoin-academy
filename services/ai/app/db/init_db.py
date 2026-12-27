@@ -1,7 +1,8 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from app.core.config import settings, get_password_hash
-from app.db.models import Base, User, UserRole
+from app.db.models import User, UserRole
+from app.db.session import init_db as migrate
 import sqlite3
 import sys
 import secrets
@@ -22,9 +23,9 @@ def seed_test_users(engine):
     WARNING: This function should ONLY be called in development environment.
     Test users have known passwords and should never exist in production.
     """
-    # Security check: refuse to seed in production
-    if settings.ENVIRONMENT == "production":
-        print("⚠️  Skipping user seeding in production environment")
+    # Security check: the passwords are public
+    if settings.ENVIRONMENT != "development":
+        print(f"⚠️  Skipping user seeding in {settings.ENVIRONMENT} environment")
         print("   Create users through secure registration process instead.")
         return
 
@@ -72,7 +73,7 @@ def seed_test_users(engine):
 
 
 def init_db():
-    print(f"Initializing database at {settings.DATABASE_URL}")
+    print(f"Initializing database at {settings._DATABASE_URL_DISPLAY}")
 
     if "sqlite" in settings.DATABASE_URL:
         db_path = settings.DATABASE_URL.replace("sqlite:///", "")
@@ -80,19 +81,10 @@ def init_db():
         # Ensure directory exists
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
 
-        # Create engine and tables
+        # Builds a new database, and migrates one that already exists.
         engine = create_engine(settings.DATABASE_URL)
-        Base.metadata.create_all(engine)
+        migrate(engine)
         print("Database schema applied successfully.")
-
-        # Stamp Alembic version so that `alembic upgrade head` at runtime
-        # sees the schema as already up-to-date and does not re-run migrations.
-        from alembic.config import Config  # noqa: PLC0415
-        from alembic import command  # noqa: PLC0415
-        alembic_ini = Path(__file__).resolve().parents[2] / "alembic.ini"
-        alembic_cfg = Config(str(alembic_ini))
-        command.stamp(alembic_cfg, "head")
-        print("Alembic version stamped to head.")
 
         # Seed test users for development
         print("\nSeeding test users...")

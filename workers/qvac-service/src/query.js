@@ -1,17 +1,21 @@
 import { readFileSync, existsSync } from "fs";
 import path from "path";
 import { ragSearch } from "@qvac/sdk";
-import { getEmbeddingModelId, getLlmModelId } from "./models.js";
-import { withLlmLock, withLlmLockGen } from "./llm-queue.js";
+import { getLlmModelId } from "./models.js";
+import { requireEmbeddingModel, withEmbeddingModel } from "./embedding-queue.js";
+import { completeText, streamCompletion } from "./completion.js";
 
 const INGEST_DIR = process.env.QVAC_INGEST_DIR ?? "/qvac_ingest";
 
 function loadMeta(workspace) {
-  const p = path.join(INGEST_DIR, `${workspace}_meta.json`);
+  const p = path.join(INGEST_DIR, `${workspace}_turbovec.json`);
   if (!existsSync(p)) return {};
   try {
     return JSON.parse(readFileSync(p, "utf-8"));
-  } catch {
+  } catch (err) {
+    // Not an error for the student: the API drops passages without a citation and
+    // still has the keyword search. The next ingest reports the damage.
+    console.error(`[query] cannot read the citation data of '${workspace}':`, err.message);
     return {};
   }
 }
@@ -23,13 +27,14 @@ function loadMeta(workspace) {
  * @param {string} question   student's question
  * @param {string} workspace  QVAC workspace name
  * @param {number} topK       chunks to retrieve
- * @returns {{ chunks: { id, chunk_id, content, score, label, page, slide, section, doc_id, parent_id }[] }}
+ * @returns {{ chunks: { id, chunk_id, content, score, label, page, slide, section, doc_id, parent_id, shared_with }[] }}
  */
 export async function retrieveChunks(question, workspace, topK = 20) {
-  const embModelId = getEmbeddingModelId();
-  if (!embModelId) throw new Error("Embedding model not loaded — call initModels() first.");
+  requireEmbeddingModel();
 
-  const results = await ragSearch({ modelId: embModelId, workspace, query: question, topK });
+  const results = await withEmbeddingModel((modelId) =>
+    ragSearch({ modelId, workspace, query: question, topK }),
+  );
 
   if (results.length === 0) return { chunks: [] };
 
@@ -47,6 +52,7 @@ export async function retrieveChunks(question, workspace, topK = 20) {
       section: m.section ?? "",
       doc_id: m.doc_id ?? "",
       parent_id: m.parent_id ?? "",
+      shared_with: m.shared_with ?? [], // the other documents with this text
     };
   });
 
@@ -71,13 +77,29 @@ function _stripThinking(text) {
 }
 
 const DEFAULT_SYSTEM_PROMPT =
-  "Sei un assistente educativo per BitPolito Academy. " +
-  "Rispondi SOLO usando il contesto fornito. " +
-  "Scrivi in testo semplice senza markdown (no **, no #, no trattini come elenchi puntati). " +
-  "Sintetizza tutto il contesto in UNA SOLA risposta coerente, non una risposta per fonte. " +
-  "Cita la fonte tra parentesi (es. 'p. 7', 'Slide 3') quando ti riferisci a contenuti specifici. " +
-  "Se la risposta non è nel contesto, dillo esplicitamente. " +
-  "Sii conciso: massimo 4 frasi salvo complessità eccezionale della domanda.";
+  "You are a teaching assistant at BitPolito Academy. " +
+  "Answer ONLY from the context provided. " +
+  "Write plain text without markdown (no **, no #, no dashes as bullets). " +
+  "Merge the whole context into ONE coherent answer, not one answer per source. " +
+  "Cite the source in parentheses (e.g. 'p. N', 'Slide N') when you refer to specific content. " +
+  "If the answer is not in the context, say so. " +
+  "Be concise: at most 4 sentences unless the question is exceptionally complex.";
+
+const ITALIAN_WORDS = new Set(
+  ("il gli di del dello della dei degli delle dal dalla alla una nel nella è sono tra " +
+    "che cosa quando quanti quante quanto quale quali qual perché perchè dove " +
+    "funziona funzionano significa spiega spiegami descrivi").split(" "),
+);
+
+// The model follows the language of the sources or of the history when it has to
+// recognize the language of the question by itself (#476).
+// shortcut: knows Italian only, add a detection library when courses need more languages.
+function _languageRule(question) {
+  const words = question.toLowerCase().match(/\p{L}+/gu) ?? [];
+  return words.some((word) => ITALIAN_WORDS.has(word))
+    ? "\n\nRispondi in italiano."
+    : "\n\nAnswer in the language of this question.";
+}
 
 /**
  * LLM generation from pre-built context — no retrieval.
@@ -86,13 +108,14 @@ const DEFAULT_SYSTEM_PROMPT =
  * @param {string} question        student's question
  * @param {{ label: string, text: string }[]} contextBlocks  pre-selected parent chunks
  * @param {string|null} [systemPrompt]  optional override; falls back to DEFAULT_SYSTEM_PROMPT
- * @param {{ preserveMarkdown?: boolean, enableThinking?: boolean }} [opts]
+ * @param {{ preserveMarkdown?: boolean, enableThinking?: boolean, signal?: AbortSignal }} [opts]
  *   preserveMarkdown: skip _stripMarkdown (use for structured study action output)
  *   enableThinking: omit /nothink suffix (use for DERIVE to leverage Qwen3 reasoning)
+ *   signal: aborting it stops the model
  * @returns {{ answer: string }}
  */
 export async function generateFromContext(question, contextBlocks, systemPrompt = null, opts = {}) {
-  const { preserveMarkdown = false, enableThinking = false } = opts;
+  const { preserveMarkdown = false, enableThinking = false, signal } = opts;
   const llmId = getLlmModelId();
 
   if (!llmId) {
@@ -100,12 +123,10 @@ export async function generateFromContext(question, contextBlocks, systemPrompt 
     const snippet = raw.length > 600 ? raw.slice(0, 600).trimEnd() + "…" : raw;
     return {
       answer: raw
-        ? "Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n" + snippet
-        : "Nessun contesto disponibile.",
+        ? "The AI model is switched off. Most relevant passage found:\n\n" + snippet
+        : "No context available.",
     };
   }
-
-  const { completion } = await import("@qvac/sdk");
 
   const contextStr = contextBlocks
     .map((b, i) => {
@@ -115,9 +136,10 @@ export async function generateFromContext(question, contextBlocks, systemPrompt 
     .join("\n\n---\n\n");
 
   const thinkSuffix = enableThinking ? "" : " /nothink";
+  const languageRule = systemPrompt ? "" : _languageRule(question);
   const userContent = contextStr
-    ? `Contesto:\n${contextStr}\n\nDomanda: ${question}${thinkSuffix}`
-    : `Domanda: ${question}${thinkSuffix}`;
+    ? `Contesto:\n${contextStr}\n\nDomanda: ${question}${languageRule}${thinkSuffix}`
+    : `Domanda: ${question}${languageRule}${thinkSuffix}`;
 
   const history = [
     {
@@ -130,14 +152,9 @@ export async function generateFromContext(question, contextBlocks, systemPrompt 
     },
   ];
 
-  // stream: false → answer is in result.text (Promise), tokenStream is empty.
-  // Serialised through the LLM queue: one completion at a time on the model.
-  const rawAnswer = await withLlmLock(async () => {
-    const result = completion({ modelId: llmId, history, stream: false });
-    return await result.text;
-  });
+  const rawAnswer = await completeText({ modelId: llmId, history }, signal);
 
-  const cleaned = _stripThinking(rawAnswer || "");
+  const cleaned = _stripThinking(rawAnswer);
   return { answer: preserveMarkdown ? cleaned : _stripMarkdown(cleaned) };
 }
 
@@ -150,24 +167,23 @@ export async function generateFromContext(question, contextBlocks, systemPrompt 
  * @param {string} question
  * @param {{ label: string, text: string }[]} contextBlocks
  * @param {string|null} [systemPrompt]
- * @param {{ enableThinking?: boolean }} [opts]
+ * @param {{ enableThinking?: boolean, signal?: AbortSignal }} [opts]
  *   enableThinking: omit /nothink suffix (use for DERIVE)
+ *   signal: aborting it stops the model
  * @yields {string} individual tokens as they are produced
  */
 export async function* streamFromContext(question, contextBlocks, systemPrompt = null, opts = {}) {
-  const { enableThinking = false } = opts;
+  const { enableThinking = false, signal } = opts;
   const llmId = getLlmModelId();
 
   if (!llmId) {
     const raw = contextBlocks[0]?.text ?? "";
     const snippet = raw.length > 600 ? raw.slice(0, 600).trimEnd() + "…" : raw;
     yield raw
-      ? "Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n" + snippet
-      : "Nessun contesto disponibile.";
+      ? "The AI model is switched off. Most relevant passage found:\n\n" + snippet
+      : "No context available.";
     return;
   }
-
-  const { completion } = await import("@qvac/sdk");
 
   const contextStr = contextBlocks
     .map((b, i) => {
@@ -177,47 +193,43 @@ export async function* streamFromContext(question, contextBlocks, systemPrompt =
     .join("\n\n---\n\n");
 
   const thinkSuffix = enableThinking ? "" : " /nothink";
+  const languageRule = systemPrompt ? "" : _languageRule(question);
   const userContent = contextStr
-    ? `Contesto:\n${contextStr}\n\nDomanda: ${question}${thinkSuffix}`
-    : `Domanda: ${question}${thinkSuffix}`;
+    ? `Contesto:\n${contextStr}\n\nDomanda: ${question}${languageRule}${thinkSuffix}`
+    : `Domanda: ${question}${languageRule}${thinkSuffix}`;
 
   const history = [
     { role: "system", content: systemPrompt || DEFAULT_SYSTEM_PROMPT },
     { role: "user", content: userContent },
   ];
 
-  // Serialised through the LLM queue; the lock is held until the stream ends.
-  yield* withLlmLockGen(async function* () {
-    const result = completion({ modelId: llmId, history, stream: true });
-
-    // Buffer tokens while inside a <think>...</think> block; only yield post-thinking output.
-    let thinking = false;
-    let thinkBuf = "";
-    for await (const token of result.tokenStream) {
-      thinkBuf += token;
-      if (!thinking && thinkBuf.includes("<think>")) {
-        thinking = true;
-      }
-      if (thinking) {
-        if (thinkBuf.includes("</think>")) {
-          thinking = false;
-          // Yield any text that came after the closing tag.
-          const after = thinkBuf.split("</think>").slice(1).join("</think>").trimStart();
-          thinkBuf = "";
-          if (after) yield after;
-        }
-        // Still inside <think> — swallow the token.
-        continue;
-      }
-      // Normal token — flush the buffer and yield.
-      if (thinkBuf) {
-        yield thinkBuf;
-        thinkBuf = "";
-      }
+  // Buffer tokens while inside a <think>...</think> block; only yield post-thinking output.
+  let thinking = false;
+  let thinkBuf = "";
+  for await (const token of streamCompletion({ modelId: llmId, history }, signal)) {
+    thinkBuf += token;
+    if (!thinking && thinkBuf.includes("<think>")) {
+      thinking = true;
     }
-    // Flush any remaining buffer (e.g. model ended without </think>).
-    if (thinkBuf && !thinking) yield thinkBuf;
-  });
+    if (thinking) {
+      if (thinkBuf.includes("</think>")) {
+        thinking = false;
+        // Yield any text that came after the closing tag.
+        const after = thinkBuf.split("</think>").slice(1).join("</think>").trimStart();
+        thinkBuf = "";
+        if (after) yield after;
+      }
+      // Still inside <think> — swallow the token.
+      continue;
+    }
+    // Normal token — flush the buffer and yield.
+    if (thinkBuf) {
+      yield thinkBuf;
+      thinkBuf = "";
+    }
+  }
+  // Flush any remaining buffer (e.g. model ended without </think>).
+  if (thinkBuf && !thinking) yield thinkBuf;
 }
 
 
@@ -235,15 +247,16 @@ export async function* streamFromContext(question, contextBlocks, systemPrompt =
  * @param {string} workspace     QVAC workspace name (course_id)
  * @param {number} topK          chunks to retrieve from the vector store
  * @param {number} topKGenerate  chunks to pass to the LLM (≤ topK)
+ * @param {AbortSignal} [signal]   aborting it stops the model
  * @returns {{ answer: string, sources: { score, snippet, label, page, slide, section, doc_id }[] }}
  */
-export async function queryRag(question, workspace, topK = 5, topKGenerate = 5) {
+export async function queryRag(question, workspace, topK = 5, topKGenerate = 5, signal) {
   // Retrieve dense chunks.
   const { chunks } = await retrieveChunks(question, workspace, topK);
 
   if (chunks.length === 0) {
     return {
-      answer: "Nessun contenuto rilevante trovato per questa domanda nel materiale del corso.",
+      answer: "The course material has no relevant content for this question.",
       sources: [],
     };
   }
@@ -265,7 +278,7 @@ export async function queryRag(question, workspace, topK = 5, topKGenerate = 5) 
     const raw = chunks[0].content;
     const snippet = raw.length > 600 ? raw.slice(0, 600).trimEnd() + "…" : raw;
     return {
-      answer: "Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n" + snippet,
+      answer: "The AI model is switched off. Most relevant passage found:\n\n" + snippet,
       sources: sources.slice(0, 1),
     };
   }
@@ -276,6 +289,6 @@ export async function queryRag(question, workspace, topK = 5, topKGenerate = 5) 
     text: c.content,
   }));
 
-  const { answer } = await generateFromContext(question, contextBlocks);
+  const { answer } = await generateFromContext(question, contextBlocks, null, { signal });
   return { answer, sources };
 }

@@ -4,8 +4,10 @@ import traceback
 from typing import Any, Dict, Optional, Union
 
 from fastapi import Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger(__name__)
@@ -221,8 +223,8 @@ def build_error_response(
 # =============================================================================
 
 def get_request_id(request: Request) -> Optional[str]:
-    """Extract request ID from headers if present."""
-    return request.headers.get("X-Request-ID")
+    """The ID set by RequestIDMiddleware, whether sent by the client or generated."""
+    return getattr(request.state, "request_id", None)
 
 
 def is_production() -> bool:
@@ -297,6 +299,19 @@ async def validation_exception_handler(
     )
 
 
+async def request_validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    """FastAPI's default 422 body, minus the rejected input, which can be a password."""
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+        },
+    )
+
+
 async def sqlalchemy_exception_handler(
     request: Request,
     exc: SQLAlchemyError,
@@ -321,6 +336,17 @@ async def sqlalchemy_exception_handler(
         code="DATABASE_ERROR",
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         request_id=request_id,
+    )
+
+
+async def redis_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Session and lockout checks need Redis: refuse the request, but as a retryable error."""
+    logger.error("Redis unavailable on %s: %s", request.url.path, exc)
+    return build_error_response(
+        message="The service is temporarily unavailable. Please retry.",
+        code="SERVICE_UNAVAILABLE",
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        request_id=get_request_id(request),
     )
 
 
@@ -394,13 +420,15 @@ async def http_exception_handler(
 
     error_code = code_mapping.get(exc.status_code, "HTTP_ERROR")
 
-    return build_error_response(
+    response = build_error_response(
         message=str(exc.detail) if not is_production() or exc.status_code < 500
         else "An error occurred",
         code=error_code,
         status_code=exc.status_code,
         request_id=request_id,
     )
+    response.headers.update(exc.headers or {})
+    return response
 
 
 # =============================================================================
@@ -422,8 +450,15 @@ def register_exception_handlers(app: Any) -> None:
     # Pydantic validation errors
     app.add_exception_handler(ValidationError, validation_exception_handler)
 
+    # Request body, path and query validation errors
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
+
     # SQLAlchemy database errors
     app.add_exception_handler(SQLAlchemyError, sqlalchemy_exception_handler)
+
+    # Redis outage
+    app.add_exception_handler(RedisConnectionError, redis_exception_handler)
+    app.add_exception_handler(RedisTimeoutError, redis_exception_handler)
 
     # FastAPI HTTP exceptions
     app.add_exception_handler(HTTPException, http_exception_handler)

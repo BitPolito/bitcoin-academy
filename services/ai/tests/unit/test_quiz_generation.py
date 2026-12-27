@@ -151,8 +151,7 @@ def test_persist_quiz_appends_for_same_course():
 
     quizzes = db.query(Quiz).filter(Quiz.course_id == course.id).all()
     assert {q.id for q in quizzes} == {q1.id, q2.id}
-    newest = max(quizzes, key=lambda q: q.created_at)
-    assert newest.id == q2.id
+    assert q1.created_at <= q2.created_at  # equal when both fall in one tick of the clock on Windows
 
 
 def test_persist_quiz_replaces_existing_for_same_lesson():
