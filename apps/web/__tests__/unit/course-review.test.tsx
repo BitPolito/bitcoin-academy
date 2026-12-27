@@ -33,6 +33,7 @@ jest.mock('@/lib/services/courseBuilder', () => ({
 import { getCourse } from '@/lib/services/courses';
 import { generateChapterTest } from '@/lib/services/chapterTests';
 import { ApiError } from '@/lib/api';
+import { COURSE_NOT_FOUND } from '@/lib/services/enrolment';
 import {
   approveLesson,
   editOutline,
@@ -242,9 +243,20 @@ describe('course review page', () => {
     (getCourse as jest.Mock).mockRejectedValue(new ApiError(404, 'Course not found'));
     render(<CourseReviewPage />);
 
-    expect(await screen.findByText('Course not found')).toBeInTheDocument();
+    expect(await screen.findByText(COURSE_NOT_FOUND)).toBeInTheDocument();
     expect(showToast).toHaveBeenCalledWith('Could not load course.', 'err');
     expect(screen.queryByRole('button', { name: 'Publish course' })).not.toBeInTheDocument();
+  });
+
+  it('says that an outline could not be loaded, and tries again', async () => {
+    (getOutline as jest.Mock).mockRejectedValueOnce(new ApiError(503, 'The service is down.'));
+    render(<CourseReviewPage />);
+
+    expect(
+      await screen.findByText('This course could not be loaded. The service is down.')
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: 'Publish course' })).toBeInTheDocument();
   });
 
   /** Clicks *button* and lets the page read the state of the run once. */

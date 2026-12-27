@@ -23,3 +23,25 @@ export function withCallback(page: string, callbackUrl: string | null): string {
   if (!callbackUrl) return page;
   return `${page}${page.includes('?') ? '&' : '?'}callbackUrl=${encodeURIComponent(callbackUrl)}`;
 }
+
+const RECOVERY_KEY = 'after-recovery';
+
+/** Keeps the page the visitor asked for while they open the recovery link, in another tab. */
+export function keepForRecovery(callbackUrl: string | null): void {
+  try {
+    if (callbackUrl) localStorage.setItem(RECOVERY_KEY, callbackUrl);
+    else localStorage.removeItem(RECOVERY_KEY);
+  } catch {
+    /* storage unavailable: the sign-in leads to the courses */
+  }
+}
+
+export function takeAfterRecovery(): string | null {
+  try {
+    const callbackUrl = localStorage.getItem(RECOVERY_KEY);
+    localStorage.removeItem(RECOVERY_KEY);
+    return callbackUrl;
+  } catch {
+    return null;
+  }
+}

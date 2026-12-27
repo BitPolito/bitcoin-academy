@@ -23,6 +23,8 @@ interface ChatMessage {
   request?: { action: StudyAction; query: string };
   /** An answer in progress, or one that failed and can be asked again. */
   state?: 'pending' | 'failed';
+  /** The student has rated this answer. */
+  rated?: boolean;
 }
 
 interface ActionMessage {
@@ -350,7 +352,6 @@ export function OutputPane({
   const [showEvidence, setShowEvidence] = useState(false);
   const [showInspect, setShowInspect] = useState(false);
   const [ragOnly, setRagOnly] = useState(false);
-  const [feedbackSent, setFeedbackSent] = useState<Set<number>>(new Set());
   const bottomRef = useRef<HTMLDivElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
   const didAutoFireRef = useRef(false);
@@ -358,7 +359,7 @@ export function OutputPane({
   // Captures the index of the in-flight assistant message inside the functional
   // setMessages updater so it stays correct across React's concurrent-mode batching.
   const assistantIdxRef = useRef(-1);
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [copied, setCopied] = useState<Message | null>(null);
   const { showToast } = useToast();
 
   // Aborted when the reader leaves this page, so the model stops answering.
@@ -477,18 +478,23 @@ export function OutputPane({
     }
   }
 
+  // "RAG only" promises no model: a question then gets the passages found for it.
+  function ask(question: string, opts?: { trimFailedPair?: boolean }) {
+    return ragOnly ? handleAction('retrieve', question) : executeSend(question, opts);
+  }
+
   async function handleSend() {
     const question = input.trim();
     if (!question || loading) return;
     setInput('');
-    await executeSend(question);
+    await ask(question);
   }
 
   function handleRetry() {
     const [question, failed] = messages.slice(-2);
     if (loading || failed?.role !== 'assistant') return;
     if (failed.request) void handleAction(failed.request.action, failed.request.query);
-    else if (question.role === 'user') void executeSend(question.content, { trimFailedPair: true });
+    else if (question.role === 'user') void ask(question.content, { trimFailedPair: true });
   }
 
   async function handleAction(action: StudyAction, queryOverride?: string) {
@@ -789,14 +795,14 @@ export function OutputPane({
                   <button
                     onClick={() => {
                       navigator.clipboard.writeText(msg.result.answer).then(() => {
-                        setCopiedIdx(i);
-                        setTimeout(() => setCopiedIdx((v) => (v === i ? null : v)), 2000);
+                        setCopied(msg);
+                        setTimeout(() => setCopied((v) => (v === msg ? null : v)), 2000);
                       });
                     }}
                     className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm flex-shrink-0"
                     title="Copy answer"
                   >
-                    {copiedIdx === i ? '✓' : '⎘'}
+                    {copied === msg ? '✓' : '⎘'}
                   </button>
                 </div>
                 <div className="b-thin rounded-lg p-4">
@@ -893,7 +899,7 @@ export function OutputPane({
                 )}
                 {msg.role === 'assistant' && (
                   <div className="mt-2 flex items-center gap-1">
-                    {feedbackSent.has(i) ? (
+                    {msg.rated ? (
                       <span className="font-mono text-[10px] opacity-50 transition-opacity">Thanks for the feedback</span>
                     ) : (
                       <>
@@ -905,7 +911,7 @@ export function OutputPane({
                               const question = prevMsg?.role === 'user' ? prevMsg.content : '';
                               try {
                                 await submitFeedback(courseId, sessionIdRef.current, question, msg.content, rating, accessToken);
-                                setFeedbackSent((prev) => new Set([...prev, i]));
+                                setMessages((prev) => prev.map((m) => (m === msg ? { ...msg, rated: true } : m)));
                               } catch {
                                 showToast('Could not save feedback.', 'err');
                               }
@@ -921,14 +927,14 @@ export function OutputPane({
                     <button
                       onClick={() => {
                         navigator.clipboard.writeText(msg.content).then(() => {
-                          setCopiedIdx(i);
-                          setTimeout(() => setCopiedIdx((v) => (v === i ? null : v)), 2000);
+                          setCopied(msg);
+                          setTimeout(() => setCopied((v) => (v === msg ? null : v)), 2000);
                         });
                       }}
                       className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm"
                       title="Copy answer"
                     >
-                      {copiedIdx === i ? '✓' : '⎘'}
+                      {copied === msg ? '✓' : '⎘'}
                     </button>
                   </div>
                 )}
