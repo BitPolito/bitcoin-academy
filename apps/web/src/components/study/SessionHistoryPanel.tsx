@@ -74,7 +74,7 @@ export function SessionHistoryPanel({
   }
 
   return (
-    <div className="absolute right-0 top-full mt-1 z-20 w-80 b-thin rounded-lg bg-white dark:bg-blue-dark shadow-lg">
+    <div className="absolute right-0 bottom-full mb-1 z-20 w-80 b-thin rounded-lg bg-white dark:bg-blue-dark shadow-lg">
       <div className="flex items-center justify-between px-3 py-2 b-thin-b">
         <span className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
           Past sessions

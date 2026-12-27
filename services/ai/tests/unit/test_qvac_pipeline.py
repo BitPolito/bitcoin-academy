@@ -5,6 +5,8 @@ Tests that require rank_bm25 are skipped automatically if it is not installed.
 """
 import json
 import pickle
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -197,6 +199,28 @@ def test_qvac_ingest_rebuild_true_when_passed(tmp_path):
         pipeline_mod._qvac_ingest(tmp_path / "doc.jsonl", "WS1", rebuild=True)
     body = instance.post.call_args[1]["json"]
     assert body["rebuild"] is True
+
+
+@pytest.mark.unit
+def test_documents_waiting_for_their_turn_keep_their_whole_time_limit(tmp_path):
+    """The model service indexes one document at a time."""
+    at_work, most = 0, 0
+
+    def index(*_args, **_kwargs):
+        nonlocal at_work, most
+        at_work += 1
+        most = max(most, at_work)
+        time.sleep(0.02)
+        at_work -= 1
+        return MagicMock(status_code=200)
+
+    MockClient, instance = _httpx_client_mock()
+    instance.post.side_effect = index
+    with patch("httpx.Client", MockClient), ThreadPoolExecutor(5) as pool:
+        results = list(pool.map(lambda n: pipeline_mod._qvac_ingest(tmp_path / f"{n}.jsonl", "WS1"), range(5)))
+
+    assert results == ["indexed"] * 5
+    assert most == 1
 
 
 @pytest.mark.unit
@@ -427,6 +451,46 @@ def test_build_bm25_accumulates_chunks_from_different_docs(tmp_path):
     texts = [v["text"] for v in corpus.values()]
     assert "Doc A content." in texts
     assert "Doc B content." in texts
+
+
+def _files(folder):
+    return {f.name: f.read_bytes() for f in folder.iterdir() if f.suffix != ".lock"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["COURSE1_corpus.json", "COURSE1_bm25.pkl"])
+def test_an_interrupted_write_keeps_the_earlier_index_file(tmp_path, name):
+    """The worker stops after a few bytes of the new file: the old one is still whole (#485)."""
+    pytest.importorskip("rank_bm25")
+    real_open = Path.open
+
+    def stops_while_writing(self, mode="r", *args, **kwargs):
+        f = real_open(self, mode, *args, **kwargs)
+        if "w" in mode and self.name.startswith(name):
+            f.write("[" if "b" not in mode else b"[")
+            f.close()
+            raise KeyboardInterrupt
+        return f
+
+    with patch.object(pipeline_mod, "QVAC_INGEST_DIR", tmp_path):
+        pipeline_mod._build_bm25_index([_chunk(doc_id="DOC_A")], "COURSE1", "DOC_A")
+        before = _files(tmp_path)
+        with patch.object(Path, "open", stops_while_writing), pytest.raises(KeyboardInterrupt):
+            pipeline_mod._build_bm25_index([_chunk(doc_id="DOC_B")], "COURSE1", "DOC_B")
+
+    assert _files(tmp_path)[name] == before[name]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("damaged", [b'{"DOC_A_p0": {"te', b"\xff\xfe", b""])
+def test_a_damaged_index_stops_the_update_and_is_not_replaced(tmp_path, damaged):
+    pytest.importorskip("rank_bm25")
+    corpus = tmp_path / "COURSE1_corpus.json"
+    corpus.write_bytes(damaged)
+    with patch.object(pipeline_mod, "QVAC_INGEST_DIR", tmp_path):
+        with pytest.raises(pipeline_mod.KeywordIndexDamagedError, match="COURSE1_corpus.json"):
+            pipeline_mod._build_bm25_index([_chunk()], "COURSE1", "DOC1")
+    assert corpus.read_bytes() == damaged
 
 
 @pytest.mark.unit

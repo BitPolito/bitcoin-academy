@@ -25,6 +25,7 @@ export default function DebugPage() {
   const [action, setAction] = useState('explain');
   const [retrievalResult, setRetrievalResult] = useState<Record<string, unknown> | null>(null);
   const [evidencePack, setEvidencePack] = useState<EvidencePack | null>(null);
+  const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const [querying, setQuerying] = useState(false);
 
   const loadHealth = useCallback(async () => {
@@ -62,8 +63,10 @@ export default function DebugPage() {
     try {
       const pack = await getEvidencePack(courseId, query, action, accessToken);
       setEvidencePack(pack);
+      setEvidenceError(null);
     } catch (err) {
       setEvidencePack(null);
+      setEvidenceError(err instanceof Error ? err.message : 'Failed');
     } finally {
       setQuerying(false);
     }
@@ -196,6 +199,7 @@ export default function DebugPage() {
             </div>
           )}
 
+          {evidenceError && <p className="text-sm text-red-600">{evidenceError}</p>}
           {evidencePack && (
             <div>
               <p className="text-xs font-medium text-gray-500 mb-2">

@@ -61,8 +61,8 @@ export function DocumentProcessingPanel({
   if (error) {
     return (
       <div className="py-3 px-4">
-        <p className="text-xs text-red-600">{error}</p>
-        <button onClick={load} className="mt-1 text-xs text-red-700 hover:text-red-800 underline">
+        <p className="text-xs text-err">{error}</p>
+        <button onClick={load} className="mt-1 text-xs text-err underline">
           Retry
         </button>
       </div>
@@ -85,7 +85,7 @@ export function DocumentProcessingPanel({
         {detail.normalizedMetadata && (
           <div className="py-1.5">
             <dt className="text-xs font-medium text-gray-500 mb-1">Normalized metadata</dt>
-            <dd className="text-[11px] font-mono bg-white rounded border border-gray-200 p-2 max-h-32 overflow-auto whitespace-pre-wrap">
+            <dd className="text-[11px] font-mono text-gray-900 bg-white rounded border border-gray-200 p-2 max-h-32 overflow-auto whitespace-pre-wrap">
               {JSON.stringify(detail.normalizedMetadata, null, 2)}
             </dd>
           </div>

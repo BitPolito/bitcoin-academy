@@ -1,4 +1,5 @@
 """Progress service - business logic for progress tracking and badge awarding."""
+from datetime import datetime
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
@@ -8,6 +9,7 @@ from app.repositories import badge_repo
 from app.repositories import progress_repo
 from app.schemas.progress_schemas import (
     BadgeResponse,
+    ChapterTestProgress,
     CourseProgressResponse,
     LessonProgressResponse,
     ProgressUpdateResult,
@@ -27,24 +29,6 @@ def _to_lesson_response(record) -> LessonProgressResponse:
         status=record.status,
         last_activity=str(last_activity),
         last_score=record.last_score,
-    )
-
-
-def _to_course_response(
-    record, lesson_count: int, completed_count: int,
-    completed_lesson_ids: Optional[List[str]] = None,
-) -> CourseProgressResponse:
-    updated_at = record.updated_at
-    if hasattr(updated_at, "isoformat"):
-        updated_at = updated_at.isoformat()
-    return CourseProgressResponse(
-        course_id=record.course_id,
-        percent=record.percent,
-        status=record.status,
-        lesson_count=lesson_count,
-        completed_count=completed_count,
-        updated_at=str(updated_at),
-        completed_lesson_ids=completed_lesson_ids or [],
     )
 
 
@@ -98,21 +82,11 @@ def update_lesson_progress(
     )
 
     # 2. Recalculate course progress
-    lesson_count = progress_repo.count_lessons_in_course(db, course_id)
-    completed_count = progress_repo.count_completed_lessons(db, user_id, course_id)
-
-    if lesson_count > 0:
-        percent = int((completed_count / lesson_count) * 100)
-    else:
-        percent = 0
-
-    started_count = progress_repo.count_started_lessons(db, user_id, course_id)
-    course_status = "completed" if percent == 100 else (
-        "in_progress" if started_count > 0 else "not_started"
+    progress = get_course_progress(db, user_id, course_id)
+    record = progress_repo.upsert_course_progress(
+        db, user_id, course_id, progress.percent, progress.status
     )
-    course_record = progress_repo.upsert_course_progress(
-        db, user_id, course_id, percent, course_status
-    )
+    progress.updated_at = record.updated_at
 
     # 3. Badge awarding
     new_badges: List[BadgeResponse] = []
@@ -122,15 +96,14 @@ def update_lesson_progress(
         if awarded:
             new_badges.append(awarded)
 
-    if percent == 100:
+    if progress.percent == 100:
         awarded = _try_award(db, user_id, "course_complete", course_id)
         if awarded:
             new_badges.append(awarded)
 
-    completed_ids = progress_repo.get_completed_lesson_ids(db, user_id, course_id)
     return ProgressUpdateResult(
         lesson_progress=_to_lesson_response(lesson_record),
-        course_progress=_to_course_response(course_record, lesson_count, completed_count, completed_ids),
+        course_progress=progress,
         new_badges=new_badges,
     )
 
@@ -138,18 +111,36 @@ def update_lesson_progress(
 def get_course_progress(
     db: Session, user_id: str, course_id: str
 ) -> CourseProgressResponse:
-    """Return current course progress, creating a default record if none exists."""
+    """Return course progress computed from the current lessons.
+
+    The stored percent is only as recent as the student's last update: adding or
+    unpublishing a lesson does not touch it, so it is never used here.
+    """
     lesson_count = progress_repo.count_lessons_in_course(db, course_id)
-    completed_count = progress_repo.count_completed_lessons(db, user_id, course_id)
+    completed_ids = progress_repo.get_completed_lesson_ids(db, user_id, course_id)
+    percent = len(completed_ids) * 100 // lesson_count if lesson_count else 0
+
+    if percent == 100:
+        status = "completed"
+    elif progress_repo.count_started_lessons(db, user_id, course_id) > 0:
+        status = "in_progress"
+    else:
+        status = "not_started"
 
     record = progress_repo.get_course_progress(db, user_id, course_id)
-    if record is None:
-        record = progress_repo.upsert_course_progress(
-            db, user_id, course_id, percent=0, status="not_started"
-        )
-
-    completed_ids = progress_repo.get_completed_lesson_ids(db, user_id, course_id)
-    return _to_course_response(record, lesson_count, completed_count, completed_ids)
+    return CourseProgressResponse(
+        course_id=course_id,
+        percent=percent,
+        status=status,
+        lesson_count=lesson_count,
+        completed_count=len(completed_ids),
+        updated_at=record.updated_at if record else datetime.now().isoformat(),
+        completed_lesson_ids=completed_ids,
+        chapter_tests=[
+            ChapterTestProgress(chapter_id=chapter_id, title=title, score=score)
+            for chapter_id, title, score in progress_repo.get_chapter_tests(db, user_id, course_id)
+        ],
+    )
 
 
 def list_badges(db: Session) -> List[BadgeResponse]:

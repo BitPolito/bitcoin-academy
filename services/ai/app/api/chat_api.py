@@ -1,17 +1,24 @@
 """Chat API controller - RAG-backed Q&A endpoint."""
 import asyncio
 import json
+import logging
 from typing import AsyncGenerator, List
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.api.study_api import searchable_course
+from app.core.disconnect import until_disconnect
+from app.core.rate_limit import limiter
 from app.middleware.auth import CurrentUser, get_current_user
 from app.services import chat_service
-from app.core.rate_limit import limiter
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["Chat"])
+
+_HEARTBEAT_INTERVAL = 15.0  # seconds between keep-alive comments
 
 
 # ---------------------------------------------------------------------------
@@ -71,11 +78,13 @@ class ChatResponse(BaseModel):
 async def chat(
     request: Request,
     body: ChatRequest,
-    course_id: str = Path(..., description="Course whose documents to search"),
     _current_user: CurrentUser = Depends(get_current_user),
+    course_id: str = Depends(searchable_course),
 ) -> ChatResponse:
     history = [{"role": h.role, "content": h.content} for h in body.history]
-    result = await chat_service.answer(question=body.message, course_id=course_id, history=history)
+    result = await until_disconnect(
+        request, chat_service.answer(question=body.message, course_id=course_id, history=history)
+    )
     return ChatResponse(
         answer=result.answer,
         citations=[
@@ -100,45 +109,53 @@ async def chat(
     description=(
         "Same retrieval pipeline as /chat but returns a Server-Sent Events stream. "
         "Each event is 'data: <token>\\n\\n'. A final 'data: [CITATIONS]<json>\\n\\n' "
-        "event delivers citation metadata after all tokens. Ends with 'data: [DONE]\\n\\n'."
+        "event delivers citation metadata after all tokens. Ends with 'data: [DONE]\\n\\n'. "
+        "An answer that fails or stops half way ends with an '[ERROR] <message>' frame and then [DONE]."
     ),
 )
 @limiter.limit("20/minute")
 async def chat_stream(
     request: Request,
     body: ChatRequest,
-    course_id: str = Path(..., description="Course whose documents to search"),
     _current_user: CurrentUser = Depends(get_current_user),
+    course_id: str = Depends(searchable_course),
 ) -> StreamingResponse:
     history = [{"role": h.role, "content": h.content} for h in body.history]
 
-    _HEARTBEAT_INTERVAL = 15.0  # seconds between keep-alive comments
-
     async def event_generator() -> AsyncGenerator[str, None]:
-        stream_iter = chat_service.stream_answer(
+        stream = chat_service.stream_answer(
             question=body.message, course_id=course_id, history=history
-        ).__aiter__()
-        # Keep a persistent Task so asyncio.wait_for timeout does NOT cancel the
-        # underlying generator — only the shield wrapper is cancelled on timeout.
+        )
+        # Wait on one task across heartbeats: a timeout must not cancel the
+        # step in progress, which would end the stream.
         pending: asyncio.Task | None = None
-        while True:
-            try:
+        try:
+            while True:
                 if pending is None:
-                    pending = asyncio.ensure_future(stream_iter.__anext__())
-                chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=_HEARTBEAT_INTERVAL)
-                pending = None  # consumed — create a new task next iteration
+                    pending = asyncio.ensure_future(anext(stream))
+                done, _ = await asyncio.wait({pending}, timeout=_HEARTBEAT_INTERVAL)
+                if not done:
+                    yield ": keep-alive\n\n"
+                    continue
+                step, pending = pending, None
+                try:
+                    chunk = step.result()
+                except StopAsyncIteration:
+                    break
                 if chunk.startswith("\x00CITATIONS\x00"):
                     citations_json = chunk[len("\x00CITATIONS\x00"):]
                     yield f"data: [CITATIONS]{citations_json}\n\n"
                 else:
                     yield f"data: {json.dumps(chunk)}\n\n"
-            except asyncio.TimeoutError:
-                yield ": keep-alive\n\n"
-                # pending task is still running in background — loop and wait again
-            except StopAsyncIteration:
-                break
-        if pending is not None:
-            pending.cancel()
+        except Exception:
+            logger.exception("Chat stream failed for course %s", course_id)
+            yield f"data: {json.dumps(chat_service.INTERRUPTED)}\n\n"
+        finally:
+            # Reached also when the client disconnects.
+            if pending is not None:
+                pending.cancel()
+                await asyncio.wait({pending})
+            await stream.aclose()
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(

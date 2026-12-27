@@ -17,7 +17,7 @@ from app.schemas.evidence_pack import EvidenceChunk
 logger = logging.getLogger(__name__)
 
 # Child IDs produced by pipeline.py: {doc_id}_p{NNNN}_c{NNNN}
-_CHILD_SUFFIX_RE = re.compile(r"_c\d{4}$")
+_CHILD_SUFFIX_RE = re.compile(r"_c\d{4,}$")
 
 
 def _parent_id_from_child(chunk_id: str) -> str | None:

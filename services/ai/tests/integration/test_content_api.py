@@ -5,6 +5,7 @@ All LLM calls are mocked via patch so tests are fully deterministic.
 """
 import json
 import uuid
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -32,6 +33,7 @@ from app.db.models import (
 from app.core.config import create_access_token
 from app.db.session import get_db
 from app.main import app
+from tests.conftest import enrol
 
 
 # ---------------------------------------------------------------------------
@@ -153,13 +155,16 @@ def auth_headers(db_session) -> dict:
 
 
 @pytest.fixture
-def student_headers(db_session) -> dict:
-    from app.db.models import UserRole
+def student(db_session):
     from tests.conftest import make_user
 
-    user = make_user(db_session, UserRole.STUDENT)
-    role = getattr(user.role, "value", user.role)
-    return {"Authorization": f"Bearer {create_access_token(user.id, user.email, role)}"}
+    return make_user(db_session, UserRole.STUDENT)
+
+
+@pytest.fixture
+def student_headers(student) -> dict:
+    role = getattr(student.role, "value", student.role)
+    return {"Authorization": f"Bearer {create_access_token(student.id, student.email, role)}"}
 
 
 class TestContentEndpointsRequireReviewer:
@@ -383,3 +388,82 @@ class TestGetLessonContent:
         assert resp.status_code == 200
         body = resp.json()
         assert body["source_refs"] == []
+
+
+# ---------------------------------------------------------------------------
+# From generation to what the student sees
+# ---------------------------------------------------------------------------
+
+_LESSON_JSON = {"content": "Blocks hold transactions [ref_1].", "objectives": ["o"], "glossary": [],
+                "self_check": ["Why?", "How?"]}
+
+
+def _generate(client, db_session, course_id, headers, *answers, **body):
+    """POST content/generate and run the background job on the test database."""
+    @contextmanager
+    def _test_db():
+        yield db_session
+
+    with patch("app.db.session.get_db_context", _test_db), \
+         patch("app.services.lesson_service.generate_json", AsyncMock(side_effect=answers)), \
+         patch("app.services.quiz_generation.quiz_harness.run",
+               AsyncMock(return_value={"questions": [], "trace": {}})):
+        resp = client.post(f"/api/courses/{course_id}/content/generate", headers=headers, json=body)
+    assert resp.status_code == 202, resp.text
+    db_session.expire_all()
+    return client.get(f"/api/generation-runs/{resp.json()['run_id']}", headers=headers).json()
+
+
+class TestLessonLifecycle:
+    def test_a_chapter_is_published_only_when_its_last_flagged_lesson_is_approved(
+        self, client, db_session, auth_headers, student, student_headers
+    ):
+        course = _seed_course(db_session)
+        enrol(db_session, student, course)
+        ch = _seed_draft_chapter(db_session, course.id)
+        _seed_parent(db_session, "p1", course.id)
+        good, flagged = (_seed_lesson(db_session, ch.id, source_refs=["p1"]) for _ in range(2))
+        verdicts = {"faithful": True, "issues": []}, {"faithful": False, "issues": ["Unsupported"]}
+
+        run = _generate(client, db_session, course.id, auth_headers,
+                        _LESSON_JSON, verdicts[0], _LESSON_JSON, verdicts[1])
+        assert run["status"] == "done"
+        statuses = {ls.id: ls.status for ls in db_session.query(Lesson)}
+        assert sorted(statuses.values()) == ["needs_review", "published"]
+        flagged_id = next(id_ for id_, status in statuses.items() if status == "needs_review")
+
+        publish = f"/api/courses/{course.id}/publish"
+        lessons = f"/api/courses/{course.id}/lessons"
+        assert client.post(publish, headers=auth_headers).json() == {
+            "published_chapters": 0, "published_lessons": 0, "skipped_chapters": 1}
+        assert client.get(lessons, headers=student_headers).json() == []
+
+        client.post(f"/api/lessons/{flagged_id}/approve", headers=auth_headers)
+        assert client.post(publish, headers=auth_headers).json()["published_lessons"] == 2
+        assert len(client.get(lessons, headers=student_headers).json()) == 2
+
+    def test_citations_keep_pointing_at_the_right_source_when_another_was_deleted(
+        self, client, db_session, auth_headers
+    ):
+        """[ref_1] is the first source the model received, not the first one ever linked."""
+        course = _seed_course(db_session)
+        ch = _seed_draft_chapter(db_session, course.id)
+        _seed_parent(db_session, "kept", course.id)
+        _seed_lesson(db_session, ch.id, source_refs=["deleted", "kept"])
+
+        _generate(client, db_session, course.id, auth_headers,
+                  _LESSON_JSON, {"faithful": True, "issues": []})
+
+        outline = client.get(f"/api/courses/{course.id}/outline", headers=auth_headers).json()
+        assert [src["chunk_id"] for src in outline["chapters"][0]["lessons"][0]["sources"]] == ["kept"]
+
+    def test_regenerating_after_every_source_was_deleted_keeps_the_text_for_review(
+        self, client, db_session, auth_headers
+    ):
+        course = _seed_course(db_session)
+        ch = _seed_draft_chapter(db_session, course.id)
+        ls = _seed_lesson(db_session, ch.id, source_refs=["deleted"], status="published", content="Text")
+
+        _generate(client, db_session, course.id, auth_headers, lesson_ids=[ls.id])
+
+        assert (ls.status, ls.content) == ("needs_review", "Text")

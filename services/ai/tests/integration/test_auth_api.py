@@ -3,7 +3,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.core.config import get_password_hash, settings
 from app.core.rate_limit import limiter
+from app.repositories.user_repo import UserRepository
 
 # Create test client
 client = TestClient(app)
@@ -266,6 +268,7 @@ class TestTokenRefresh:
         data = response.json()
         assert "access_token" in data
         assert "refresh_token" in data
+        assert data["expires_in"] == settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
 
     def test_refresh_invalid_token(self):
         """Test refresh with invalid token returns 401."""
@@ -411,3 +414,53 @@ class TestProtectedRoutes:
         )
 
         assert response.status_code == 401
+
+
+class TestEmailCase:
+    """Luca@x.com and luca@x.com are the same person. Older data may hold both as accounts."""
+
+    PASSWORD = "Vexing-Otter-42-Lamp"
+
+    @pytest.fixture
+    def account(self, db):
+        def create(email: str, password: str = self.PASSWORD) -> str:
+            return UserRepository(db).create(email=email, hashed_password=get_password_hash(password)).id
+        return create
+
+    def _post(self, client, action: str, email: str, password: str = PASSWORD):
+        return client.post(f"/api/auth/{action}", json={"email": email, "password": password})
+
+    def test_an_address_that_differs_only_in_case_is_taken(self, client, account):
+        account("Ada@example.com")
+        exact, other_case = (self._post(client, "register", email) for email in ("Ada@example.com", "ada@example.com"))
+        assert other_case.status_code == 409
+        assert other_case.json()["error"]["message"] == exact.json()["error"]["message"]
+
+    @pytest.mark.parametrize("typed", ["Ada@example.com", "ada@example.com", "ADA@EXAMPLE.COM"])
+    def test_login_finds_the_account_in_any_case(self, client, account, typed):
+        user_id = account("Ada@example.com")
+        response = self._post(client, "login", typed)
+        assert response.status_code == 200
+        assert response.json()["user"] | {"id": user_id, "email": "Ada@example.com"} == response.json()["user"]
+
+    def test_each_of_two_old_accounts_opens_with_its_exact_address(self, client, account):
+        ids = {email: account(email) for email in ("Ada@example.com", "ada@example.com")}
+        assert {email: self._post(client, "login", email).json()["user"]["id"] for email in ids} == ids
+
+    def test_login_does_not_choose_between_two_old_accounts(self, client, account):
+        """Nor does it say that they exist: the answer is that of an unknown address."""
+        account("Ada@example.com")
+        account("ada@example.com")
+        ambiguous, unknown = (self._post(client, "login", email) for email in ("ADA@example.com", "eve@example.com"))
+        assert ambiguous.status_code == unknown.status_code == 401
+        assert ambiguous.json()["error"]["message"] == unknown.json()["error"]["message"]
+
+    def test_the_password_of_the_other_old_account_is_refused(self, client, account):
+        account("Ada@example.com")
+        account("ada@example.com", "Humming-Badger-77-Lamp")
+        assert self._post(client, "login", "Ada@example.com", "Humming-Badger-77-Lamp").status_code == 401
+
+    def test_a_wildcard_character_is_not_a_pattern(self, client, account):
+        account("ada_1@example.com")
+        assert self._post(client, "login", "adax1@example.com").status_code == 401
+        assert self._post(client, "login", "a%@example.com").status_code == 401

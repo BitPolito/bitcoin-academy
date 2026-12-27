@@ -8,7 +8,7 @@ import pytest
 
 from app.core.config import create_access_token
 from app.db.models import AnswerFeedback
-from tests.conftest import make_course_with_lessons, make_user
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 
 def _auth(user_id: str) -> dict:
@@ -30,6 +30,7 @@ def test_feedback_requires_auth(client, db):
 def test_feedback_rejects_invalid_rating(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/chat/feedback",
         json={"session_id": "s1", "question": "q", "answer": "a", "rating": 0},
@@ -43,6 +44,7 @@ def test_feedback_without_turn_id_is_still_recorded(client, db):
     """turn_id is optional — the pre-existing chat feedback path has none."""
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     resp = client.post(
         f"/api/courses/{course.id}/chat/feedback",
         json={"session_id": "s1", "question": "q", "answer": "a", "rating": 1},
@@ -59,6 +61,7 @@ def test_feedback_without_turn_id_is_still_recorded(client, db):
 def test_feedback_with_turn_id_links_back_to_the_turn(client, db):
     user = make_user(db)
     course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
     headers = _auth(user.id)
 
     session_id = client.post(

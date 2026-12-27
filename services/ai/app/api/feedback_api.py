@@ -5,11 +5,11 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, Field
 
+from app.core.config import TokenPayload
 from app.core.rate_limit import limiter
 from app.db.models import AnswerFeedback
 from app.db.session import get_db_context
-from app.core.config import TokenPayload
-from app.middleware.auth import get_current_user
+from app.middleware.course_access import require_course_reader
 
 router = APIRouter(prefix="/api", tags=["Feedback"])
 
@@ -48,7 +48,7 @@ async def submit_feedback(
     request: Request,
     body: FeedbackRequest,
     course_id: str = Path(...),
-    _current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(require_course_reader),
 ) -> FeedbackResponse:
     if body.rating not in (1, -1):
         from fastapi import HTTPException  # noqa: PLC0415
@@ -64,7 +64,7 @@ async def submit_feedback(
                 .join(StudySession, StudyTurn.session_id == StudySession.id)
                 .filter(
                     StudyTurn.id == body.turn_id,
-                    StudySession.user_id == _current_user.sub,
+                    StudySession.user_id == current_user.sub,
                     StudySession.course_id == course_id,
                 )
                 .first()

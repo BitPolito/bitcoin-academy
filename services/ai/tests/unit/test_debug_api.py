@@ -4,9 +4,9 @@ The debug router is mounted only when DEBUG_MODE is enabled, so these tests
 build a standalone app around the router rather than relying on import-time
 configuration of the main application.
 
-Two things are verified: the endpoints work (they were entirely untested), and
-they stay unmounted by default — they carry no authentication, so shipping them
-enabled would expose document contents and retrieval internals.
+Three things are verified: the endpoints work (they were entirely untested), they
+refuse a caller who is not signed in, and they stay unmounted by default, because
+they show document contents and retrieval internals.
 """
 import json
 import uuid
@@ -17,17 +17,25 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.api.debug_api import router as debug_router
-from app.db.models import Course, CourseDocument, Section
+from app.core.config import create_access_token
+from app.core.errors import register_exception_handlers
+from app.db.models import Course, CourseDocument, Section, UserRole
 from app.db.session import get_db
+from tests.conftest import enrol, make_course_with_lessons, make_user
 
 
 @pytest.fixture
 def debug_client(db: Session) -> TestClient:
-    """A minimal app exposing only the debug router, wired to the test database."""
+    """A minimal app exposing only the debug router, wired to the test database.
+
+    An instructor is signed in: who can read which course is tested in
+    test_course_access.py.
+    """
     from sqlalchemy.orm import sessionmaker
 
     app = FastAPI()
     app.include_router(debug_router)
+    register_exception_handlers(app)
 
     engine = db.get_bind()
     SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
@@ -40,7 +48,14 @@ def debug_client(db: Session) -> TestClient:
             session.close()
 
     app.dependency_overrides[get_db] = _override_get_db
-    return TestClient(app)
+    user = make_user(db, UserRole.INSTRUCTOR)
+    token = create_access_token(user.id, user.email, user.role)
+    return TestClient(app, headers={"Authorization": f"Bearer {token}"})
+
+
+@pytest.fixture
+def course_id(db: Session) -> str:
+    return make_course_with_lessons(db)[0].id
 
 
 def _make_document(db: Session, **overrides) -> CourseDocument:
@@ -144,8 +159,7 @@ def test_parsed_endpoint_404s_for_an_unknown_document(debug_client):
 # Retrieval inspection — no index present, so these exercise the empty path.
 # ---------------------------------------------------------------------------
 
-def test_retrieval_endpoint_returns_an_empty_result_without_an_index(debug_client):
-    course_id = str(uuid.uuid4())
+def test_retrieval_endpoint_returns_an_empty_result_without_an_index(debug_client, course_id):
     response = debug_client.post(
         f"/api/debug/courses/{course_id}/retrieval", params={"query": "utxo"}
     )
@@ -158,24 +172,23 @@ def test_retrieval_endpoint_returns_an_empty_result_without_an_index(debug_clien
     assert body["chunks"] == []
 
 
-def test_retrieval_endpoint_rejects_an_empty_query(debug_client):
+def test_retrieval_endpoint_rejects_an_empty_query(debug_client, course_id):
     response = debug_client.post(
-        f"/api/debug/courses/{uuid.uuid4()}/retrieval", params={"query": ""}
+        f"/api/debug/courses/{course_id}/retrieval", params={"query": ""}
     )
     assert response.status_code == 422
 
 
-def test_retrieval_endpoint_caps_top_k(debug_client):
+def test_retrieval_endpoint_caps_top_k(debug_client, course_id):
     """top_k is bounded so a debug call cannot be used to pull the whole index."""
     response = debug_client.post(
-        f"/api/debug/courses/{uuid.uuid4()}/retrieval",
+        f"/api/debug/courses/{course_id}/retrieval",
         params={"query": "utxo", "top_k": 500},
     )
     assert response.status_code == 422
 
 
-def test_evidence_endpoint_returns_a_wellformed_empty_pack(debug_client):
-    course_id = str(uuid.uuid4())
+def test_evidence_endpoint_returns_a_wellformed_empty_pack(debug_client, course_id):
     response = debug_client.get(
         f"/api/debug/courses/{course_id}/evidence", params={"query": "merkle tree"}
     )
@@ -188,12 +201,12 @@ def test_evidence_endpoint_returns_a_wellformed_empty_pack(debug_client):
     assert pack["total_candidates"] == 0
 
 
-def test_retrieval_trace_returns_every_pipeline_stage(debug_client):
+def test_retrieval_trace_returns_every_pipeline_stage(debug_client, course_id):
     """The trace is the tool for debugging retrieval quality; each stage must be
     present even when empty, so the shape is stable for the UI."""
     response = debug_client.post(
         "/api/debug/retrieval/test",
-        json={"query": "proof of work", "course_id": str(uuid.uuid4()), "action": "explain"},
+        json={"query": "proof of work", "course_id": course_id, "action": "explain"},
     )
 
     assert response.status_code == 200
@@ -211,29 +224,41 @@ def test_pipeline_health_reports_index_and_upload_state(debug_client):
     assert isinstance(response.json(), dict)
 
 
+def test_pipeline_health_names_only_the_courses_the_caller_can_read(
+    debug_client, db, tmp_path, monkeypatch
+):
+    mine, other = make_course_with_lessons(db)[0], make_course_with_lessons(db)[0]
+    student = make_user(db)
+    enrol(db, student, mine)
+    for course in (mine, other):
+        (tmp_path / f"{course.id}_bm25.pkl").touch()
+    monkeypatch.setattr("app.services.hybrid_search._QVAC_INGEST_DIR", tmp_path)
+    token = create_access_token(student.id, student.email, "student")
+
+    response = debug_client.get(
+        "/api/debug/pipeline/health", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert response.json()["bm25_indexes"] == [mine.id]
+
+
 # ---------------------------------------------------------------------------
 # The router must stay unmounted by default.
 # ---------------------------------------------------------------------------
 
 def test_debug_router_is_not_mounted_on_the_main_app_by_default(client):
-    """These endpoints have no authentication dependency. If DEBUG_MODE were on
-    by default, anyone could read parsed document contents."""
+    """These endpoints show retrieval internals and parsed document contents, which
+    only a developer needs."""
     response = client.get(f"/api/debug/documents/{uuid.uuid4()}/parsed")
     assert response.status_code == 404, (
         "The debug router is mounted on the main application. It exposes "
-        "unauthenticated document and retrieval inspection and must be gated "
-        "behind DEBUG_MODE."
+        "document and retrieval inspection and must be gated behind DEBUG_MODE."
     )
 
 
-def test_debug_endpoints_declare_no_authentication_dependency():
-    """Documents the current security model explicitly: the debug router relies
-    entirely on not being mounted. If authentication is ever added, this test
-    should be updated to assert it — a deliberate, reviewable change."""
-    for route in debug_router.routes:
-        dependencies = getattr(route, "dependencies", [])
-        assert not dependencies, (
-            f"{route.path} now declares dependencies. If authentication was "
-            f"added, update this test and consider mounting the router "
-            f"unconditionally."
-        )
+@pytest.mark.parametrize("route", debug_router.routes, ids=lambda route: route.path)
+def test_debug_endpoints_refuse_a_caller_who_is_not_signed_in(debug_client, route):
+    del debug_client.headers["Authorization"]
+    [method] = route.methods
+    path = route.path.format(document_id="any", course_id="any")
+    assert debug_client.request(method, path).status_code == 401

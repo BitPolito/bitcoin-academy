@@ -6,11 +6,15 @@ from typing import List, Optional, Sequence
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
 
 from app.core.config import TokenPayload
+from app.core.disconnect import until_disconnect
+from app.core.errors import ExternalServiceError
 from app.core.rate_limit import limiter
-from app.db.session import get_db_context
-from app.middleware.auth import get_current_user
+from app.db.session import get_db, get_db_context
+from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.course_access import require_course_reader
 from app.schemas.study_schemas import (
     STUDY_ACTION_REGISTRY,
     ActionMetaOut,
@@ -100,31 +104,41 @@ def _persist_turn(
         return None
 
 
+def searchable_course(
+    course_id: str = Path(..., description="Course whose documents to search"),
+    db: Session = Depends(get_db),
+    _current_user: CurrentUser = Depends(require_course_reader),
+) -> str:
+    """The id selects the vector workspace and the cached answers, so the course is checked first."""
+    db.close()  # an answer can stream for minutes: do not hold a connection meanwhile
+    return course_id
+
+
 @router.post(
     "/courses/{course_id}/study",
     response_model=StudyDispatchResponse,
-    responses={503: {"description": "Course search unavailable, timed out, or failed"}},
+    responses={503: {"description": "Course search or answer generation unavailable, timed out, or failed"}},
     summary="Run a study action on course material",
     description=(
         "Retrieves relevant passages and applies the requested study action "
         "(explain, summarize, retrieve, open_questions, quiz, oral, derive, compare). "
-        "An empty search returns 200 with no citations. Retrieval failure returns "
-        "503 with an error code and message; generation failure falls back to source passages."
+        "An empty search returns 200 with no citations. Retrieval or generation "
+        "failure returns 503 with an error code and message."
     ),
 )
 @limiter.limit("20/minute")
 async def study(
     request: Request,
     body: StudyDispatchRequest,
-    course_id: str = Path(..., description="Course whose documents to search"),
     current_user: TokenPayload = Depends(get_current_user),
+    course_id: str = Depends(searchable_course),
 ) -> StudyDispatchResponse:
-    result = await study_service.dispatch(
+    result = await until_disconnect(request, study_service.dispatch(
         question=body.query,
         course_id=course_id,
         action=body.action,
         rag_only=body.rag_only,
-    )
+    ))
 
     turn_id = None
     if body.session_id:
@@ -156,8 +170,8 @@ async def study(
         "After the last token, a citations sentinel is emitted:\n"
         "  'data: \"\\x00CITATIONS\\x00<json-array>\"\\n\\n'\n"
         "followed by 'data: [DONE]\\n\\n'.\n"
-        "Retrieval failure emits a '[ERROR] <message>' frame and then [DONE], "
-        "without answer tokens or citations.\n"
+        "Retrieval failure, or generation failure before any output, emits a "
+        "'[ERROR] <message>' frame and then [DONE], without answer tokens or citations.\n"
         "Generation interrupted after partial output emits an [ERROR] frame and "
         "then [DONE]; the partial answer is not cached.\n"
         "SSE comment lines (': keepalive') are sent every 15 s during retrieval to\n"
@@ -169,8 +183,8 @@ async def study(
 async def study_stream(
     request: Request,
     body: StudyDispatchRequest,
-    course_id: str = Path(..., description="Course whose documents to search"),
     current_user: TokenPayload = Depends(get_current_user),
+    course_id: str = Depends(searchable_course),
 ) -> StreamingResponse:
     async def _event_generator():
         # Drive the async generator manually so we can interleave keepalive comments
@@ -225,15 +239,17 @@ async def study_stream(
                 else:
                     answer_parts.append(chunk)
                 yield f"data: {_sse_encode(chunk)}\n\n"
-        except Exception as exc:
-            yield f"data: {_sse_encode('[ERROR] ' + str(exc))}\n\n"
+        except ExternalServiceError as exc:
+            yield f"data: {_sse_encode('[ERROR] ' + exc.message)}\n\n"
+        except Exception:
+            logger.exception("Study stream failed for course %s", course_id)
+            yield f"data: {_sse_encode('[ERROR] The answer could not be completed. Please retry.')}\n\n"
         finally:
             if pending is not None:
                 pending.cancel()
-                try:
-                    await pending
-                except (asyncio.CancelledError, StopAsyncIteration, Exception):
-                    pass
+                # Not `await pending`: when the client leaves, this task is cancelled
+                # again, which would cancel pending too, before it closes its connection.
+                await asyncio.wait({pending})
             await gen.aclose()
         if completed and body.session_id and answer_parts:
             _persist_turn(

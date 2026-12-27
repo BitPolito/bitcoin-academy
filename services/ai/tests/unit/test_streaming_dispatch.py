@@ -4,8 +4,8 @@ These were the least-covered code in the service layer (~53-54% on the coverage
 audit) despite streaming being the primary interaction path for most study
 actions. Every fallback here matters: a student watching a live response has
 no way to tell "the model produced nothing" from "the network call never
-returned" — both must degrade to the same buffered answer rather than hang
-or emit an empty stream.
+returned" — both must try buffered generation rather than hang or emit an
+empty stream. When that fails too, see test_study_stream_interruption.py.
 
 The QVAC client's `.stream()` is used as an async context manager, which is a
 different mocking shape from `.post()` — `_FakeStream` below reproduces just
@@ -132,6 +132,21 @@ async def test_study_upstream_partial_stream_requires_successful_completion(endi
                 chunks.append(chunk)
     assert chunks == ["Partial answer"]
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [StudyAction.EXPLAIN, StudyAction.QUIZ])
+async def test_only_an_explanation_repeats_the_rule_on_citations(action):
+    client = MagicMock()
+    client.post = AsyncMock(return_value=_qvac_json_response({"answer": "Text"}))
+    client.stream = MagicMock(side_effect=_FakeStreamContext(lines=[_sse("Text"), "data: [DONE]"]))
+    with patch.object(study_service, "_qvac_gen_client", client):
+        await study_service._generate(action, "question", "source")
+        assert [t async for t in study_service._stream_generate(action, "question", "source")] == ["Text"]
+    rule = "\n\nCite the passage of every claim as [ref_N]." if action == StudyAction.EXPLAIN else ""
+    for call in (client.post, client.stream):
+        assert call.call_args.kwargs["json"]["question"] == f"question{rule}"
+
+
 @pytest.mark.asyncio
 async def test_stream_dispatch_rejects_a_too_short_query():
     with pytest.raises(ValueError):
@@ -223,6 +238,20 @@ async def test_stream_dispatch_buffers_retrieve_action_instead_of_streaming():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("action", "rag_only"), [(StudyAction.RETRIEVE, False), (StudyAction.EXPLAIN, True)])
+async def test_streamed_sources_without_generation_name_their_passage(action, rag_only):
+    with patch("app.services.cache_service.get_cached", return_value=None), \
+         patch("app.services.cache_service.set_cached"), \
+         patch.object(study_service, "_retrieve_multi", return_value=("", _pack_with_three_chunks())):
+        chunks = await _drain(
+            study_service.stream_dispatch("What is a UTXO?", COURSE_ID, action, rag_only=rag_only)
+        )
+
+    sources = json.loads(chunks[-1][len(_CITATIONS_SENTINEL):])
+    assert [s["chunk_id"] for s in sources] == ["c1", "c2", "c3"]
+
+
+@pytest.mark.asyncio
 async def test_stream_dispatch_yields_tokens_progressively_for_a_streaming_action():
     from app.schemas.evidence_pack import EvidencePack
 
@@ -281,6 +310,7 @@ async def test_stream_dispatch_renumbers_streamed_citations_to_match_the_sources
     assert streamed == "Halving [ref_1] and fees [ref_2]. Again [ref_1], bad [ref_9]."
     sources = json.loads(chunks[-1][len(_CITATIONS_SENTINEL):])
     assert [s["snippet"] for s in sources] == ["passage 3", "passage 1"]
+    assert [s["chunk_id"] for s in sources] == ["c3", "c1"]
     assert cache.call_args.args[2]["answer"] == streamed
 
 
@@ -347,47 +377,6 @@ async def test_stream_dispatch_falls_back_to_buffered_generate_when_the_stream_y
 
 
 @pytest.mark.asyncio
-async def test_stream_dispatch_final_fallback_prefers_the_evidence_pack():
-    """When streaming and buffered generation both fail, the retrieved evidence
-    is surfaced rather than QVAC's bare `raw_answer` (or the generic message).
-
-    This mirrors `_route`'s generation-failure fallback so `dispatch()` and
-    `stream_dispatch()` degrade identically (graceful degradation in
-    docs/overview.md).
-    """
-    from app.schemas.evidence_pack import EvidencePack, EvidenceChunk, CitationAnchor
-
-    chunk = EvidenceChunk(
-        chunk_id="c1", text="raw passage text", score=0.9,
-        anchor=CitationAnchor(
-            doc_id="d1", doc_name="doc.pdf", section=None, page=1,
-            slide=None, chunk_id="c1", chunk_type="paragraph",
-        ),
-    )
-    pack = EvidencePack(
-        query="q", action="explain", chunks=[chunk], total_candidates=1,
-        ordering=[0], deduped_passages=["raw passage text"],
-    )
-    assert pack.context_block(), "the pack does hold real, renderable evidence"
-
-    async def _empty_stream(*args, **kwargs):
-        return
-        yield  # pragma: no cover
-
-    with patch("app.services.cache_service.get_cached", return_value=None), \
-         patch("app.services.cache_service.set_cached"), \
-         patch.object(study_service, "_retrieve_multi", return_value=("", pack)), \
-         patch.object(study_service, "_stream_generate", side_effect=_empty_stream), \
-         patch.object(study_service, "_generate", new=AsyncMock(return_value=None)):
-        chunks = await _drain(
-            study_service.stream_dispatch("Explain proof of work", COURSE_ID, StudyAction.EXPLAIN)
-        )
-
-    assert chunks[0] == pack.context_block()
-    assert "raw passage text" in chunks[0]
-
-
-@pytest.mark.asyncio
 async def test_stream_dispatch_streams_quiz_tokens_progressively():
     """#327 regression: QUIZ used to be forced into a fully-buffered path
     (`_generate()` then a single yield) even on /study/stream, so the client
@@ -411,41 +400,6 @@ async def test_stream_dispatch_streams_quiz_tokens_progressively():
     assert chunks[-1].startswith(_CITATIONS_SENTINEL)
 
 
-@pytest.mark.asyncio
-async def test_stream_dispatch_quiz_falls_back_to_the_evidence_pack_when_generation_fails():
-    """Same fallback chain as every other streaming action (see
-    test_stream_dispatch_final_fallback_prefers_the_evidence_pack) — QUIZ no
-    longer has a special buffered-only code path."""
-    from app.schemas.evidence_pack import EvidencePack, EvidenceChunk, CitationAnchor
-
-    chunk = EvidenceChunk(
-        chunk_id="c1", text="quiz source passage", score=0.9,
-        anchor=CitationAnchor(
-            doc_id="d1", doc_name="doc.pdf", section=None, page=1,
-            slide=None, chunk_id="c1", chunk_type="paragraph",
-        ),
-    )
-    pack = EvidencePack(
-        query="q", action="quiz", chunks=[chunk], total_candidates=1,
-        ordering=[0], deduped_passages=["quiz source passage"],
-    )
-
-    async def _empty_stream(*args, **kwargs):
-        return
-        yield  # pragma: no cover
-
-    with patch("app.services.cache_service.get_cached", return_value=None), \
-         patch("app.services.cache_service.set_cached"), \
-         patch.object(study_service, "_retrieve_multi", return_value=("", pack)), \
-         patch.object(study_service, "_stream_generate", side_effect=_empty_stream), \
-         patch.object(study_service, "_generate", new=AsyncMock(return_value=None)):
-        chunks = await _drain(
-            study_service.stream_dispatch("Quiz me", COURSE_ID, StudyAction.QUIZ)
-        )
-
-    assert chunks[0] == pack.context_block()
-
-
 # ---------------------------------------------------------------------------
 # chat_service.stream_answer
 # ---------------------------------------------------------------------------
@@ -465,17 +419,51 @@ async def test_chat_stream_serves_a_cache_hit_without_calling_retrieval():
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_reports_retrieval_failure_in_italian_and_stops():
-    """Matches the README's documented failure message — this exact string is
-    what a student sees when QVAC is not running."""
+async def test_chat_stream_reports_retrieval_failure_and_stops():
+    """This is what a student sees when QVAC is not running."""
     with patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
          patch.object(chat_service, "_retrieve_and_rank",
                        new=AsyncMock(side_effect=httpx.ConnectError("refused"))):
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
+    # Marked as an error, so that the page offers Retry.
     assert len(chunks) == 1
-    assert "non è disponibile" in chunks[0]
+    assert chunks[0].startswith("[ERROR] ") and "search service is not available" in chunks[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lines", [["data: [DONE]"], ['data: "\\n"', "data: [DONE]"]])
+async def test_chat_stream_with_an_empty_answer_ends_with_an_error(lines):
+    with patch("app.services.cache_service.get_cached", return_value=None), \
+         patch("app.services.cache_service.set_cached") as cache, \
+         patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
+         patch.object(chat_service, "_retrieve_and_rank",
+                       new=AsyncMock(return_value=([{"label": "d", "text": "t"}], []))), \
+         patch.object(chat_service, "_client") as mock_client:
+        mock_client.stream = _FakeStreamContext(lines=lines)
+        mock_client.post = AsyncMock(return_value=_qvac_json_response({"answer": ""}))
+        chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
+        buffered = await chat_service.answer("What is Bitcoin?", COURSE_ID)
+
+    assert "".join(chunks).strip() == "[ERROR] The answer could not be generated."
+    assert buffered.answer == "No answer is available."
+    cache.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_without_model_and_passages_ends_with_an_error():
+    with patch("app.services.cache_service.get_cached", return_value=None), \
+         patch("app.services.cache_service.set_cached") as cache, \
+         patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
+         patch.object(chat_service, "_retrieve_and_rank", new=AsyncMock(return_value=([], []))), \
+         patch.object(chat_service, "_client") as mock_client:
+        mock_client.stream = _FakeStreamContext(connect_error=httpx.ConnectError("stream down"))
+        mock_client.post = AsyncMock(side_effect=httpx.ConnectError("down"))
+        chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
+
+    assert chunks == ["[ERROR] The answer could not be generated."]
+    cache.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -507,16 +495,15 @@ async def test_chat_stream_treats_an_error_token_as_a_stream_failure():
                        new=AsyncMock(return_value=([{"label": "d", "text": "t"}], []))), \
          patch.object(chat_service, "_client") as mock_client:
         mock_client.stream = _FakeStreamContext(
-            lines=[_sse("partial "), _sse("[ERROR] model busy"), "data: [DONE]"]
+            lines=[_sse("[ERROR] model busy"), "data: [DONE]"]
         )
         mock_client.post = AsyncMock(
             return_value=_qvac_json_response({"answer": "buffered after error token"})
         )
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
-    # The partial pre-error token is not yielded to the client — a half answer
-    # followed by a full fallback answer would be confusing.
-    assert "buffered after error token" in chunks
+    # An error after the first token is covered in tests/integration/test_chat_api.py.
+    assert chunks[0] == "buffered after error token"
 
 
 @pytest.mark.asyncio
@@ -532,4 +519,4 @@ async def test_chat_stream_falls_back_to_a_raw_source_snippet_when_everything_fa
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
     assert "raw retrieved passage" in chunks[0]
-    assert "non disponibile" in chunks[0]
+    assert "could not be generated" in chunks[0]

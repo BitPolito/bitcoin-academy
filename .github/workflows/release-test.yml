@@ -1,0 +1,82 @@
+name: Release test
+
+# Starts the production stack (infra/docker-compose.yml alone) from the steps of
+# the README and uses it through Caddy, with the real models (#410). By hand, or
+# on pull requests labelled `release-test`. Not part of the quality gate: it
+# takes hours.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  release-test:
+    name: Release test (${{ matrix.part }})
+    # Any other label added to the pull request does not start a run.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (contains(github.event.pull_request.labels.*.name, 'release-test') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'release-test'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    # A part can take hours: a new push waits for the same part instead of throwing it away.
+    concurrency:
+      group: release-test-${{ github.ref }}-${{ matrix.part }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: study
+            tests: test_account.py test_documents_and_study.py test_renewal.py
+          - part: course
+            tests: test_course_building.py
+          - part: outages
+            tests: test_outages.py
+          - part: browser
+            tests: test_browser.py
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+
+      - name: Install Chromium
+        if: matrix.part == 'browser'
+        working-directory: infra/release-test
+        run: |
+          uv run --no-project --python 3.11 --with-requirements requirements.txt \
+            playwright install --with-deps chromium
+
+      # The models are not cached: rag-eval.yml holds them in the format of the
+      # QVAC registry, and Compose downloads them over HTTPS.
+      - name: Start the production stack
+        run: infra/release-test/start.sh
+
+      - name: Run the tests
+        working-directory: infra/release-test
+        run: |
+          ./record-memory.sh "$GITHUB_WORKSPACE/release-test-logs/memory.tsv" &
+          uv run --no-project --python 3.11 --with-requirements requirements.txt \
+            pytest -v --tb=short -p no:cacheprovider --screenshot only-on-failure --full-page-screenshot \
+            --tracing retain-on-failure --output "$GITHUB_WORKSPACE/release-test-logs/browser" \
+            ${{ matrix.tests }} test_containers.py
+
+      - name: Collect the container logs
+        if: always()
+        run: infra/release-test/collect-logs.sh release-test-logs
+
+      - name: Upload the container logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-logs-${{ matrix.part }}
+          path: release-test-logs
+          retention-days: 14

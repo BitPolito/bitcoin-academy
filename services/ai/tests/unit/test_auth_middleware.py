@@ -3,7 +3,7 @@ import pytest
 from fastapi import FastAPI, Depends
 from fastapi.testclient import TestClient
 
-from app.core.config import create_access_token, create_refresh_token
+from app.core.config import create_access_token, create_refresh_token, decode_token
 from app.db.models import UserRole
 from app.middleware.auth import (
     AuthenticationError,
@@ -269,3 +269,14 @@ class TestCurrentUserDependency:
             headers={"Authorization": f"Bearer {student_token}"}
         )
         assert response.status_code == 403
+
+
+@pytest.mark.parametrize("path", ["/protected", "/optional", "/admin-only", "/custom-role"])
+def test_every_auth_dependency_rejects_a_revoked_token(path, monkeypatch):
+    token = create_access_token("user-1", "admin@example.com", UserRole.ADMIN.value)
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get(path, headers=headers).status_code == 200
+
+    jti = decode_token(token)["jti"]
+    monkeypatch.setattr("app.middleware.auth.is_token_blacklisted", lambda token_id: token_id == jti)
+    assert client.get(path, headers=headers).status_code == 401

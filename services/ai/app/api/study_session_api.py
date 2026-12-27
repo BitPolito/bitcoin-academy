@@ -16,7 +16,7 @@ from app.core.errors import NotFoundError
 from app.core.rate_limit import limiter
 from app.db.session import get_db
 from app.middleware.auth import get_current_user
-from app.repositories import course_repo
+from app.middleware.course_access import check_course_reader
 from app.schemas.study_schemas import StudyAction
 from app.schemas.study_session_schemas import (
     StudySessionDetailOut,
@@ -27,6 +27,16 @@ from app.schemas.study_session_schemas import (
 from app.services import study_session_service
 
 router = APIRouter(prefix="/api", tags=["Study sessions"])
+
+
+def course_reader(
+    course_id: str = Path(..., description="Course the sessions belong to"),
+    db: Session = Depends(get_db),
+    current_user: TokenPayload = Depends(get_current_user),
+) -> TokenPayload:
+    """`require_course_reader` for paths that hold a session id as well."""
+    check_course_reader(db, current_user, course_id=course_id)
+    return current_user
 
 
 class CreateSessionRequest(BaseModel):
@@ -42,10 +52,8 @@ def create_session(
     body: CreateSessionRequest,
     course_id: str = Path(..., description="Course this session belongs to"),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(course_reader),
 ) -> StudySessionOut:
-    if course_repo.get_course_by_id(db, course_id) is None:
-        raise NotFoundError(resource="Course", identifier=course_id)
     return study_session_service.create_session(db, current_user.sub, course_id, body.title)
 
 
@@ -57,7 +65,7 @@ def create_session(
 def list_sessions(
     course_id: str = Path(...),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(course_reader),
 ) -> List[StudySessionOut]:
     return study_session_service.list_sessions(db, current_user.sub, course_id)
 
@@ -71,7 +79,7 @@ def get_session(
     course_id: str = Path(...),
     session_id: str = Path(...),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(course_reader),
 ) -> StudySessionDetailOut:
     detail = study_session_service.get_session(db, current_user.sub, session_id)
     if detail is None or detail.course_id != course_id:
@@ -118,7 +126,7 @@ def import_turn(
     course_id: str = Path(...),
     session_id: str = Path(...),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(course_reader),
 ) -> StudyTurnOut:
     detail = study_session_service.get_session(db, current_user.sub, session_id)
     if detail is None or detail.course_id != course_id:
@@ -148,7 +156,7 @@ def delete_session(
     course_id: str = Path(...),
     session_id: str = Path(...),
     db: Session = Depends(get_db),
-    current_user: TokenPayload = Depends(get_current_user),
+    current_user: TokenPayload = Depends(course_reader),
 ) -> dict:
     # Scope the existence check to this course before deleting, same as get_session,
     # so a session_id guessed/reused across courses can't be deleted cross-course.
