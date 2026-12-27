@@ -3,11 +3,13 @@ import asyncio
 import logging
 import os
 
+import httpx
 from arq import func
 from arq.connections import RedisSettings
 from arq.constants import in_progress_key_prefix
 from redis.exceptions import RedisError
 
+from app.core.config import settings
 from app.workers import pipeline
 
 logger = logging.getLogger(__name__)
@@ -117,7 +119,23 @@ async def _stop_heartbeat(ctx) -> None:
     ctx["heartbeat"].cancel()
 
 
+async def wait_for_qvac(ctx) -> None:
+    """Keep jobs queued while QVAC downloads and loads its models."""
+    url = f"{settings.QVAC_SERVICE_URL.rstrip('/')}/health"
+    logger.info("Waiting for QVAC models before consuming jobs")
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        while True:
+            try:
+                response = await client.get(url)
+                if response.status_code == 200:
+                    return
+            except httpx.RequestError:
+                pass
+            await asyncio.sleep(5)
+
+
 class WorkerSettings:
+    on_startup = wait_for_qvac
     functions = [
         ingest_document,
         reindex_document_qvac,

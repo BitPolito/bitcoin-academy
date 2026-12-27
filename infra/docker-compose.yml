@@ -69,10 +69,10 @@ services:
       - QVAC_LLM_ENABLED=${QVAC_LLM_ENABLED:-true}
       - QVAC_WARMUP_ENABLED=${QVAC_WARMUP_ENABLED:-true}
       - QVAC_STALL_TIMEOUT=${QVAC_STALL_TIMEOUT:-600}
+      - QVAC_ALLOWED_HOSTS=${QVAC_ALLOWED_HOSTS:-localhost,127.0.0.1,qvac}
     healthcheck:
       # node:22-slim has no wget (the old alpine image had busybox's); the image
-      # installs curl for this check. With wget the container never became
-      # healthy, so arq-worker, which waits on it, never started.
+      # installs curl for this check.
       # /health answers from the first second, but with 503 until the models are
       # ready, so "healthy" still means "can answer".
       test: ["CMD-SHELL", "curl -fsS http://localhost:3001/health || exit 1"]
@@ -81,7 +81,7 @@ services:
       retries: 5
       # Models are downloaded on first run (~3 GB); allow generous time before
       # the container is considered failed.
-      start_period: 600s
+      start_period: "${QVAC_HEALTH_START_PERIOD:-4h}"
     deploy:
       resources:
         limits:
@@ -168,7 +168,7 @@ services:
       postgres:
         condition: service_healthy
       qvac:
-        condition: service_healthy
+        condition: service_started
       redis:
         condition: service_healthy
     # The previous check shelled out to redis-cli, which does not exist in the

@@ -37,6 +37,17 @@ from app.schemas.auth_schemas import (
 )
 
 
+class InvalidCredentialsError(HTTPException):
+    """Wrong email or password. The sign-in route counts it for the account lockout."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 class AuthService:
     """Service for handling user authentication operations."""
 
@@ -114,26 +125,18 @@ class AuthService:
             AuthResponse containing user info and tokens.
 
         Raises:
-            HTTPException: 401 if credentials are invalid.
+            InvalidCredentialsError: 401 if credentials are invalid.
         """
         # Before the password is read: if it changes meanwhile, these tokens are refused.
         issued_at = datetime.now(timezone.utc)
         user = self.user_repo.get_by_email(request.email)
 
         if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid email or password",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            raise InvalidCredentialsError()
 
         # Verify password
         if not verify_password(request.password, user.password_hash):  # type: ignore[arg-type]
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid email or password",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            raise InvalidCredentialsError()
 
         # Generate tokens
         tokens = self._create_tokens(user, issued_at=issued_at)

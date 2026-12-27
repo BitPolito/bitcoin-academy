@@ -7,7 +7,7 @@ from typing import Dict, Optional, cast
 
 import redis as _redis_module
 
-from app.core.redis_client import connect_at_startup
+from app.core.redis_client import connect
 
 logger = logging.getLogger(__name__)
 
@@ -41,14 +41,9 @@ class TokenBlacklist:
                 "(not suitable for production)"
             )
             return
-        try:
-            self._redis = connect_at_startup(redis_url)
-            logger.info("TokenBlacklist: Redis backend connected")
-        except Exception as exc:
-            logger.warning(
-                "TokenBlacklist: Redis unavailable (%s) — falling back to in-memory storage",
-                exc,
-            )
+        # Connects at the first call. While Redis is down the calls raise and the request gets
+        # a 503: with its own memory, each process would have a different answer.
+        self._redis = connect(redis_url)
 
     def add(self, token_id: str, expires_at: datetime) -> None:
         if self._redis is not None:
