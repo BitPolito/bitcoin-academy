@@ -9,7 +9,16 @@ from itertools import accumulate
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.db.models import Chapter, ChunkParent, Course, CourseDocument, Lesson
+from app.db.models import (
+    Chapter,
+    ChunkParent,
+    Course,
+    CourseDocument,
+    DocumentStatus,
+    GenerationRun,
+    GenerationRunStatus,
+    Lesson,
+)
 
 # How far a passage is looked for, in characters without white space. More than a new run
 # can add between two passages, and a limit on the time spent on passages that are gone.
@@ -30,9 +39,15 @@ def source_snapshot(db: Session, chunk_ids: list[str]) -> list[dict[str, str]]:
 
 
 def _mark_outline(db: Session, course_id: str, reason: str) -> None:
-    """Flag the outline of the course, if the course has one."""
+    """Flag the outline of the course, if the course has one or is getting its first."""
     course = db.query(Course).filter(Course.id == course_id).first()
-    if course is None or not db.query(Chapter).filter(Chapter.course_id == course_id).first():
+    has_outline = db.query(Chapter).filter(Chapter.course_id == course_id).first() or (
+        db.query(GenerationRun).filter(
+            GenerationRun.course_id == course_id,
+            GenerationRun.status.in_((GenerationRunStatus.QUEUED, GenerationRunStatus.RUNNING)),
+        ).first()
+    )
+    if course is None or not has_outline:
         return
     course.outline_stale = True
     course.outline_stale_reason = reason
@@ -70,6 +85,33 @@ def mark_document_changed(db: Session, document_id: str, reason: str) -> int:
         chapter.course.outline_stale_reason = reason
         chapter.course.outline_stale_at = stamp
     return len(affected)
+
+
+def documents_in_progress(db: Session, course_id: str) -> set[str]:
+    """The documents whose text is about to change."""
+    return {row.id for row in db.query(CourseDocument.id).filter(
+        CourseDocument.course_id == course_id,
+        CourseDocument.status.in_((DocumentStatus.UPLOADING, DocumentStatus.PROCESSING)),
+    )}
+
+
+def clear_after_run(db: Session, course_id: str, read_ids: set[str], since: str) -> None:
+    """End a run that read the documents *read_ids* and started at *since* (ISO time).
+
+    The mark stays when the material changed during the run, and is set when the run did not
+    read a document.
+    """
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if course is None or (course.outline_stale and (course.outline_stale_at or "") >= since):
+        return
+    missing = db.query(CourseDocument.filename).filter(
+        CourseDocument.course_id == course_id,
+        CourseDocument.status != DocumentStatus.ERROR,
+        CourseDocument.id.notin_(read_ids),
+    ).first()
+    course.outline_stale = missing is not None
+    course.outline_stale_reason = f'Source "{missing.filename}" is not in this outline.' if missing else None
+    course.outline_stale_at = _now() if missing else None
 
 
 def _new_places(

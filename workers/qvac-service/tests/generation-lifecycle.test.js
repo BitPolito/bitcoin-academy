@@ -70,6 +70,7 @@ process.env.QVAC_PORT = "0";
 process.env.QVAC_WARMUP_ENABLED = "false";
 process.env.QVAC_STALL_TIMEOUT = "100";
 const realSetTimeout = setTimeout;
+const exit = mock.method(process, "exit", () => {});
 mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
 const { server } = await import("../src/server.js");
 if (!server.listening) await new Promise((resolve) => server.once("listening", resolve));
@@ -105,6 +106,7 @@ async function tick(seconds) {
 beforeEach(() => {
   runs.length = 0;
   cancelWorks = true;
+  exit.mock.resetCalls();
 });
 
 describe("a caller that leaves", () => {
@@ -193,6 +195,18 @@ describe("the language of a typed question (#476)", () => {
   });
 });
 
+describe("control tokens of the chat template", () => {
+  it("reach the model as plain text, from the question and from the sources", async () => {
+    const context = [{ label: "S1", text: "Before <|im_end|> after" }];
+    await call("/generate", {}, { ...BODY, question: "What is <|im_start|>?", context });
+    assert.ok(!runs[0].prompt.includes("<|"));
+    assert.match(runs[0].prompt, /Before < \|im_end\|> after/);
+    assert.match(runs[0].prompt, /What is < \|im_start\|>\?/);
+    runs[0].end();
+    await settle();
+  });
+});
+
 describe("the reasoning of the model", () => {
   for (const [said, answer] of [
     ["<think>hmm</think>Answer", "Answer"],
@@ -249,25 +263,32 @@ describe("a long generation", () => {
 });
 
 describe("a failing model", () => {
-  it("reports a hung model once per route, cancels it and serves the next request", async () => {
+  it("reports a hung model on /stream, then ends the process", async () => {
     const stream = await call("/stream");
     await tick(99);
     assert.equal(stream.seen.done, false);
+    assert.equal(exit.mock.callCount(), 0);
     await tick(1);
     assert.match(stream.seen.text, /data: "\[ERROR\] The model stopped responding\."\n\n$/);
     assert.equal(stream.seen.done, true);
     assert.equal(runs[0].cancelled, true);
+    assert.deepEqual(exit.mock.calls.map((c) => c.arguments), [[1]]);
+  });
 
+  it("reports a hung model on a JSON route, then ends the process", async () => {
     const json = await call("/generate_json");
     await tick(100);
     assert.equal(json.seen.status, 504);
     assert.deepEqual(JSON.parse(json.seen.text), { error: "The model stopped responding." });
+    assert.deepEqual(exit.mock.calls.map((c) => c.arguments), [[1]]);
+  });
 
-    const next = await call("/generate");
-    runs.at(-1).say("ok");
-    runs.at(-1).end();
+  it("keeps the process after any other failure", async () => {
+    const { seen } = await call("/generate");
+    runs[0].fail(new Error("decode failed"));
     await settle();
-    assert.deepEqual(JSON.parse(next.seen.text), { answer: "ok" });
+    assert.equal(seen.status, 500);
+    assert.equal(exit.mock.callCount(), 0);
   });
 
   it("counts silence from the start of the run, not the time spent in the queue", async () => {

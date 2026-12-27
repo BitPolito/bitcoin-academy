@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { useToast } from '@/components/ui/Toast';
+import { ApiError } from '@/lib/api';
 import {
   submitQuizAttempt,
   type ChapterTestQuestion,
@@ -41,6 +42,8 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
   const [test, setTest] = useState<QuizData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -58,8 +61,15 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
           setTest(data);
           setError(null);
         }
-      } catch {
-        if (active) setError(`No ${kind.toLowerCase()} available yet.`);
+      } catch (err) {
+        if (!active) return;
+        const isMissing = err instanceof ApiError && err.status === 404;
+        setMissing(isMissing);
+        setError(
+          isMissing
+            ? `No ${kind.toLowerCase()} available yet.`
+            : `The ${kind.toLowerCase()} could not be loaded. ${err instanceof Error ? err.message : ''}`
+        );
       } finally {
         if (active) setLoading(false);
       }
@@ -68,7 +78,7 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
     return () => {
       active = false;
     };
-  }, [loadQuiz, kind, isSignedIn]);
+  }, [loadQuiz, kind, isSignedIn, attempt]);
 
   async function handleSubmit() {
     if (!test) return;
@@ -100,6 +110,14 @@ export function QuizPage({ courseId, kind, loadQuiz }: QuizPageProps) {
           style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
           <p className="text-sm">{error || 'Test not found'}</p>
+          {!missing && (
+            <button
+              onClick={() => setAttempt((n) => n + 1)}
+              className="mt-3 mr-4 text-sm font-medium underline"
+            >
+              Retry
+            </button>
+          )}
           <button
             onClick={() => router.push(`/courses/${courseId}/study`)}
             className="mt-3 text-sm font-medium underline"

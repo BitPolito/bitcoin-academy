@@ -8,7 +8,11 @@ import ForgotPasswordPage from '@/app/(auth)/forgot-password/page';
 import ResetPasswordPage from '@/app/(auth)/reset-password/page';
 
 const replace = jest.fn();
-jest.mock('next/navigation', () => ({ useRouter: () => ({ replace }) }));
+let searchParams = new URLSearchParams();
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ replace }),
+  useSearchParams: () => searchParams,
+}));
 jest.mock('next-auth/react', () => ({
   getSession: jest.fn(),
   signOut: jest.fn(),
@@ -28,6 +32,8 @@ const NEW = 'An0ther-Harbour!';
 
 beforeEach(() => {
   jest.clearAllMocks();
+  localStorage.clear();
+  searchParams = new URLSearchParams();
   global.fetch = mockFetch;
   (useSession as jest.Mock).mockReturnValue({
     data: { user: { email: 'learner@example.com', accessToken: 'token-1' } },
@@ -108,6 +114,30 @@ it('sets the new password with the token of the link', async () => {
     '/api/auth/password/reset',
     { token: 'emailed.token', password: NEW },
   ]);
+});
+
+it('returns to the page asked for at sign-in, also from the tab of the emailed link', async () => {
+  searchParams = new URLSearchParams({ callbackUrl: '/join/abc' });
+  answer(200, { message: 'If an account has this address, it will receive a link.' });
+  const { unmount } = render(<ForgotPasswordPage />);
+  expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute(
+    'href',
+    '/login?callbackUrl=%2Fjoin%2Fabc'
+  );
+  await type('Email address', 'learner@example.com');
+  await click('Send the link');
+  await screen.findByRole('status');
+  unmount();
+
+  window.location.hash = '#emailed.token';
+  answer(200, { message: 'Password changed' });
+  render(<ResetPasswordPage />);
+  await type('New password', NEW);
+  await type('Confirm new password', NEW);
+  await click('Save the password');
+  await waitFor(() =>
+    expect(replace).toHaveBeenCalledWith(expect.stringMatching(/callbackUrl=%2Fjoin%2Fabc$/))
+  );
 });
 
 it('asks for a new link instead of a password when the link has no token', () => {

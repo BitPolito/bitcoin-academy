@@ -6,9 +6,20 @@ import { useToast } from '@/components/ui/Toast';
 import { sendChatMessageStream, submitFeedback, type Citation, type HistoryEntry } from '@/lib/services/chat';
 import { sendStudyAction, sendStudyActionStream } from '@/lib/services/study';
 import { ApiError } from '@/lib/api';
-import type { ApiCitationOut, ApiStudyResponse, StudyAction } from '@/lib/api/types';
-import type { Lesson } from '@/lib/services/courses';
 import { Markdown } from './Markdown';
+import {
+  createStudySession,
+  getStudySession,
+  importStudyTurn,
+} from '@/lib/services/studySessions';
+import type {
+  ApiCitationOut,
+  ApiStudyResponse,
+  ApiStudyTurnOut,
+  StudyAction,
+} from '@/lib/api/types';
+import type { Lesson } from '@/lib/services/courses';
+import { SessionHistoryPanel } from './SessionHistoryPanel';
 import { StudyActionBar } from './StudyActionBar';
 import { StudyOutput } from './StudyOutput';
 
@@ -23,6 +34,8 @@ interface ChatMessage {
   request?: { action: StudyAction; query: string };
   /** An answer in progress, or one that failed and can be asked again. */
   state?: 'pending' | 'failed';
+  /** The student has rated this answer. */
+  rated?: boolean;
 }
 
 interface ActionMessage {
@@ -31,6 +44,8 @@ interface ActionMessage {
   query: string;
   result: ApiStudyResponse;
   durationMs?: number;
+  /** Stored in a server session, so it must not be kept (or imported) locally. */
+  synced?: boolean;
 }
 
 interface ActionStreamingMessage {
@@ -331,6 +346,94 @@ function saveMessages(userId: string, courseId: string, msgs: Message[]) {
 }
 
 const isRateLimit = (err: unknown) => err instanceof ApiError && err.status === 429;
+// ── Server-side session persistence (issue #136) ─────────────────────────────
+// Study results live in the active server session. localStorage keeps the
+// pointer to that session plus whatever the server does not have: free-form
+// chat, and results from before this change that are not imported yet.
+
+function activeSessionKey(userId: string, courseId: string): string {
+  return `study:activeSession:${userId}:${courseId}`;
+}
+
+function loadActiveSessionId(userId: string | undefined, courseId: string): string | null {
+  if (!userId) return null;
+  try {
+    return localStorage.getItem(activeSessionKey(userId, courseId));
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveSessionId(userId: string | undefined, courseId: string, sessionId: string | null) {
+  if (!userId) return;
+  try {
+    if (sessionId) localStorage.setItem(activeSessionKey(userId, courseId), sessionId);
+    else localStorage.removeItem(activeSessionKey(userId, courseId));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/**
+ * Messages the server session does not hold: all but its results and their requests.
+ * A request without a result stays, so that a reload can say that it was interrupted.
+ */
+function unsyncedMessages(msgs: Message[]): Message[] {
+  const synced = new Set<Message>();
+  msgs.forEach((m, i) => {
+    if (m.role !== 'action-result' || !m.synced) return;
+    synced.add(m);
+    const request = msgs.slice(0, i).find(
+      (r) =>
+        r.role === 'user' &&
+        !synced.has(r) &&
+        r.request?.action === m.action &&
+        r.request.query === m.query,
+    );
+    if (request) synced.add(request);
+  });
+  return msgs.filter((m) => !synced.has(m));
+}
+
+function turnToCitations(citations: ApiCitationOut[]) {
+  return citations.map((c) => ({
+    doc_id: c.doc_id,
+    doc_name: c.label,
+    section: c.section || null,
+    page: c.page || null,
+    slide: c.slide || null,
+    chunk_id: c.chunk_id || null,
+    chunk_type: c.chunk_type || null,
+    snippet: c.snippet,
+  }));
+}
+
+function turnsToMessages(turns: ApiStudyTurnOut[]): ActionMessage[] {
+  return turns.map((t) => ({
+    role: 'action-result',
+    action: t.action as StudyAction,
+    query: t.query,
+    durationMs: t.duration_ms ?? undefined,
+    synced: true,
+    result: {
+      answer: t.answer,
+      action: t.action,
+      retrieval_used: t.citations.length > 0,
+      turn_id: t.id,
+      citations: t.citations.map((c) => ({
+        snippet: c.snippet,
+        score: 0,
+        label: c.doc_name,
+        page: c.page ?? 0,
+        slide: c.slide ?? 0,
+        section: c.section ?? '',
+        doc_id: c.doc_id,
+        chunk_id: c.chunk_id ?? '',
+        chunk_type: c.chunk_type ?? '',
+      })),
+    },
+  }));
+}
 
 export function OutputPane({
   courseId,
@@ -350,15 +453,20 @@ export function OutputPane({
   const [showEvidence, setShowEvidence] = useState(false);
   const [showInspect, setShowInspect] = useState(false);
   const [ragOnly, setRagOnly] = useState(false);
-  const [feedbackSent, setFeedbackSent] = useState<Set<number>>(new Set());
   const bottomRef = useRef<HTMLDivElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
   const didAutoFireRef = useRef(false);
   const sessionIdRef = useRef<string>(typeof crypto !== 'undefined' ? crypto.randomUUID() : Math.random().toString(36));
-  // Captures the index of the in-flight assistant message inside the functional
-  // setMessages updater so it stays correct across React's concurrent-mode batching.
-  const assistantIdxRef = useRef(-1);
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [copied, setCopied] = useState<Message | null>(null);
+  const [studySessionId, setStudySessionId] = useState<string | null>(null);
+  const studySessionIdRef = useRef<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const sessionInitRef = useRef<Promise<string | null> | null>(null);
+
+  function updateStudySessionId(id: string | null) {
+    studySessionIdRef.current = id;
+    setStudySessionId(id);
+  }
   const { showToast } = useToast();
 
   // Aborted when the reader leaves this page, so the model stops answering.
@@ -388,8 +496,112 @@ export function OutputPane({
   }, [showEvidence, showInspect]);
 
   useEffect(() => {
-    if (userId && messages.length > 0) saveMessages(userId, courseId, messages);
-  }, [userId, courseId, messages]);
+    if (!userId) return;
+    if (studySessionId) saveMessages(userId, courseId, unsyncedMessages(messages));
+    else if (messages.length > 0) saveMessages(userId, courseId, messages);
+  }, [userId, courseId, messages, studySessionId]);
+
+  // On mount: resume the active server session if there is one, and import any
+  // results that exist only in localStorage. Each result leaves localStorage
+  // once the server has it, so a failed import is retried on the next load.
+  // Best-effort — a failure here must not block using study actions at all.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function resumeOrMigrate(): Promise<string | null> {
+      const pointer = loadActiveSessionId(userId, courseId);
+      let stored = loadStoredMessages(userId, courseId); // before a new question is saved
+      let detail = pointer
+        ? await getStudySession(courseId, pointer, accessToken).catch(() => null)
+        : null;
+      if (cancelled) return null;
+      if (pointer && !detail) saveActiveSessionId(userId, courseId, null);
+
+      const pending = stored.filter((m): m is ActionMessage => m.role === 'action-result');
+      if (!detail && pending.length === 0) return null;
+
+      let sessionId: string;
+      try {
+        sessionId = detail?.id ?? (await createStudySession(courseId, undefined, accessToken)).id;
+      } catch {
+        return null;
+      }
+      if (cancelled) return null;
+      saveActiveSessionId(userId, courseId, sessionId);
+
+      let imported = false;
+      for (const m of pending) {
+        try {
+          await importStudyTurn(
+            courseId,
+            sessionId,
+            {
+              action: m.action,
+              query: m.query,
+              answer: m.result.answer,
+              citations: turnToCitations(m.result.citations),
+              duration_ms: m.durationMs ?? null,
+            },
+            accessToken,
+          );
+          imported = true;
+          stored = stored.map((s) => (s === m ? { ...m, synced: true } : s));
+          if (userId) saveMessages(userId, courseId, unsyncedMessages(stored));
+        } catch {
+          /* stays in localStorage; one failure must not abort the rest */
+        }
+        if (cancelled) return null;
+      }
+      if (imported) {
+        detail = await getStudySession(courseId, sessionId, accessToken).catch(() => null);
+        if (cancelled) return null;
+      }
+
+      const restored = [...unsyncedMessages(stored), ...turnsToMessages(detail?.turns ?? [])];
+      // Keep anything the user sent while this was loading.
+      setMessages((prev) => [...restored, ...prev.slice(stored.length)]);
+      setSessionRestored(restored.length > 0);
+      updateStudySessionId(sessionId);
+      return sessionId;
+    }
+
+    sessionInitRef.current = resumeOrMigrate();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, courseId]);
+
+  /** Resolve the active server session, creating one on first use if none exists yet. */
+  async function ensureStudySession(): Promise<string | null> {
+    if (studySessionIdRef.current) return studySessionIdRef.current;
+    if (sessionInitRef.current) {
+      const resolved = await sessionInitRef.current;
+      if (resolved) return resolved;
+      if (studySessionIdRef.current) return studySessionIdRef.current;
+    }
+    try {
+      const created = await createStudySession(courseId, undefined, accessToken);
+      saveActiveSessionId(userId, courseId, created.id);
+      updateStudySessionId(created.id);
+      return created.id;
+    } catch {
+      return null;
+    }
+  }
+
+  function leaveSession() {
+    saveActiveSessionId(userId, courseId, null);
+    sessionInitRef.current = null;
+    updateStudySessionId(null);
+    setSessionRestored(false);
+  }
+
+  function startNewSession() {
+    leaveSession();
+    if (userId) localStorage.removeItem(storageKey(userId, courseId));
+    setMessages([]);
+  }
 
   // Last action result for drawers
   const lastActionResult = [...messages]
@@ -419,11 +631,9 @@ export function OutputPane({
     setShowEvidence(false);
     setShowInspect(false);
 
-    // Add user + empty assistant messages atomically; capture assistant index inside
-    // the updater to avoid stale closure values in concurrent-mode React (A6).
+    // The answer in progress is found by its state: a restored session moves its position.
     setMessages((prev) => {
       const base = trimFailedPair ? prev.slice(0, -2) : prev;
-      assistantIdxRef.current = base.length + 1;
       return [...base, { role: 'user', content: question }, { role: 'assistant', content: '', state: 'pending' }];
     });
 
@@ -433,8 +643,8 @@ export function OutputPane({
         question,
         (token) => {
           setMessages((prev) =>
-            prev.map((m, mi) =>
-              mi === assistantIdxRef.current && m.role === 'assistant'
+            prev.map((m) =>
+              m.role === 'assistant' && m.state === 'pending'
                 ? { ...m, content: m.content + token }
                 : m
             )
@@ -442,8 +652,8 @@ export function OutputPane({
         },
         (citations) => {
           setMessages((prev) =>
-            prev.map((m, mi) =>
-              mi === assistantIdxRef.current && m.role === 'assistant' ? { ...m, citations } : m
+            prev.map((m) =>
+              m.role === 'assistant' && m.state === 'pending' ? { ...m, citations } : m
             )
           );
         },
@@ -452,8 +662,8 @@ export function OutputPane({
         signal,
       );
       setMessages((prev) =>
-        prev.map((m, mi) =>
-          mi === assistantIdxRef.current && m.role === 'assistant'
+        prev.map((m) =>
+          m.role === 'assistant' && m.state === 'pending'
             ? m.content.trim()
               ? { ...m, state: undefined }
               : failedAnswer(m, '⚠ No response received.')
@@ -465,8 +675,8 @@ export function OutputPane({
       const errMsg = err instanceof Error ? err.message : '';
       // Append error notice after any tokens already streamed (A9).
       setMessages((prev) =>
-        prev.map((m, mi) =>
-          mi === assistantIdxRef.current && m.role === 'assistant'
+        prev.map((m) =>
+          m.role === 'assistant' && m.state === 'pending'
             ? failedAnswer(m, `⚠ ${errMsg || 'Could not complete response.'}`)
             : m
         )
@@ -477,18 +687,23 @@ export function OutputPane({
     }
   }
 
+  // "RAG only" promises no model: a question then gets the passages found for it.
+  function ask(question: string, opts?: { trimFailedPair?: boolean }) {
+    return ragOnly ? handleAction('retrieve', question) : executeSend(question, opts);
+  }
+
   async function handleSend() {
     const question = input.trim();
     if (!question || loading) return;
     setInput('');
-    await executeSend(question);
+    await ask(question);
   }
 
   function handleRetry() {
     const [question, failed] = messages.slice(-2);
     if (loading || failed?.role !== 'assistant') return;
     if (failed.request) void handleAction(failed.request.action, failed.request.query);
-    else if (question.role === 'user') void executeSend(question.content, { trimFailedPair: true });
+    else if (question.role === 'user') void ask(question.content, { trimFailedPair: true });
   }
 
   async function handleAction(action: StudyAction, queryOverride?: string) {
@@ -504,6 +719,9 @@ export function OutputPane({
     ]);
     const t0 = Date.now();
     const signal = leftRef.current?.signal;
+    // Best-effort: a session that fails to create still lets the action run,
+    // it just isn't persisted server-side (see StudyDispatchRequest.session_id).
+    const studySessionIdForThisTurn = await ensureStudySession();
 
     // Streaming path: every action except RETRIEVE (see STREAMING_ACTIONS).
     // Loading spinner stays until first token; then replaced by progressive streaming message.
@@ -537,6 +755,7 @@ export function OutputPane({
           accessToken,
           ragOnly,
           signal,
+          studySessionIdForThisTurn ?? undefined,
         );
       } catch (err) {
         if (signal?.aborted) return;
@@ -570,7 +789,10 @@ export function OutputPane({
         retrieval_used: streamingCitations.length > 0,
         action,
       };
-      const resultMessage: ActionMessage = { role: 'action-result', action, query, result: finalResult, durationMs };
+      const resultMessage: ActionMessage = {
+        role: 'action-result', action, query, result: finalResult, durationMs,
+        synced: studySessionIdForThisTurn !== null,
+      };
       setMessages((prev) => replaceLastStreaming(prev, () => resultMessage));
 
       // Notify parent (lesson progress, analytics) — same contract as buffered path.
@@ -582,11 +804,13 @@ export function OutputPane({
 
     // Buffered path: RETRIEVE (no generation step) or ragOnly (skips generation too).
     try {
-      const result = await sendStudyAction(courseId, action, query, accessToken, ragOnly);
+      const result = await sendStudyAction(
+        courseId, action, query, accessToken, ragOnly, studySessionIdForThisTurn ?? undefined,
+      );
       const durationMs = Date.now() - t0;
       setMessages((prev) => [
         ...prev,
-        { role: 'action-result', action, query, result, durationMs },
+        { role: 'action-result', action, query, result, durationMs, synced: Boolean(result.turn_id) },
       ]);
       onActionResult?.(result, selectedLesson ?? null);
     } catch (err) {
@@ -694,14 +918,7 @@ export function OutputPane({
         {sessionRestored && messages.length > 0 && (
           <div className="flex items-center gap-3 b-thin rounded-md px-3 py-2 font-mono text-[11px] opacity-70">
             <span>Previous session restored</span>
-            <button
-              onClick={() => {
-                setMessages([]);
-                setSessionRestored(false);
-                if (userId) localStorage.removeItem(storageKey(userId, courseId));
-              }}
-              className="ml-auto underline hover:opacity-100"
-            >
+            <button onClick={startNewSession} className="ml-auto underline hover:opacity-100">
               Start over
             </button>
           </div>
@@ -789,14 +1006,14 @@ export function OutputPane({
                   <button
                     onClick={() => {
                       navigator.clipboard.writeText(msg.result.answer).then(() => {
-                        setCopiedIdx(i);
-                        setTimeout(() => setCopiedIdx((v) => (v === i ? null : v)), 2000);
+                        setCopied(msg);
+                        setTimeout(() => setCopied((v) => (v === msg ? null : v)), 2000);
                       });
                     }}
                     className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm flex-shrink-0"
                     title="Copy answer"
                   >
-                    {copiedIdx === i ? '✓' : '⎘'}
+                    {copied === msg ? '✓' : '⎘'}
                   </button>
                 </div>
                 <div className="b-thin rounded-lg p-4">
@@ -893,7 +1110,7 @@ export function OutputPane({
                 )}
                 {msg.role === 'assistant' && (
                   <div className="mt-2 flex items-center gap-1">
-                    {feedbackSent.has(i) ? (
+                    {msg.rated ? (
                       <span className="font-mono text-[10px] opacity-50 transition-opacity">Thanks for the feedback</span>
                     ) : (
                       <>
@@ -905,7 +1122,7 @@ export function OutputPane({
                               const question = prevMsg?.role === 'user' ? prevMsg.content : '';
                               try {
                                 await submitFeedback(courseId, sessionIdRef.current, question, msg.content, rating, accessToken);
-                                setFeedbackSent((prev) => new Set([...prev, i]));
+                                setMessages((prev) => prev.map((m) => (m === msg ? { ...msg, rated: true } : m)));
                               } catch {
                                 showToast('Could not save feedback.', 'err');
                               }
@@ -921,14 +1138,14 @@ export function OutputPane({
                     <button
                       onClick={() => {
                         navigator.clipboard.writeText(msg.content).then(() => {
-                          setCopiedIdx(i);
-                          setTimeout(() => setCopiedIdx((v) => (v === i ? null : v)), 2000);
+                          setCopied(msg);
+                          setTimeout(() => setCopied((v) => (v === msg ? null : v)), 2000);
                         });
                       }}
                       className="ml-auto w-6 h-6 flex items-center justify-center rounded b-thin opacity-50 hover:opacity-100 transition-opacity text-sm"
                       title="Copy answer"
                     >
-                      {copiedIdx === i ? '✓' : '⎘'}
+                      {copied === msg ? '✓' : '⎘'}
                     </button>
                   </div>
                 )}
@@ -1004,6 +1221,43 @@ export function OutputPane({
           >
             ⌖ RAG only
           </button>
+          <div className="relative">
+            <button
+              onClick={() => setShowHistory((v) => !v)}
+              title="Past study sessions for this course"
+              className="chip text-[10px] opacity-60 hover:opacity-100 transition-opacity"
+              style={{ border: '1px solid currentColor' }}
+            >
+              ⏱ History
+            </button>
+            {showHistory && (
+              <SessionHistoryPanel
+                courseId={courseId}
+                accessToken={accessToken}
+                currentSessionId={studySessionId}
+                onClose={() => setShowHistory(false)}
+                onResume={async (sessionId) => {
+                  try {
+                    const detail = await getStudySession(courseId, sessionId, accessToken);
+                    setMessages((prev) => [
+                      ...unsyncedMessages(prev),
+                      ...turnsToMessages(detail.turns),
+                    ]);
+                    setSessionRestored(detail.turns.length > 0);
+                    updateStudySessionId(detail.id);
+                    saveActiveSessionId(userId, courseId, detail.id);
+                  } catch {
+                    showToast('Could not load that session.', 'err');
+                  }
+                  setShowHistory(false);
+                }}
+                onDeletedCurrent={() => {
+                  leaveSession();
+                  setMessages(unsyncedMessages);
+                }}
+              />
+            )}
+          </div>
           {lastActionResult && (
             <span className="hidden sm:inline ml-auto font-mono text-[10px] opacity-50">
               {lastActionResult.result.citations.length} sources ·{' '}

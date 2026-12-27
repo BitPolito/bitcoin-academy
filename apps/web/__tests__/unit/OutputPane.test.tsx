@@ -2,6 +2,12 @@ import '@testing-library/jest-dom';
 import { StrictMode } from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+jest.mock('../../src/lib/services/studySessions', () => ({
+  ...jest.requireActual('../../src/lib/services/studySessions'),
+  createStudySession: jest.fn(),
+  importStudyTurn: jest.fn(),
+}));
+
 import { OutputPane } from '../../src/components/study/OutputPane';
 import { ToastProvider } from '../../src/components/ui/Toast';
 import { ApiError } from '../../src/lib/api';
@@ -527,7 +533,7 @@ describe('OutputPane', () => {
       fireEvent.change(screen.getByRole('textbox', { name: /message input/i }), { target: { value: 'Different question' } });
       fireEvent.click(screen.getByRole('button', { name: /retry/i }));
       await waitFor(() => expect(screen.getByText('Complete answer')).toBeInTheDocument());
-      expect(mockStudyStream).toHaveBeenLastCalledWith('course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false, expect.any(AbortSignal));
+      expect(mockStudyStream).toHaveBeenLastCalledWith('course-123', 'explain', 'Original question', expect.any(Function), expect.any(Function), 'tok', false, expect.any(AbortSignal), undefined);
       expect(onActionResult).toHaveBeenCalledTimes(1);
       expect(mockSend).not.toHaveBeenCalled();
     });
@@ -607,7 +613,7 @@ describe('OutputPane', () => {
         expect(await screen.findByText('Preparing practice questions…')).toBeInTheDocument();
         expect(screen.queryByText(hiddenAnswer, { exact: false })).not.toBeInTheDocument();
         expect(mockStudyStream).toHaveBeenCalledWith(
-          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false, expect.any(AbortSignal),
+          'course-123', action, 'Bitcoin', expect.any(Function), expect.any(Function), 'tok', false, expect.any(AbortSignal), undefined,
         );
         expect(sendStudyAction).not.toHaveBeenCalled();
         finish();
@@ -658,7 +664,7 @@ describe('OutputPane', () => {
       expect(bySource).toHaveTextContent('mining.pdf67%');
       expect(bySource).toHaveTextContent('wallets.pdf33%');
       expect(mockStudyAction).toHaveBeenCalledWith(
-        'course-123', 'retrieve', 'How Mining Works', 'tok', false,
+        'course-123', 'retrieve', 'How Mining Works', 'tok', false, undefined,
       );
       expect(onActionResult).toHaveBeenCalledWith(retrieved, lesson);
       expect(screen.queryByLabelText(/loading response/i)).not.toBeInTheDocument();
@@ -705,8 +711,22 @@ describe('OutputPane', () => {
       fireEvent.click(screen.getAllByRole('button', { name: /explain/i })[0]);
 
       expect(await screen.findByText(/showing source passages below/i)).toBeInTheDocument();
-      expect(mockStudyAction).toHaveBeenCalledWith('course-123', 'explain', 'Mining', 'tok', true);
+      expect(mockStudyAction).toHaveBeenCalledWith('course-123', 'explain', 'Mining', 'tok', true, undefined);
       expect(mockStudyStream).not.toHaveBeenCalled();
+    });
+
+    it('answers a typed question with passages only in RAG-only mode', async () => {
+      mockStudyAction.mockResolvedValue(retrieved);
+      render(<OutputPane {...defaultProps} />);
+      fireEvent.click(screen.getByRole('button', { name: /rag only/i }));
+      const input = screen.getByRole('textbox', { name: /message input/i });
+      fireEvent.change(input, { target: { value: 'What is mining?' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      await waitFor(() =>
+        expect(mockStudyAction).toHaveBeenCalledWith('course-123', 'retrieve', 'What is mining?', 'tok', true, undefined),
+      );
+      expect(mockSend).not.toHaveBeenCalled();
     });
 
     it('shows why a retrieval failed and accepts another request', async () => {
@@ -773,6 +793,21 @@ describe('OutputPane', () => {
         );
       },
     );
+
+    it('lets the student rate the answer that takes the place of a rated one', async () => {
+      mockSend
+        .mockRejectedValueOnce(new Error('Network error'))
+        .mockImplementationOnce(async (_c, _m, onToken) => onToken('A chain of blocks.'));
+      mockFeedback.mockResolvedValue(undefined);
+      const user = await ask('What is Bitcoin?');
+      await user.click(await screen.findByTitle('Not helpful'));
+      await screen.findByText('Thanks for the feedback');
+      await user.click(screen.getByRole('button', { name: /retry/i }));
+
+      await screen.findByText('A chain of blocks.');
+      expect(screen.queryByText('Thanks for the feedback')).not.toBeInTheDocument();
+      expect(screen.getByTitle('Helpful')).toBeInTheDocument();
+    });
 
     it('does not thank for a rating that was not saved', async () => {
       mockSend.mockImplementation(async (_c, _m, onToken) => onToken('A chain of blocks.'));
@@ -869,6 +904,47 @@ describe('OutputPane', () => {
 
       await screen.findByText('Chat answer');
       expect(screen.queryByText('By source')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('legacy localStorage migration', () => {
+    it('passes accessToken to importStudyTurn and preserves localStorage when a turn import fails', async () => {
+      const { createStudySession, importStudyTurn } = jest.requireMock('../../src/lib/services/studySessions');
+      createStudySession.mockResolvedValueOnce({
+        id: 'sess-migrated',
+        course_id: 'course-123',
+        title: null,
+        started_at: '2026-01-01T00:00:00Z',
+        last_active_at: '2026-01-01T00:00:00Z',
+        turn_count: 0,
+      });
+      importStudyTurn.mockRejectedValueOnce(new Error('401 Unauthorized'));
+
+      const storageKey = 'study:user-1:course-123';
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify([
+          {
+            role: 'action-result',
+            action: 'explain',
+            query: 'What is UTXO?',
+            result: { answer: 'Unspent output', citations: [] },
+          },
+        ]),
+      );
+
+      render(<OutputPane {...defaultProps} hasIndexedDocs />);
+
+      await waitFor(() => {
+        expect(importStudyTurn).toHaveBeenCalledWith(
+          'course-123',
+          'sess-migrated',
+          expect.objectContaining({ action: 'explain', query: 'What is UTXO?' }),
+          'tok',
+        );
+      });
+      expect(localStorage.getItem(storageKey)).not.toBeNull();
+      localStorage.removeItem(storageKey);
     });
   });
 });

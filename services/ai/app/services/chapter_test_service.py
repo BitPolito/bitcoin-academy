@@ -16,6 +16,7 @@ from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.models import (
     Chapter,
     ChapterTest,
@@ -106,6 +107,7 @@ def _copy_questions_into_quiz(db: Session, quiz_id: str, questions: List[Questio
             order_index=order_idx,
             concept_tag=src_q.concept_tag,
             difficulty=src_q.difficulty,
+            source_ref=src_q.source_ref,
         )
         db.add(new_q)
         db.flush()
@@ -182,6 +184,7 @@ def build_chapter_test(db: Session, chapter_id: str) -> Optional[ChapterTest]:
         id=str(uuid.uuid4()),
         scope=QuizScope.CHAPTER_TEST,
         title=f"Chapter Test: {chapter.title[:80]}",
+        passing_score=settings.QUIZ_PASSING_SCORE,
         # Explicit microsecond-precision timestamp, not the func.now() column
         # default: SQLite's now() has 1-second resolution, which makes
         # get_current_chapter_test's "most recent" ordering ambiguous when

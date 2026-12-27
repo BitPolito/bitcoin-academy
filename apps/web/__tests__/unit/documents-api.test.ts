@@ -162,7 +162,7 @@ describe('uploadDocumentWithProgress', () => {
   it.each([
     ['the API error body', 415, { error: { message: 'Unsupported file type.' } }, 'Unsupported file type.'],
     ['the size limit body', 413, { detail: 'Request body exceeds 50 MB.' }, 'Request body exceeds 50 MB.'],
-    ['a body without a message', 500, {}, 'Upload failed (500)'],
+    ['a body without a message', 500, {}, 'Something went wrong. Please try again.'],
   ])('explains a refused upload from %s', async (_name, status, body, message) => {
     const result = upload();
     xhr.respond(status, JSON.stringify(body));
@@ -173,14 +173,14 @@ describe('uploadDocumentWithProgress', () => {
   it('reports a proxy error page and an unreadable success', async () => {
     const refused = upload();
     xhr.respond(502, '<html>');
-    await expect(refused).rejects.toThrow('Upload failed (502)');
+    await expect(refused).rejects.toThrow('The service cannot be reached.');
     const unreadable = upload();
     xhr.respond(200, '<html>');
     await expect(unreadable).rejects.toThrow('Invalid server response');
   });
 
   it.each([
-    ['error', 'Network error during upload'],
+    ['error', 'The service cannot be reached. Please try again in a few minutes.'],
     ['abort', 'Upload aborted'],
   ])('rejects on %s instead of leaving the upload pending', async (event, message) => {
     const result = upload();

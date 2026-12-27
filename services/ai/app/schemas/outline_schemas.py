@@ -77,27 +77,6 @@ class GenerateOutlineBody(BaseModel):
     confirm_human_overwrite: bool = False
 
 
-class LessonPatch(BaseModel):
-    id: str
-    title: Optional[str] = None
-    description: Optional[str] = None
-    order_index: Optional[int] = None
-    delete: bool = False
-
-
-class ChapterPatch(BaseModel):
-    id: str
-    title: Optional[str] = None
-    description: Optional[str] = None
-    order_index: Optional[int] = None
-    delete: bool = False
-    lessons: List[LessonPatch] = Field(default_factory=list)
-
-
-class PatchOutlineBody(BaseModel):
-    chapters: List[ChapterPatch] = Field(default_factory=list)
-
-
 class OutlineActionBody(BaseModel):
     action: Literal[
         "create_chapter", "create_lesson", "rename_chapter", "rename_lesson",

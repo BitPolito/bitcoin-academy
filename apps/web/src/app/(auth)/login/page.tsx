@@ -14,6 +14,13 @@ interface FormErrors {
   general?: string;
 }
 
+// The address carries a code: anyone can write a link to this page.
+const NOTICES = new Map([
+  ['registered', 'Registration successful. Please log in.'],
+  ['password-changed', 'Password changed. Please sign in.'],
+  ['account-deleted', 'Your account has been deleted.'],
+]);
+
 const inputBase = 'form-input';
 const inputBorder = 'form-input-border';
 const inputBorderErr = 'form-input-border-err';
@@ -22,7 +29,7 @@ const labelClass = 'form-label';
 function LoginForm() {
   const searchParams = useSearchParams();
   const errorParam = searchParams.get('error');
-  const messageParam = searchParams.get('message');
+  const notice = NOTICES.get(searchParams.get('message') ?? '');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -87,9 +94,9 @@ function LoginForm() {
         Sign in
       </h2>
 
-      {messageParam && (
+      {notice && (
         <div className="mb-4 form-alert-info">
-          <p className="text-sm text-blue-800 dark:text-blue-300">{messageParam}</p>
+          <p className="text-sm text-blue-800 dark:text-blue-300">{notice}</p>
         </div>
       )}
 
@@ -165,7 +172,10 @@ function LoginForm() {
             </p>
           )}
           <p className="mt-2 text-right text-[13px]">
-            <Link href="/forgot-password" className="underline">
+            <Link
+              href={withCallback('/forgot-password', searchParams.get('callbackUrl'))}
+              className="underline"
+            >
               Forgot password?
             </Link>
           </p>

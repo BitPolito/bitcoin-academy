@@ -13,7 +13,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.core.redis_client import connect_at_startup
+from app.core.redis_client import connect
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +120,8 @@ class AccountLockoutManager:
     Manager for tracking failed login attempts and account lockouts.
 
     Uses Redis when REDIS_URL is set so that state is shared across multiple
-    workers and survives restarts. Falls back to in-memory when Redis is
-    unavailable (not suitable for multi-worker production).
+    workers and survives restarts, and in-memory without it (not suitable for
+    multi-worker production).
     """
 
     MAX_FAILED_ATTEMPTS = 5
@@ -145,13 +145,9 @@ class AccountLockoutManager:
                 "(not suitable for multi-worker production)"
             )
             return
-        try:
-            self._redis = connect_at_startup(redis_url)
-            logger.info("AccountLockoutManager: Redis backend connected")
-        except Exception as exc:
-            logger.warning(
-                "AccountLockoutManager: Redis unavailable (%s) — falling back to in-memory", exc
-            )
+        # Connects at the first call. While Redis is down the calls raise and the request gets
+        # a 503: with its own memory, each process would have a different answer.
+        self._redis = connect(redis_url)
 
     # ------------------------------------------------------------------
     # Public interface

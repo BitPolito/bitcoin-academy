@@ -3,7 +3,7 @@
 Endpoints:
   POST   /courses/{id}/outline/generate   → enqueue map-reduce job, return run_id
   GET    /courses/{id}/outline            → draft chapters/lessons
-  PATCH  /courses/{id}/outline            → rename / reorder / delete draft items
+  POST   /courses/{id}/outline/actions    → one manual edit
   GET    /generation-runs/{run_id}        → job status + stage
 """
 import json
@@ -35,9 +35,7 @@ from app.schemas.outline_schemas import (
     LessonDraftSchema,
     OutlineActionBody,
     OutlineResponse,
-    PatchOutlineBody,
 )
-from app.repositories import course_repo
 from app.services import course_service, generation_run_service
 
 router = APIRouter(prefix="/api", tags=["Outline"])
@@ -119,7 +117,8 @@ def _outline(course: Course, db: Session) -> OutlineResponse:
         course_id=course.id,
         run_id=_latest_run_id(course.id, db),
         chapters=[_chapter_to_schema(ch, db) for ch in chapters],
-        is_stale=course.outline_stale,
+        # A change during the first generation is noted before there is an outline.
+        is_stale=course.outline_stale and bool(chapters),
         stale_reason=course.outline_stale_reason,
         generation_run=_latest_run(course.id, db),
     )
@@ -252,74 +251,8 @@ def get_outline(
 
 
 # ---------------------------------------------------------------------------
-# PATCH /courses/{course_id}/outline
+# POST /courses/{course_id}/outline/actions
 # ---------------------------------------------------------------------------
-
-@router.patch(
-    "/courses/{course_id}/outline",
-    response_model=OutlineResponse,
-    summary="Update draft outline: rename, reorder, or delete draft chapters/lessons",
-)
-def patch_outline(
-    body: PatchOutlineBody,
-    course_id: str = Path(..., min_length=1, max_length=36),
-    db: Session = Depends(get_db),
-    _current_user: CurrentUser = Depends(require_course_manager),
-):
-    course = course_service.get_course(db, course_id)
-    if course is None:
-        raise NotFoundError("Course", course_id)
-
-    from app.services.outline_edit_service import mark_edited, normalize_chapters, normalize_lessons
-
-    for ch_patch in body.chapters:
-        chapter = (
-            db.query(Chapter)
-            .filter(Chapter.id == ch_patch.id, Chapter.course_id == course_id)
-            .first()
-        )
-        if chapter is None:
-            continue
-
-        if ch_patch.delete:
-            course_repo.delete_chapters_cascade(db, [chapter.id])
-            normalize_chapters(db, course_id)
-            continue
-
-        if ch_patch.title is not None:
-            chapter.title = ch_patch.title
-        if ch_patch.description is not None:
-            chapter.description = ch_patch.description
-        if ch_patch.order_index is not None:
-            chapter.order_index = ch_patch.order_index
-        if ch_patch.model_fields_set - {"id", "lessons"}:
-            mark_edited(chapter)
-
-        for ls_patch in ch_patch.lessons:
-            lesson = (
-                db.query(Lesson)
-                .filter(Lesson.id == ls_patch.id, Lesson.chapter_id == chapter.id)
-                .first()
-            )
-            if lesson is None:
-                continue
-            if ls_patch.delete:
-                course_repo.delete_lessons_cascade(db, [lesson.id])
-                normalize_lessons(db, chapter.id)
-                mark_edited(chapter)
-                continue
-            if ls_patch.title is not None:
-                lesson.title = ls_patch.title
-            if ls_patch.description is not None:
-                lesson.description = ls_patch.description
-            if ls_patch.order_index is not None:
-                lesson.order_index = ls_patch.order_index
-            mark_edited(lesson)
-
-    db.commit()
-
-    return _outline(course, db)
-
 
 @router.post(
     "/courses/{course_id}/outline/actions",

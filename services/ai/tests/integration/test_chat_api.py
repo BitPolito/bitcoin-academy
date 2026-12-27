@@ -18,6 +18,7 @@ import pytest
 from app.api.chat_api import ChatRequest, chat_stream
 from app.core.config import create_access_token
 from app.services import cache_service
+from app.services.chat_service import ChatResult
 from tests.conftest import enrol, make_course_with_lessons, make_user
 from tests.unit.test_streaming_dispatch import _FakeStreamContext, _sse
 from tests.unit.test_token_blacklist import FakeRedis
@@ -83,6 +84,17 @@ def test_chat_rejects_empty_bearer(client, db):
 # ---------------------------------------------------------------------------
 # Request validation
 # ---------------------------------------------------------------------------
+
+@pytest.mark.integration
+def test_chat_accepts_a_course_term(client, db):
+    user = make_user(db)
+    course, _ = make_course_with_lessons(db)
+    enrol(db, user, course)
+    with patch("app.services.chat_service.answer", new_callable=AsyncMock,
+               return_value=ChatResult(answer="An unspent output.", citations=[], retrieval_used=True)):
+        resp = client.post(f"/api/courses/{course.id}/chat", json={"message": "UTXO"}, headers=_auth(user.id))
+    assert resp.status_code == 200
+
 
 @pytest.mark.integration
 def test_chat_rejects_empty_message(client, db):

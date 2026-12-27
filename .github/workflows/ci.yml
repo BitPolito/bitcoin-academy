@@ -215,6 +215,9 @@ jobs:
       - name: Validate compose configuration (development merge)
         run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml config --quiet
 
+      - name: Validate compose configuration (GPU server)
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.gpu.yml config --quiet
+
       - name: Check the routes of the reverse proxy
         run: infra/test-caddy.sh
 
@@ -229,6 +232,10 @@ jobs:
 
       - name: Build QVAC service image
         run: docker build -t bitcoin-academy-qvac:ci ./workers/qvac-service
+
+      # No GPU here: the build only checks that the CUDA module finds its libraries.
+      - name: Build QVAC service image (GPU target)
+        run: docker build --target gpu -t bitcoin-academy-qvac:ci-gpu ./workers/qvac-service
 
       - name: Smoke test QVAC container
         # /health answers 503 until the models are loaded, so this also waits

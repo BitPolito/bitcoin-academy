@@ -227,7 +227,7 @@ async def answer(
          "page": c.page, "slide": c.slide, "section": c.section, "doc_id": c.doc_id}
         for c in citations
     ]
-    if not history:
+    if citations and not history:
         set_cached(cache_key, course_id, {
             "answer": answer_text,
             "citations": citations_json,
@@ -361,7 +361,7 @@ async def stream_answer(
             accumulated.clear()  # a failure is not an answer to keep
 
     full_answer = "".join(accumulated)
-    if full_answer and not history:
+    if full_answer and citations and not history:
         set_cached(cache_key, course_id, {
             "answer": full_answer,
             "citations": citations_json,

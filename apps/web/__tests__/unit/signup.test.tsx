@@ -261,7 +261,7 @@ describe('SignupPage', () => {
       await signUpFrom('/join/abc');
       await waitFor(() =>
         expect(mockRouter.push).toHaveBeenCalledWith(
-          expect.stringMatching(/^\/login\?message=.*&callbackUrl=%2Fjoin%2Fabc$/)
+          '/login?message=registered&callbackUrl=%2Fjoin%2Fabc'
         )
       );
     });
@@ -327,7 +327,11 @@ describe('SignupPage', () => {
         Page = require('../../src/app/(auth)/signup/page').default;
       });
       process.env = originalEnv;
-      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 409, json: async () => ({}) });
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: false,
+        status: 409,
+        json: async () => ({}),
+      });
 
       render(<Page />);
       await userEvent.type(screen.getByLabelText(/email/i), 'test@example.com');
@@ -344,15 +348,29 @@ describe('SignupPage', () => {
     });
 
     it('asks to wait after too many requests', async () => {
-      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 429, json: async () => ({}) });
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: false,
+        status: 429,
+        json: async () => ({}),
+      });
       render(<SignupPage />);
       await userEvent.type(screen.getByLabelText(/email address/i), 'test@example.com');
       await userEvent.type(screen.getByLabelText(/^password$/i), 'SecurePass123!');
       await userEvent.type(screen.getByLabelText(/confirm password/i), 'SecurePass123!');
       await userEvent.click(screen.getByRole('button', { name: /create account/i }));
       expect(
-        await screen.findByText('Too many requests. Try again in a few seconds.')
+        await screen.findByText('Too many requests. Please try again in a few seconds.')
       ).toBeInTheDocument();
+    });
+
+    it('says that the server cannot be reached', async () => {
+      (global.fetch as jest.Mock).mockRejectedValue(new TypeError('Failed to fetch'));
+      render(<SignupPage />);
+      await userEvent.type(screen.getByLabelText(/email address/i), 'test@example.com');
+      await userEvent.type(screen.getByLabelText(/^password$/i), 'SecurePass123!');
+      await userEvent.type(screen.getByLabelText(/confirm password/i), 'SecurePass123!');
+      await userEvent.click(screen.getByRole('button', { name: /create account/i }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('The service cannot be reached.');
     });
 
     it('shows error when email already exists (409)', async () => {

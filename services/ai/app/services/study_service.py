@@ -234,6 +234,7 @@ class SourceChunk:
     section: str = ""
     doc_id: str = ""
     chunk_id: str = ""
+    chunk_type: str = ""
 
 
 @dataclass
@@ -310,6 +311,27 @@ class _CitationRenumberer:
         return f"[ref_{number}]"
 
 
+def _source_chunk_from_evidence(c: EvidenceChunk) -> SourceChunk:
+    """Build the public SourceChunk from an internal EvidenceChunk.
+
+    Carries chunk_id/chunk_type through to the API response (and, via
+    study_session_service, into persisted citations — issue #136) so a
+    citation can still be resolved back to its exact source chunk, not just
+    its document/page/slide.
+    """
+    return SourceChunk(
+        snippet=c.text,
+        score=c.score,
+        label=c.anchor.doc_name,
+        page=c.anchor.page or 0,
+        slide=c.anchor.slide or 0,
+        section=c.anchor.section or "",
+        doc_id=c.anchor.doc_id,
+        chunk_id=c.chunk_id,
+        chunk_type=c.anchor.chunk_type,
+    )
+
+
 def _cited_sources(
     pack: EvidencePack,
     cited_indices: list[int],
@@ -330,19 +352,7 @@ def _cited_sources(
         chunks = pack.chunks
     else:
         chunks = []
-    return [
-        SourceChunk(
-            snippet=c.text,
-            score=c.score,
-            label=c.anchor.doc_name,
-            page=c.anchor.page or 0,
-            slide=c.anchor.slide or 0,
-            section=c.anchor.section or "",
-            doc_id=c.anchor.doc_id,
-            chunk_id=c.chunk_id,
-        )
-        for c in chunks
-    ]
+    return [_source_chunk_from_evidence(c) for c in chunks]
 
 
 def _parse_citations(
@@ -641,19 +651,7 @@ async def _route(
     # Step 2 — skip generation when the action doesn't need it, OR when rag_only is active.
     # rag_only lets callers force raw-retrieval mode for every action (e.g. no LLM key configured).
     if not meta.generation_required or rag_only:
-        all_sources: List[SourceChunk] = [
-            SourceChunk(
-                snippet=c.text,
-                score=c.score,
-                label=c.anchor.doc_name,
-                page=c.anchor.page or 0,
-                slide=c.anchor.slide or 0,
-                section=c.anchor.section or "",
-                doc_id=c.anchor.doc_id,
-                chunk_id=c.chunk_id,
-            )
-            for c in pack.chunks
-        ]
+        all_sources: List[SourceChunk] = [_source_chunk_from_evidence(c) for c in pack.chunks]
         answer = pack.context_block() or raw_answer or _NO_EVIDENCE_ANSWER
         return DispatchResult(
             answer=answer,
@@ -681,12 +679,15 @@ async def dispatch(
     course_id: str,
     action: StudyAction,
     rag_only: bool = False,
+    use_cache: bool = True,
 ) -> DispatchResult:
     """Route a student query through retrieval and optional generation.
 
     Emits a single structured JSON log line at INFO level on every call,
     including when an exception is raised.  The request_id is not exposed
     in the HTTP response — it lives only in the log.
+
+    A cache hit carries no evidence_pack: pass use_cache=False to always get one.
     """
     if len(question.strip()) < MIN_STUDY_QUERY_LENGTH:
         raise ValueError(
@@ -715,7 +716,7 @@ async def dispatch(
         # Skip cache when rag_only changes the output format.
         from app.services.cache_service import answer_key, get_cached, set_cached  # noqa: PLC0415
         cache_key = answer_key(question, course_id, action.value + (":rag_only" if rag_only else ""))
-        cached = get_cached(cache_key, course_id)
+        cached = get_cached(cache_key, course_id) if use_cache else None
         if cached is not None:
             return DispatchResult(
                 answer=cached["answer"],
@@ -731,11 +732,12 @@ async def dispatch(
         if not result.retrieval_used and STUDY_ACTION_REGISTRY[action].retrieval_required:
             return result
 
-        set_cached(cache_key, course_id, {
-            "answer": result.answer,
-            "citations": [dataclasses.asdict(c) for c in result.citations],
-            "retrieval_used": result.retrieval_used,
-        })
+        if use_cache:
+            set_cached(cache_key, course_id, {
+                "answer": result.answer,
+                "citations": [dataclasses.asdict(c) for c in result.citations],
+                "retrieval_used": result.retrieval_used,
+            })
         return result
     except Exception as exc:
         trace.error = str(exc)
@@ -797,16 +799,7 @@ async def stream_dispatch(
     # Build citations list for the sentinel payload
     def _make_sources(chunks: list[EvidenceChunk]) -> List[SourceChunk]:
         return [
-            SourceChunk(
-                snippet=c.text,
-                score=c.score,
-                label=c.anchor.doc_name,
-                page=c.anchor.page or 0,
-                slide=c.anchor.slide or 0,
-                section=c.anchor.section or "",
-                doc_id=c.anchor.doc_id,
-                chunk_id=c.chunk_id,
-            )
+            _source_chunk_from_evidence(c)
             for c in chunks
         ]
 

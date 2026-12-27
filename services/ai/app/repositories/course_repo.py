@@ -214,6 +214,8 @@ def delete_course_cascade(db: Session, course_id: str) -> Optional[Dict[str, int
         Question,
         Quiz,
         QuizAttempt,
+        StudySession,
+        StudyTurn,
         UserChapterProgress,
         UserCourseProgress,
         UserLessonProgress,
@@ -295,6 +297,11 @@ def delete_course_cascade(db: Session, course_id: str) -> Optional[Dict[str, int
     )
     counts["enrolments"] = (
         db.query(Enrolment).filter(Enrolment.course_id == course_id).delete(synchronize_session=False)
+    )
+    sessions = db.query(StudySession.id).filter(StudySession.course_id == course_id)
+    db.query(StudyTurn).filter(StudyTurn.session_id.in_(sessions)).delete(synchronize_session=False)
+    counts["study_sessions"] = (
+        db.query(StudySession).filter(StudySession.course_id == course_id).delete(synchronize_session=False)
     )
     counts["generation_runs"] = (
         db.query(GenerationRun).filter(GenerationRun.course_id == course_id).delete(synchronize_session=False)

@@ -46,7 +46,6 @@ _ENDPOINTS = {
     ("DELETE", "/api/documents/{document_id}"): ({}, 200),
     ("POST", "/api/courses/{course_id}/outline/generate"): ({"json": {}}, 202),
     ("GET", "/api/courses/{course_id}/outline"): ({}, 200),
-    ("PATCH", "/api/courses/{course_id}/outline"): ({"json": {"chapters": []}}, 200),
     ("POST", "/api/courses/{course_id}/outline/actions"): (
         {"json": {"action": "create_chapter", "title": "New"}}, 200),
     ("POST", "/api/courses/{course_id}/content/generate"): ({"json": {}}, 202),
@@ -194,12 +193,6 @@ def test_ids_from_another_course_are_rejected(client, db, seed):
          "target_chapter_id": foreign.chapter_id},
     ):
         assert post("/outline/actions", action) == 404, action
-
-    patch = {"chapters": [
-        {"id": foreign.chapter_id, "delete": True},
-        {"id": ids.chapter_id, "lessons": [{"id": foreign.lesson_id, "delete": True}]},
-    ]}
-    assert client.patch(f"{base}/outline", json=patch, headers=headers).status_code == 200
 
     db.expire_all()
     assert db.get(Chapter, foreign.chapter_id).title == "Test Chapter"

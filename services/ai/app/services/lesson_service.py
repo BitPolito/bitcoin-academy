@@ -32,9 +32,14 @@ from app.db.models import (
     QuizScope,
 )
 from app.services import quiz_generation
-from app.services.generation_run_service import ends_run, failure_message
+from app.services.generation_run_service import ends_run, failure_message, now_iso
 from app.services.generation_run_service import update_run as _update_run
-from app.services.outline_staleness_service import accept_item, clear_resolved, source_snapshot
+from app.services.outline_staleness_service import (
+    accept_item,
+    clear_resolved,
+    documents_in_progress,
+    source_snapshot,
+)
 from app.services.qvac_structured import (
     LlmDisabledError,
     StructuredGenerationError,
@@ -315,7 +320,10 @@ async def process_lesson(lesson_id: str, db: Session, replace_edited: bool = Fal
         return "skipped"
 
     # ---- Load context ----
+    since = now_iso()
+    in_progress = documents_in_progress(db, lesson.chapter.course_id)
     used_ids, context_items = _load_context(lesson, db)
+    read_ids = {source["document_id"] for source in source_snapshot(db, used_ids)}
     if not context_items:
         logger.warning("lesson %s: no source refs — marking needs_review", lesson_id)
         lesson.status = "needs_review"
@@ -397,7 +405,11 @@ async def process_lesson(lesson_id: str, db: Session, replace_edited: bool = Fal
     lesson.content_hash = current_hash
     lesson.status = final_status
     lesson.source_snapshot_json = json.dumps(source_snapshot(db, used_ids))
-    if lesson.is_stale:
+    # A source that changed after it was read, or was about to, still asks for a review.
+    # The change comes from another session, so read the mark again.
+    db.flush()
+    db.refresh(lesson, ["is_stale", "stale_at"])
+    if lesson.is_stale and (lesson.stale_at or "") < since and read_ids.isdisjoint(in_progress):
         accept_item(lesson)
         clear_resolved(db, lesson.chapter.course_id)
     db.commit()
