@@ -244,6 +244,7 @@ these in `infra/.env`.
 | `RAG_SEMANTIC_CACHE` | `true` | Reuse the stored answer when the same question is asked again (requires Redis) |
 | `RAG_CACHE_TTL_SECONDS` | `86400` | Cache entry lifetime (24 h) |
 | `USE_DOCLING` | `false` | Use Docling for PDF parsing instead of pymupdf4llm |
+| `QUIZ_PASSING_SCORE` | `70` | Score, in percent, to pass the quizzes and chapter tests generated from now on |
 
 Full list: [`services/ai/.env.example`](services/ai/.env.example).
 

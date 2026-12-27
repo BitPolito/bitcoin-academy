@@ -34,6 +34,7 @@ from app.db.session import get_db
 from app.core.config import TokenPayload
 from app.middleware.auth import CurrentUser, get_current_user
 from app.middleware.course_access import can_manage_course, require_course_reader
+from app.schemas.study_schemas import MIN_STUDY_QUERY_LENGTH
 from app.services import quiz_generation
 
 router = APIRouter(prefix="/api", tags=["Quizzes"])
@@ -44,7 +45,9 @@ router = APIRouter(prefix="/api", tags=["Quizzes"])
 # ---------------------------------------------------------------------------
 
 class GenerateQuizRequest(BaseModel):
-    query: str = Field(..., min_length=5, max_length=500, description="Topic to quiz on")
+    query: str = Field(
+        ..., min_length=MIN_STUDY_QUERY_LENGTH, max_length=500, description="Topic to quiz on"
+    )
 
 
 class QuizSummary(BaseModel):

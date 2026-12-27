@@ -12,6 +12,7 @@ from app.api.study_api import searchable_course
 from app.core.disconnect import until_disconnect
 from app.core.rate_limit import limiter
 from app.middleware.auth import CurrentUser, get_current_user
+from app.schemas.study_schemas import MIN_STUDY_QUERY_LENGTH
 from app.services import chat_service
 
 logger = logging.getLogger(__name__)
@@ -33,9 +34,9 @@ class HistoryEntry(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(
         ...,
-        min_length=5,
+        min_length=MIN_STUDY_QUERY_LENGTH,
         max_length=2000,
-        description="Student question (min 5 characters)",
+        description=f"Student question (min {MIN_STUDY_QUERY_LENGTH} characters)",
     )
     history: List[HistoryEntry] = Field(
         default_factory=list,

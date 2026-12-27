@@ -21,21 +21,24 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     Chapter,
     ChunkParent,
-    Course,
     CourseDocument,
     DocumentStatus,
     GenerationRun,
     GenerationRunStatus,
     Lesson,
 )
-from app.services.generation_run_service import ends_run, failure_message
+from app.services.generation_run_service import ends_run, failure_message, now_iso
 from app.services.generation_run_service import update_run as _update_run
 from app.services.qvac_structured import (
     LlmDisabledError,
     StructuredGenerationError,
     generate_json,
 )
-from app.services.outline_staleness_service import source_snapshot
+from app.services.outline_staleness_service import (
+    clear_after_run,
+    documents_in_progress,
+    source_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +325,8 @@ def _persist_outline(
     outline: Dict[str, Any],
     candidates: List[Dict[str, Any]],
     db: Session,
+    read_ids: set[str],
+    since: str,
 ) -> None:
     """Delete existing draft chapters for this course, write new draft outline."""
     # Remove previous draft output (published chapters are untouched)
@@ -373,12 +378,7 @@ def _persist_outline(
             )
             db.add(lesson)
 
-    course = db.query(Course).filter(Course.id == course_id).first()
-    if course is not None:
-        course.outline_stale = False
-        course.outline_stale_reason = None
-        course.outline_stale_at = None
-
+    clear_after_run(db, course_id, read_ids, since)
     db.commit()
 
 
@@ -416,7 +416,9 @@ async def generate_outline(
 
     # ---- MAP ----
     all_candidates: List[Dict[str, Any]] = []
+    since = now_iso()
     docs = db.query(CourseDocument).filter(CourseDocument.id.in_(doc_ids)).all()
+    read_ids = set(doc_ids) - documents_in_progress(db, course_id)
 
     for doc_idx, doc in enumerate(docs):
         stage = f"map_{doc_idx + 1}/{len(docs)}"
@@ -506,7 +508,7 @@ async def generate_outline(
     # ---- PERSIST ----
     _update_run(run, db, GenerationRunStatus.RUNNING, "persist")
     try:
-        _persist_outline(course_id, outline, candidates, db)
+        _persist_outline(course_id, outline, candidates, db, read_ids, since)
     except Exception as exc:
         logger.exception("outline persist: DB write failed")
         _update_run(run, db, GenerationRunStatus.ERROR, error=failure_message(exc))

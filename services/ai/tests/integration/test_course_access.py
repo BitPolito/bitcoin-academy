@@ -122,7 +122,6 @@ MANAGED = [
     ("GET", "/api/lessons/{lesson_id}/content"),
     ("PATCH", "/api/courses/{course_id}"),
     ("PATCH", "/api/courses/{course_id}/enrolment"),
-    ("PATCH", "/api/courses/{course_id}/outline"),
     ("PATCH", "/api/lessons/{lesson_id}"),
     ("POST", "/api/chapters/{chapter_id}/test/generate"),
     ("POST", "/api/courses/{course_id}/content/generate"),

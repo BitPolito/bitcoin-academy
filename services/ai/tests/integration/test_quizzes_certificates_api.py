@@ -158,11 +158,12 @@ class TestGenerateQuiz:
 
             resp = client.post(
                 f"/api/courses/{course.id}/quizzes/generate",
-                json={"query": "Something totally uncovered"},
+                json={"query": "PoW"},
                 headers=_auth(user.id),
             )
 
         assert resp.status_code == 422
+        mock_dispatch.assert_awaited_once()  # the short topic itself is accepted
 
 
 class TestListQuizzes:

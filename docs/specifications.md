@@ -591,7 +591,7 @@ The system must let students take quizzes and chapter tests, and must record att
 **Implementation.** Generated quizzes, questions, options, attempts and per-answer
 records are persisted. Student-facing quiz responses omit correct-answer flags;
 submission returns the score, passing result and corrections. Chapter tests have
-a learner submission page. The passing threshold comes from the quiz configuration.
+a learner submission page. The passing threshold comes from `QUIZ_PASSING_SCORE`.
 
 Course-filtered attempt history includes course quizzes, lesson quizzes through
 their chapter, and chapter tests through their chapter. It remains restricted to
@@ -736,6 +736,10 @@ human-edited content requires explicit overwrite confirmation. Edits made while 
 in progress are kept, and a run that fails leaves the existing outline unchanged. A lesson that the model bases on no
 existing topic is left out. Stale lessons block publication,
 and student-facing lesson lists expose published content only.
+
+A generation clears the mark only when it read the present material. When a document is uploaded,
+deleted or processed again during the run, the outline, or the lesson that uses it, still asks for a
+review.
 
 A course has one generation run at a time: a second request is refused until the first run ends.
 The review page follows a run in progress also when it opens or reloads: it shows the progress, keeps
