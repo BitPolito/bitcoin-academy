@@ -478,9 +478,7 @@ next to it open the account page, where users change their password or delete th
   account has it, an email brings a link that works once and for 30 minutes. The answer is the same
   without an account, and an address gets at most 3 emails in 30 minutes. Setting the new password ends
   every session and the lockout. Without the SMTP settings the form says that recovery is not
-  available, and there is no other way to set a forgotten password. After the change, the sign-in
-  leads to the page the visitor had asked for, such as an invitation, if the link is opened in the
-  same browser.
+  available, and there is no other way to set a forgotten password.
 - **Delete the account.** It needs the password and cannot be undone. Quiz attempts, progress,
   badges, enrolments and certificates are deleted, so the codes of those certificates stop being valid. The
   courses the user created stay online without an owner: only instructors and admins can manage

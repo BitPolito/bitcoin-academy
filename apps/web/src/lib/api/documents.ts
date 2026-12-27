@@ -1,11 +1,4 @@
-import {
-  apiFetch,
-  ApiError,
-  authorizedFetch,
-  errorMessageFromBody,
-  messageForStatus,
-  withRenewal,
-} from '@/lib/api';
+import { apiFetch, ApiError, authorizedFetch, errorMessageFromBody, withRenewal } from '@/lib/api';
 
 const _API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ||
@@ -143,7 +136,7 @@ export async function uploadDocumentWithProgress(
         if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
       });
       xhr.addEventListener('load', () => resolve(xhr));
-      xhr.addEventListener('error', () => reject(new ApiError(0, messageForStatus(0))));
+      xhr.addEventListener('error', () => reject(new Error('Network error during upload')));
       xhr.addEventListener('abort', () => reject(new Error('Upload aborted')));
 
       xhr.send(formData);
@@ -157,7 +150,7 @@ export async function uploadDocumentWithProgress(
       throw new Error('Invalid server response');
     }
   }
-  let message = messageForStatus(status);
+  let message = `Upload failed (${status})`;
   try {
     message = errorMessageFromBody(JSON.parse(responseText)) ?? message;
   } catch {

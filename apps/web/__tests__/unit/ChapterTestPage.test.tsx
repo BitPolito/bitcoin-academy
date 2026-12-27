@@ -88,16 +88,6 @@ describe('chapter test page', () => {
     renderPage();
 
     expect(await screen.findByText('No chapter test available yet.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-  });
-
-  it('says why the test could not be loaded, and tries again', async () => {
-    getTest.mockResolvedValueOnce(reply(503, {}));
-    renderPage();
-
-    expect(await screen.findByText(/could not be loaded. The service cannot be reached/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByRole('button', { name: 'Submit answers' })).toBeInTheDocument();
   });
 
   it('offers the way back to study when the test cannot be loaded', async () => {

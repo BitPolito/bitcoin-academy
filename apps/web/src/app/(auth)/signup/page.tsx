@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn } from 'next-auth/react';
 import { FormEvent, Suspense, useState } from 'react';
 
-import { apiFetch, ApiError } from '@/lib/api';
+import { API_BASE_URL } from '@/lib/api';
 import { localPath, withCallback } from '@/lib/auth/callback';
 import { openPage } from '@/lib/openPage';
 
@@ -77,10 +77,31 @@ function SignupForm() {
     setIsLoading(true);
     const callbackUrl = localPath(requestedPage);
     try {
-      await apiFetch('/auth/register', {
+      const registerResponse = await fetch(`${API_BASE_URL}/auth/register`, {
         method: 'POST',
-        body: { email, password, display_name: displayName || null },
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, display_name: displayName || null }),
       });
+
+      if (!registerResponse.ok) {
+        const error = await registerResponse.json();
+
+        // FastAPI validation errors (422) return detail as an array of objects
+        const detail = Array.isArray(error.detail)
+          ? error.detail.map((e: { msg: string }) => e.msg).join('. ')
+          : (error.detail as string | undefined);
+
+        if (registerResponse.status === 429) {
+          setErrors({ general: 'Too many requests. Try again in a few seconds.' });
+        } else if (registerResponse.status === 409) {
+          setErrors({ email: 'A user with this email already exists' });
+        } else if (registerResponse.status === 400 || registerResponse.status === 422) {
+          setErrors({ general: detail || 'Invalid input data' });
+        } else {
+          setErrors({ general: detail || 'Registration failed' });
+        }
+        return;
+      }
 
       const result = await signIn('credentials', {
         email,
@@ -94,17 +115,8 @@ function SignupForm() {
       } else if (result?.ok) {
         openPage(callbackUrl);
       }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setErrors({ email: 'A user with this email already exists' });
-      } else {
-        setErrors({
-          general:
-            err instanceof ApiError
-              ? err.message
-              : 'An unexpected error occurred. Please try again.',
-        });
-      }
+    } catch {
+      setErrors({ general: 'An unexpected error occurred. Please try again.' });
     } finally {
       setIsLoading(false);
     }

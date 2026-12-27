@@ -8,7 +8,6 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { useToast } from '@/components/ui/Toast';
 import { ApiError } from '@/lib/api';
 import { getCourse, type Course } from '@/lib/services/courses';
-import { COURSE_NOT_FOUND } from '@/lib/services/enrolment';
 import { canEditCourse } from '@/lib/auth/roles';
 import { generateChapterTest } from '@/lib/services/chapterTests';
 import {
@@ -143,8 +142,6 @@ export default function CourseReviewPage() {
   const [course, setCourse] = useState<Course | null>(null);
   const [outline, setOutline] = useState<OutlineResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
   const [lesson, setLesson] = useState<LessonContent | null>(null);
   const [lessonLoading, setLessonLoading] = useState(false);
@@ -203,9 +200,7 @@ export default function CourseReviewPage() {
         const c = await getCourse(courseId, accessToken);
         if (canEditCourse(c, session?.user)) setOutline(await getOutline(courseId, accessToken));
         setCourse(c);
-      } catch (err) {
-        const isMissing = err instanceof ApiError && err.status === 404;
-        setLoadError(isMissing ? null : err instanceof Error ? err.message : 'Please try again.');
+      } catch {
         showToast('Could not load course.', 'err');
       } finally {
         setLoading(false);
@@ -214,7 +209,7 @@ export default function CourseReviewPage() {
     // Wait for the session: without a token the request can only fail with 401.
     if (courseId && accessToken) load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [courseId, accessToken, attempt]);
+  }, [courseId, accessToken]);
 
   async function loadLesson(lessonId: string, { keepText = false } = {}) {
     const load = ++lastLoad.current;
@@ -375,20 +370,7 @@ export default function CourseReviewPage() {
           className="b-hard rounded-lg p-6 text-center"
           style={{ borderColor: 'var(--color-err)', color: 'var(--color-err)' }}
         >
-          <p className="text-sm">
-            {loadError ? `This course could not be loaded. ${loadError}` : COURSE_NOT_FOUND}
-          </p>
-          {loadError && (
-            <button
-              onClick={() => {
-                setLoading(true);
-                setAttempt((n) => n + 1);
-              }}
-              className="mt-3 text-sm font-medium underline"
-            >
-              Retry
-            </button>
-          )}
+          <p className="text-sm">Course not found</p>
         </div>
       </main>
     );

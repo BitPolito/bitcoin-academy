@@ -359,18 +359,8 @@ describe('SignupPage', () => {
       await userEvent.type(screen.getByLabelText(/confirm password/i), 'SecurePass123!');
       await userEvent.click(screen.getByRole('button', { name: /create account/i }));
       expect(
-        await screen.findByText('Too many requests. Please try again in a few seconds.')
+        await screen.findByText('Too many requests. Try again in a few seconds.')
       ).toBeInTheDocument();
-    });
-
-    it('says that the server cannot be reached', async () => {
-      (global.fetch as jest.Mock).mockRejectedValue(new TypeError('Failed to fetch'));
-      render(<SignupPage />);
-      await userEvent.type(screen.getByLabelText(/email address/i), 'test@example.com');
-      await userEvent.type(screen.getByLabelText(/^password$/i), 'SecurePass123!');
-      await userEvent.type(screen.getByLabelText(/confirm password/i), 'SecurePass123!');
-      await userEvent.click(screen.getByRole('button', { name: /create account/i }));
-      expect(await screen.findByRole('alert')).toHaveTextContent('The service cannot be reached.');
     });
 
     it('shows error when email already exists (409)', async () => {

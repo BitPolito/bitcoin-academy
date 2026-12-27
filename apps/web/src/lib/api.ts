@@ -49,13 +49,12 @@ export function errorMessageFromBody(body: unknown): string | null {
   return null;
 }
 
-/**
- * For an answer without a message: 502, 503 and 504 come from the proxy when the API is down,
- * 0 means no answer at all.
- */
-export function messageForStatus(status: number): string {
-  return [0, 502, 503, 504].includes(status)
-    ? 'The service cannot be reached. Please try again in a few minutes.'
+const UNREACHABLE = 'The service cannot be reached. Please try again in a few minutes.';
+
+/** For an answer without a message: 502, 503 and 504 come from the proxy when the API is down. */
+function messageForStatus(status: number): string {
+  return [502, 503, 504].includes(status)
+    ? UNREACHABLE
     : 'Something went wrong. Please try again.';
 }
 
@@ -126,7 +125,7 @@ export function authorizedFetch(
       token ? { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } } : init
     ).catch((err) => {
       // The browser reports a failed connection as a TypeError, with a text of its own.
-      throw err instanceof TypeError ? new ApiError(0, messageForStatus(0)) : err;
+      throw err instanceof TypeError ? new Error(UNREACHABLE) : err;
     })
   );
 }

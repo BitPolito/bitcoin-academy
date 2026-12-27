@@ -7,37 +7,42 @@ interface ActionDef {
   label: string;
   sub: string;
   glyph: string;
+  shortcut: string;
 }
 
 const ACTIONS: ActionDef[] = [
-  { id: 'explain', label: 'Explain', sub: 'Step-by-step derivation', glyph: 'Σ' },
+  { id: 'explain', label: 'Explain', sub: 'Step-by-step derivation', glyph: 'Σ', shortcut: 'E' },
   {
     id: 'summarize',
     label: 'Summarize',
     sub: 'Compressed, source-anchored',
     glyph: '≡',
+    shortcut: 'S',
   },
-  { id: 'retrieve', label: 'Retrieve', sub: 'Top-k from evidence pack', glyph: '⌖' },
+  { id: 'retrieve', label: 'Retrieve', sub: 'Top-k from evidence pack', glyph: '⌖', shortcut: 'R' },
   {
     id: 'open_questions',
     label: 'Questions',
     sub: 'Conceptual prompts for depth',
     glyph: '?',
+    shortcut: 'O',
   },
-  { id: 'quiz', label: 'Quiz', sub: 'Multiple-choice with rationale', glyph: '▢' },
+  { id: 'quiz', label: 'Quiz', sub: 'Multiple-choice with rationale', glyph: '▢', shortcut: 'Q' },
   {
     id: 'oral',
     label: 'Oral Exam',
     sub: 'Adversarial, edge-case driven',
     glyph: '◉',
+    shortcut: 'L',
   },
   {
     id: 'derive',
     label: 'Derive',
     sub: 'Proof scaffolding from sources',
     glyph: '∂',
+    shortcut: 'D',
   },
-  { id: 'compare', label: 'Compare', sub: 'Reconcile across sources', glyph: '⇌' },
+  { id: 'compare', label: 'Compare', sub: 'Reconcile across sources', glyph: '⇌', shortcut: 'C' },
 ];
 
 interface StudyActionBarProps {
@@ -66,6 +71,9 @@ export function StudyActionBar({
       <div className="hidden lg:flex items-end justify-between b-thin-b pb-1.5 mb-3">
         <span className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
           Study action
+        </span>
+        <span className="font-mono text-[10px] tracking-[0.18em] uppercase opacity-60">
+          ⌘E/S/R/O/Q/L/D/C
         </span>
       </div>
       <div className="grid grid-cols-4 gap-2">
@@ -109,6 +117,9 @@ export function StudyActionBar({
                   <span className="hidden lg:inline mono text-base leading-none w-5 flex-shrink-0">{a.glyph}</span>
                 )}
                 <span className="text-[12px] font-medium leading-tight truncate">{a.label}</span>
+                <span className="hidden lg:inline ml-auto mono text-[9px] opacity-60 flex-shrink-0">
+                  ⌘{a.shortcut}
+                </span>
               </div>
               <div className="hidden lg:block font-mono text-[10px] opacity-70 mt-1.5 leading-snug">
                 {a.sub}
