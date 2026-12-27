@@ -116,7 +116,7 @@ STUDY_ACTION_REGISTRY: Dict[StudyAction, ActionMeta] = {
 # API DTOs
 # ---------------------------------------------------------------------------
 
-# Study actions take a topic as well as a question, and course terms such as
+# Also for the chat and for quizzes on a topic: the page has one box for all. Course terms such as
 # "PoW" or "UTXO" are valid topics.
 MIN_STUDY_QUERY_LENGTH = 3
 
