@@ -35,6 +35,8 @@ from app.db.models import (
     QuizAttempt,
     QuizScope,
     Section,
+    StudySession,
+    StudyTurn,
     User,
     UserChapterProgress,
     UserCourseProgress,
@@ -123,6 +125,16 @@ def _full_course(db):
     )
     db.add(run)
 
+    study = StudySession(
+        user_id=user.id, course_id=course.id,
+        started_at="2026-01-01T00:00:00Z", last_active_at="2026-01-01T00:00:00Z",
+    )
+    db.add(study)
+    db.flush()
+    db.add(StudyTurn(
+        session_id=study.id, action="explain", query="q", answer="a", created_at="2026-01-01T00:00:00Z",
+    ))
+
     db.add(UserCourseProgress(user_id=user.id, course_id=course.id, percent=100))
     db.add(UserLessonProgress(user_id=user.id, lesson_id=lesson.id, status="completed"))
     db.add(UserChapterProgress(user_id=user.id, chapter_id=chapter.id))
@@ -159,6 +171,8 @@ def test_delete_course_removes_all_child_rows(mock_qvac, tmp_path):
     assert counts is not None
     assert counts["documents"] == 1
     assert counts["certificates_revoked"] == 1
+    assert counts["study_sessions"] == 1
+    assert db.query(StudyTurn).count() == 0
 
     assert db.query(CourseDocument).filter(CourseDocument.id == ids["doc"]).first() is None
     assert db.query(ChunkParent).filter(ChunkParent.id == ids["chunk"]).first() is None

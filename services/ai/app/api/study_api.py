@@ -2,16 +2,17 @@
 import asyncio
 import json
 import logging
-from typing import List
+from typing import List, Optional, Sequence
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.core.config import TokenPayload
 from app.core.disconnect import until_disconnect
 from app.core.errors import ExternalServiceError
 from app.core.rate_limit import limiter
-from app.db.session import get_db
+from app.db.session import get_db, get_db_context
 from app.middleware.auth import CurrentUser, get_current_user
 from app.middleware.course_access import require_course_reader
 from app.schemas.study_schemas import (
@@ -22,7 +23,9 @@ from app.schemas.study_schemas import (
     StudyDispatchRequest,
     StudyDispatchResponse,
 )
-from app.services import study_service
+from app.schemas.study_session_schemas import TurnCitationOut
+from app.services import study_service, study_session_service
+from app.services.study_service import SourceChunk
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +34,74 @@ router = APIRouter(prefix="/api", tags=["Study"])
 # Keepalive interval for SSE streams: emit a comment line if no token arrives within
 # this many seconds. Prevents nginx/CloudFlare from closing idle connections (default 60 s).
 _SSE_KEEPALIVE_INTERVAL = 15.0
+
+# Mirrors study_service's private _CITATIONS_SENTINEL — duplicated rather than
+# imported, same as tests/unit/test_streaming_dispatch.py does, since the two
+# modules intentionally don't share private constants across the service boundary.
+_CITATIONS_SENTINEL = "\x00CITATIONS\x00"
+
+
+def _citation_out(c: SourceChunk) -> CitationOut:
+    return CitationOut(
+        snippet=c.snippet,
+        score=c.score,
+        label=c.label,
+        page=c.page,
+        slide=c.slide,
+        section=c.section,
+        doc_id=c.doc_id,
+        chunk_id=c.chunk_id,
+        chunk_type=c.chunk_type,
+    )
+
+
+def _persist_turn(
+    user_id: str,
+    course_id: str,
+    session_id: str,
+    action: str,
+    query: str,
+    answer: str,
+    citations: Sequence[SourceChunk],
+    duration_ms: Optional[float] = None,
+) -> Optional[str]:
+    """Append a turn to *session_id* if the caller passed one and owns it.
+
+    Best-effort: a missing/foreign session_id is not an error for the study
+    action itself (see StudyDispatchRequest.session_id), so any persistence
+    failure here is logged and swallowed rather than propagated.
+    """
+    try:
+        with get_db_context() as db:
+            session_detail = study_session_service.get_session(db, user_id, session_id)
+            if session_detail is None or session_detail.course_id != course_id:
+                return None
+            turn = study_session_service.append_turn(
+                db,
+                user_id,
+                session_id,
+                action=action,
+                query=query,
+                answer=answer,
+                citations=[
+                    TurnCitationOut(
+                        doc_id=c.doc_id,
+                        doc_name=c.label,
+                        section=c.section or None,
+                        page=c.page or None,
+                        slide=c.slide or None,
+                        chunk_id=c.chunk_id or None,
+                        chunk_type=c.chunk_type or None,
+                        snippet=c.snippet,
+                    )
+                    for c in citations
+                ],
+                duration_ms=int(duration_ms) if duration_ms is not None else None,
+            )
+            return turn.id if turn is not None else None
+    except Exception:
+        logger.warning("Failed to persist study turn for session %s", session_id, exc_info=True)
+        return None
 
 
 def searchable_course(
@@ -59,7 +130,7 @@ def searchable_course(
 async def study(
     request: Request,
     body: StudyDispatchRequest,
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: TokenPayload = Depends(get_current_user),
     course_id: str = Depends(searchable_course),
 ) -> StudyDispatchResponse:
     result = await until_disconnect(request, study_service.dispatch(
@@ -68,23 +139,25 @@ async def study(
         action=body.action,
         rag_only=body.rag_only,
     ))
+
+    turn_id = None
+    if body.session_id:
+        turn_id = _persist_turn(
+            current_user.sub,
+            course_id,
+            body.session_id,
+            action=body.action.value,
+            query=body.query,
+            answer=result.answer,
+            citations=result.citations,
+        )
+
     return StudyDispatchResponse(
         answer=result.answer,
-        citations=[
-            CitationOut(
-                snippet=c.snippet,
-                score=c.score,
-                label=c.label,
-                page=c.page,
-                slide=c.slide,
-                section=c.section,
-                doc_id=c.doc_id,
-                chunk_id=c.chunk_id,
-            )
-            for c in result.citations
-        ],
+        citations=[_citation_out(c) for c in result.citations],
         retrieval_used=result.retrieval_used,
         action=body.action.value,
+        turn_id=turn_id,
     )
 
 
@@ -110,7 +183,7 @@ async def study(
 async def study_stream(
     request: Request,
     body: StudyDispatchRequest,
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: TokenPayload = Depends(get_current_user),
     course_id: str = Depends(searchable_course),
 ) -> StreamingResponse:
     async def _event_generator():
@@ -124,6 +197,12 @@ async def study_stream(
             action=body.action,
             rag_only=body.rag_only,
         )
+        # Accumulated once the stream completes normally (no error) — persisted
+        # after [DONE] only on that path, mirroring study_service's own "the
+        # partial answer is not cached" rule for interrupted streams (#136).
+        answer_parts: List[str] = []
+        citations: List[SourceChunk] = []
+        completed = False
         # The next-token task is created once and awaited across keepalive ticks.
         # We must NOT wrap gen.__anext__() in asyncio.wait_for: a timeout there
         # cancels the in-flight step, which finishes the async generator and
@@ -145,9 +224,20 @@ async def study_stream(
                 try:
                     chunk = pending.result()
                 except StopAsyncIteration:
+                    completed = True
                     break
                 finally:
                     pending = None
+                if chunk.startswith(_CITATIONS_SENTINEL):
+                    try:
+                        citations = [
+                            SourceChunk(**c)
+                            for c in json.loads(chunk[len(_CITATIONS_SENTINEL):])
+                        ]
+                    except (ValueError, TypeError):
+                        citations = []
+                else:
+                    answer_parts.append(chunk)
                 yield f"data: {_sse_encode(chunk)}\n\n"
         except ExternalServiceError as exc:
             yield f"data: {_sse_encode('[ERROR] ' + exc.message)}\n\n"
@@ -161,6 +251,16 @@ async def study_stream(
                 # again, which would cancel pending too, before it closes its connection.
                 await asyncio.wait({pending})
             await gen.aclose()
+        if completed and body.session_id and answer_parts:
+            _persist_turn(
+                current_user.sub,
+                course_id,
+                body.session_id,
+                action=body.action.value,
+                query=body.query,
+                answer="".join(answer_parts),
+                citations=citations,
+            )
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(

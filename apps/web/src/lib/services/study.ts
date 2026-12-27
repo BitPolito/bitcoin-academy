@@ -9,8 +9,14 @@ export async function sendStudyAction(
   query: string,
   accessToken?: string,
   ragOnly?: boolean,
+  sessionId?: string,
 ): Promise<ApiStudyResponse> {
-  const body: ApiStudyRequest = { action, query, ...(ragOnly ? { rag_only: true } : {}) };
+  const body: ApiStudyRequest = {
+    action,
+    query,
+    ...(ragOnly ? { rag_only: true } : {}),
+    ...(sessionId ? { session_id: sessionId } : {}),
+  };
   return apiFetch<ApiStudyResponse>(`/courses/${courseId}/study`, {
     method: 'POST',
     body,
@@ -36,8 +42,14 @@ export async function sendStudyActionStream(
   accessToken?: string,
   ragOnly?: boolean,
   signal?: AbortSignal,
+  sessionId?: string,
 ): Promise<void> {
-  const body: ApiStudyRequest = { action, query, ...(ragOnly ? { rag_only: true } : {}) };
+  const body: ApiStudyRequest = {
+    action,
+    query,
+    ...(ragOnly ? { rag_only: true } : {}),
+    ...(sessionId ? { session_id: sessionId } : {}),
+  };
 
   const response = await authorizedFetch(`${API_BASE_URL}/courses/${courseId}/study/stream`, accessToken, {
     method: 'POST',

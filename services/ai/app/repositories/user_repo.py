@@ -11,6 +11,8 @@ from app.db.models import (
     Enrolment,
     QuizAttempt,
     Resource,
+    StudySession,
+    StudyTurn,
     User,
     UserBadge,
     UserChapterProgress,
@@ -129,8 +131,11 @@ class UserRepository:
         user_id = user.id
         attempts = select(QuizAttempt.id).where(QuizAttempt.user_id == user_id)
         self.db.execute(delete(AttemptAnswer).where(AttemptAnswer.attempt_id.in_(attempts)))
+        sessions = select(StudySession.id).where(StudySession.user_id == user_id)
+        self.db.execute(delete(StudyTurn).where(StudyTurn.session_id.in_(sessions)))
         for model in (
             QuizAttempt,
+            StudySession,
             UserLessonProgress,
             UserChapterProgress,
             UserCourseProgress,
