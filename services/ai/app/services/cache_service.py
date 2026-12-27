@@ -23,6 +23,10 @@ _ENABLED = os.getenv("RAG_SEMANTIC_CACHE", "true").lower() in ("true", "1", "yes
 _TTL = int(os.getenv("RAG_CACHE_TTL_SECONDS", "86400"))
 _REDIS_URL = os.getenv("REDIS_URL", "")
 
+# What the QVAC service sends as the answer when its LLM is switched off
+# (workers/qvac-service/src/query.js). True only until somebody switches it on.
+LLM_OFF_NOTICES = ("The AI model is switched off.", "No context available.")
+
 
 def _redis_client(timeout_seconds: int = TIMEOUT_SECONDS):
     if not _REDIS_URL:
@@ -78,7 +82,7 @@ def get_cached(query: str, course_id: str) -> Optional[Any]:
 
 def set_cached(query: str, course_id: str, answer: Any) -> None:
     """Store the answer of this query in Redis."""
-    if not _ENABLED:
+    if not _ENABLED or answer["answer"].startswith(LLM_OFF_NOTICES):
         return
     client = _redis_client()
     if client is None:

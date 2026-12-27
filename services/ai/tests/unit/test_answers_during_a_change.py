@@ -1,4 +1,5 @@
-"""An answer written while the material changes is not given again (#466, #510)."""
+"""Answers that must not be given again: from old material (#466, #510) or without a model (#425)."""
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -68,6 +69,34 @@ async def test_an_answer_begun_before_a_change_is_not_given_after_it(searches, a
     assert len(searches.done) == 2, "the answer from the old material was given again"
     await ask()
     assert len(searches.done) == 2, "the answer from the new material was not kept"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask", [_chat, _chat_stream, _study, _study_stream])
+@pytest.mark.parametrize("notice", cache_service.LLM_OFF_NOTICES)
+async def test_the_notice_of_a_model_switched_off_is_not_given_after_it_is_on(
+    searches, monkeypatch, ask, notice
+):
+    text = f"{notice} Most relevant passage found: [ref_1]"
+
+    async def _tokens(*_args):
+        yield text
+
+    async def _search(*_args):
+        searches.done.append(1)
+        return [{"label": "a.pdf", "text": text}], [Citation("passage", 0.9)]
+
+    monkeypatch.setattr(chat_service, "_retrieve_and_rank", _search)
+    monkeypatch.setattr(study_service, "_generate", AsyncMock(return_value=text))
+    monkeypatch.setattr(study_service, "_stream_generate", _tokens)
+    assert notice in await ask()
+    await ask()
+    assert len(searches.done) == 2
+
+
+def test_the_notices_are_those_of_the_qvac_service():
+    source = (Path(__file__).parents[4] / "workers/qvac-service/src/query.js").read_text(encoding="utf-8")
+    assert all(notice in source for notice in cache_service.LLM_OFF_NOTICES)
 
 
 @pytest.mark.asyncio
