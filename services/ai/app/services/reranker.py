@@ -8,12 +8,18 @@ Model choices:
   flashrank   : ms-marco-MiniLM-L-12-v2  (~60 MB, 12-layer, better accuracy)
   CrossEncoder: ms-marco-MiniLM-L-6-v2   (~80 MB, 6-layer, sentence-transformers)
 """
+import functools
 import logging
-from typing import List
+from threading import RLock
+from typing import Any, Callable, List, TypeVar
+
+from anyio import CapacityLimiter, to_thread
 
 from app.schemas.evidence_pack import EvidenceChunk
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 _FLASHRANK_MODEL = "ms-marco-MiniLM-L-12-v2"
 _CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
@@ -26,6 +32,25 @@ _cross_encoder = None
 _cross_encoder_attempted = False
 _mmr_emb = None
 _mmr_emb_attempted = False
+_models_lock = RLock()
+_turn = CapacityLimiter(1)
+
+
+async def in_ranking_thread(step: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Run a step that ranks, one at a time. A question waits for its turn without a thread:
+    the threads and the database connections are for the other requests."""
+    return await to_thread.run_sync(functools.partial(step, *args, **kwargs), limiter=_turn)
+
+
+def _one_at_a_time(rank):
+    """Several requests rank in threads, but the models load once and keep the memory of one run each."""
+
+    @functools.wraps(rank)
+    def locked(*args, **kwargs):
+        with _models_lock:
+            return rank(*args, **kwargs)
+
+    return locked
 
 
 def _get_flashrank():
@@ -60,6 +85,7 @@ def _get_cross_encoder():
     return _cross_encoder
 
 
+@_one_at_a_time
 def rerank(query: str, chunks: List[EvidenceChunk]) -> List[EvidenceChunk]:
     """Re-order chunks by cross-encoder relevance score.
 
@@ -84,13 +110,15 @@ def rerank(query: str, chunks: List[EvidenceChunk]) -> List[EvidenceChunk]:
     if ranker is not None:
         try:
             from flashrank import RerankRequest
-            request = RerankRequest(
-                query=query,
-                passages=[{"id": i, "text": c.text} for i, c in enumerate(chunks)],
-            )
-            results = ranker.rerank(request)
-            # results: list[dict] with "id" (original index) and "score"
-            id_to_score = {int(r["id"]): float(r["score"]) for r in results}
+            # One passage at a time: the model keeps the memory of its largest batch,
+            # and 20 long passages together take over 0.5 GB for no gain in speed.
+            id_to_score = {
+                int(r["id"]): float(r["score"])
+                for i, c in enumerate(chunks)
+                for r in ranker.rerank(
+                    RerankRequest(query=query, passages=[{"id": i, "text": c.text}])
+                )
+            }
             reranked = sorted(
                 [
                     c.model_copy(update={"rerank_score": id_to_score.get(i, 0.0)})
@@ -151,6 +179,7 @@ def _get_mmr_emb():
     return _mmr_emb
 
 
+@_one_at_a_time
 def mmr_select(chunks: List[EvidenceChunk], top_k: int, lambda_: float = 0.6) -> List[EvidenceChunk]:
     """Select top_k chunks using Maximum Marginal Relevance post-reranking.
 
@@ -173,7 +202,11 @@ def mmr_select(chunks: List[EvidenceChunk], top_k: int, lambda_: float = 0.6) ->
         return chunks[:top_k]
 
     try:
-        embs = [np.asarray(e, dtype=float) for e in model.embed([c.text for c in chunks])]
+        # One text at a time, for the same reason as in rerank().
+        embs = [
+            np.asarray(e, dtype=float)
+            for e in model.embed([c.text for c in chunks], batch_size=1)
+        ]
     except Exception as exc:
         logger.warning("MMR embed failed (%s) — fallback to top-k slice", exc)
         return chunks[:top_k]

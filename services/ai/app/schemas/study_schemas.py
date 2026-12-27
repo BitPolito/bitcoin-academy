@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +122,8 @@ MIN_STUDY_QUERY_LENGTH = 3
 
 
 class StudyDispatchRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     query: str = Field(
         ...,
         min_length=MIN_STUDY_QUERY_LENGTH,
@@ -146,6 +148,7 @@ class CitationOut(BaseModel):
     slide: int = 0
     section: str = ""
     doc_id: str = ""
+    chunk_id: str = ""
 
 
 class StudyDispatchResponse(BaseModel):

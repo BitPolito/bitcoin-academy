@@ -1,10 +1,9 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import type { ApiStudyResponse } from '@/lib/api/types';
 import { CitationCard } from './CitationCard';
+import { Markdown } from './Markdown';
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -51,21 +50,21 @@ export function StudyOutput({ result, courseId }: StudyOutputProps) {
         </p>
       )}
 
-      {/* No evidence: retrieval found no course passages, so the backend did not generate */}
+      {/* Nothing was found, or the model answered without citing a passage */}
       {!hasCitations && !result.retrieval_used && result.action !== 'retrieve' && hasOutput && (
         <div
           className="b-thin rounded-md px-4 py-3 text-sm"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
-          No passages from this course matched the request, so no answer was generated. Try a
-          specific concept, term or section title from your material.
+          This text cites no passage of the course. Check it against your material, or try a
+          specific concept, term or section title.
         </div>
       )}
 
       {!hasOutput && hasCitations && result.action !== 'retrieve' && (
         <div
           className="b-thin rounded-md px-4 py-3 text-sm"
-          style={{ borderColor: '#a55a00', color: '#a55a00' }}
+          style={{ borderColor: 'var(--color-warn)', color: 'var(--color-warn)' }}
         >
           LLM generation unavailable. Showing source passages below.
         </div>
@@ -83,7 +82,7 @@ export function StudyOutput({ result, courseId }: StudyOutputProps) {
           ) : result.action === 'open_questions' ? (
             <QuestionsOutput text={result.answer} />
           ) : (
-            <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{result.answer}</ReactMarkdown></div>
+            <Markdown>{result.answer}</Markdown>
           )}
         </div>
       )}
@@ -177,6 +176,7 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
           {options.map((opt) => {
             const letter = opt.charAt(0).toUpperCase();
             const isCorrect = letter === correctLetter;
+            const isWrong = !!correctLetter && !isCorrect;
             const isSelected = selected === letter;
             return (
               <button
@@ -186,17 +186,17 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
                 className={`w-full b-thin rounded-md px-3 py-2 text-left text-[13px] transition-colors ${
                   revealed && isCorrect
                     ? 'bg-[rgba(26,127,58,0.08)] dark:bg-[rgba(26,127,58,0.15)]'
-                    : revealed && isSelected && !isCorrect
+                    : revealed && isSelected && isWrong
                       ? 'bg-[rgba(179,38,30,0.08)] dark:bg-[rgba(179,38,30,0.15)]'
                       : isSelected
-                        ? 'bg-blue-dark text-white'
+                        ? 'bg-blue-dark text-white dark:bg-white dark:text-blue-dark'
                         : 'hover:bg-blue-dark/5 dark:hover:bg-white/5'
                 }`}
                 style={
                   revealed && isCorrect
-                    ? { borderColor: '#1a7f3a' }
-                    : revealed && isSelected && !isCorrect
-                      ? { borderColor: '#b3261e' }
+                    ? { borderColor: 'var(--color-ok)' }
+                    : revealed && isSelected && isWrong
+                      ? { borderColor: 'var(--color-err)' }
                       : {}
                 }
               >
@@ -214,9 +214,19 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
             {revealed && (
               <p
                 className="font-mono text-[11px]"
-                style={{ color: selected === correctLetter ? '#1a7f3a' : '#b3261e' }}
+                style={{
+                  color: !correctLetter
+                    ? undefined
+                    : selected === correctLetter
+                      ? 'var(--color-ok)'
+                      : 'var(--color-err)',
+                }}
               >
-                {selected === correctLetter ? '✓ Correct' : `✗ Correct: ${correctLetter}`}
+                {!correctLetter
+                  ? 'No answer was given for this question.'
+                  : selected === correctLetter
+                    ? '✓ Correct'
+                    : `✗ Correct: ${correctLetter}`}
               </p>
             )}
           </div>
@@ -240,9 +250,9 @@ function QuizQuestion({ raw, index }: { raw: string; index: number }) {
           {revealed && correctLetter && (
             <div
               className="mt-2 b-thin rounded-md px-3 py-2"
-              style={{ borderColor: '#1a7f3a', background: 'rgba(26,127,58,0.06)' }}
+              style={{ borderColor: 'var(--color-ok)', background: 'rgba(26,127,58,0.06)' }}
             >
-              <p className="font-mono text-[12px]" style={{ color: '#1a7f3a' }}>
+              <p className="font-mono text-[12px]" style={{ color: 'var(--color-ok)' }}>
                 Answer: {correctLetter}
               </p>
               {explanation && (
@@ -285,11 +295,14 @@ interface OralQuestion {
 const _MODEL_ANSWER_RE =
   /(?:Model\s+answer|Model\s+risposta|Answer|Risposta(?:\s+del\s+modello)?):\s*([\s\S]*?)(?:\n(?:Follow-?up|Follow\s+up|Deeper\s+(?:question|probe)|Domanda\s+(?:di\s+)?approfondimento|Approfondimento):|$)/i;
 const _FOLLOW_UP_RE =
-  /(?:Follow-?up|Follow\s+up|Deeper\s+(?:question|probe)|Domanda\s+(?:di\s+)?approfondimento|Approfondimento):\s*([\s\S]*?)(?:\n(?:Q\d+:|$))/i;
+  /(?:Follow-?up|Follow\s+up|Deeper\s+(?:question|probe)|Domanda\s+(?:di\s+)?approfondimento|Approfondimento):\s*([\s\S]*?)(?:\nQ\d+:|$)/i;
 
 function parseOralOutput(text: string): OralQuestion[] {
   // Accept Q<n>: and Q<n>. as block delimiters.
-  const blocks = text.split(/\n\s*\n(?=Q\d+[:.])|\n(?=Q\d+[:.])/g).filter((b) => b.trim());
+  // Text before the first question, or without any, is not a question.
+  const blocks = text
+    .split(/\n\s*\n(?=Q\d+[:.])|\n(?=Q\d+[:.])/g)
+    .filter((b) => /^\s*Q\d+[:.]/.test(b));
   if (blocks.length === 0) return [];
 
   return blocks.map((block) => {
@@ -361,9 +374,9 @@ function OralQuestionCard({ q, index }: { q: OralQuestion; index: number }) {
         <div className="space-y-2">
           <div
             className="b-thin rounded-md px-3 py-2"
-            style={{ borderColor: '#1a7f3a', background: 'rgba(26,127,58,0.05)' }}
+            style={{ borderColor: 'var(--color-ok)', background: 'rgba(26,127,58,0.05)' }}
           >
-            <p className="font-mono text-[10px] tracking-[0.18em] uppercase mb-1" style={{ color: '#1a7f3a' }}>
+            <p className="font-mono text-[10px] tracking-[0.18em] uppercase mb-1" style={{ color: 'var(--color-ok)' }}>
               Model answer
             </p>
             <p className="text-[13px] leading-snug">{q.modelAnswer}</p>
@@ -385,7 +398,7 @@ function OralOutput({ text }: { text: string }) {
 
   if (questions.length === 0) {
     return (
-      <div className="md-prose"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div>
+      <Markdown>{text}</Markdown>
     );
   }
 

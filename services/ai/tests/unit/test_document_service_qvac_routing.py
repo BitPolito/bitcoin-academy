@@ -30,14 +30,21 @@ def test_qvac_delete_workspace_chunks_resolves_retrieval_task_type():
 
 
 @pytest.mark.unit
-def test_qvac_delete_workspace_chunks_degrades_silently_on_http_error():
+@pytest.mark.parametrize("failure", ["unreachable", "rejected"])
+def test_qvac_delete_workspace_chunks_logs_a_failure_without_raising(failure, caplog):
     import httpx
 
     mock_client = MagicMock()
     mock_client.__enter__ = MagicMock(return_value=mock_client)
     mock_client.__exit__ = MagicMock(return_value=False)
-    mock_client.delete.side_effect = httpx.ConnectError("refused")
+    if failure == "unreachable":
+        mock_client.delete.side_effect = httpx.ConnectError("refused")
+    else:
+        mock_client.delete.return_value = httpx.Response(
+            500, request=httpx.Request("DELETE", "http://qvac/documents/DOC1")
+        )
 
     with patch("httpx.Client", return_value=mock_client):
-        # Must not raise.
         document_service._qvac_delete_workspace_chunks("COURSE1", "DOC1")
+
+    assert "DOC1" in caplog.text

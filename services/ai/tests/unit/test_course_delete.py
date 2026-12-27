@@ -4,6 +4,7 @@ Covers: quizzes (lesson/course/chapter-test scoped), attempts, chapters,
 lessons, generation runs, progress, certificate revocation (not deletion),
 and document cleanup (chunk_parent + file removal).
 """
+import json
 import uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -35,6 +36,7 @@ from app.db.models import (
     QuizScope,
     Section,
     User,
+    UserChapterProgress,
     UserCourseProgress,
     UserLessonProgress,
     UserRole,
@@ -49,7 +51,10 @@ def _make_db():
         poolclass=StaticPool,
     )
     Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
+    # Reject orphan rows, as Postgres does in production.
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+    Session = sessionmaker(bind=engine, autoflush=False)  # like the application
     return Session()
 
 
@@ -79,7 +84,8 @@ def _full_course(db):
     chapter = Chapter(id=str(uuid.uuid4()), course_id=course.id, title="Ch1", order_index=0)
     db.add(chapter)
     db.flush()
-    lesson = Lesson(id=str(uuid.uuid4()), chapter_id=chapter.id, title="L1", content="c", order_index=0)
+    lesson = Lesson(id=str(uuid.uuid4()), chapter_id=chapter.id, title="L1", content="c", order_index=0,
+                    source_refs_json=json.dumps([chunk.id]))
     db.add(lesson)
     db.flush()
 
@@ -119,6 +125,7 @@ def _full_course(db):
 
     db.add(UserCourseProgress(user_id=user.id, course_id=course.id, percent=100))
     db.add(UserLessonProgress(user_id=user.id, lesson_id=lesson.id, status="completed"))
+    db.add(UserChapterProgress(user_id=user.id, chapter_id=chapter.id))
 
     unique = uuid.uuid4().hex[:8]
     cert = Certificate(
@@ -169,6 +176,9 @@ def test_delete_course_removes_all_child_rows(mock_qvac, tmp_path):
     assert db.query(UserCourseProgress).filter(UserCourseProgress.course_id == course_id).first() is None
     assert db.query(UserLessonProgress).filter(
         UserLessonProgress.lesson_id == ids["lesson"]
+    ).first() is None
+    assert db.query(UserChapterProgress).filter(
+        UserChapterProgress.chapter_id == ids["chapter"]
     ).first() is None
 
 
@@ -257,6 +267,9 @@ def test_delete_course_is_atomic_on_mid_cascade_failure(mock_qvac, tmp_path):
     course_id = entities["course"].id
     doc_id = entities["doc"].id
     chapter_id = entities["chapter"].id
+    uploaded_file = tmp_path / course_id / f"{doc_id}_doc.pdf"
+    uploaded_file.parent.mkdir()
+    uploaded_file.write_bytes(b"%PDF-1.4 fake")
 
     with patch("app.workers.pipeline.UPLOADS_DIR", tmp_path), patch(
         "app.services.course_service.course_repo.delete_course_cascade",
@@ -272,6 +285,8 @@ def test_delete_course_is_atomic_on_mid_cascade_failure(mock_qvac, tmp_path):
     db.rollback()
 
     assert db.query(CourseDocument).filter(CourseDocument.id == doc_id).first() is not None
+    assert uploaded_file.exists()
+    mock_qvac.assert_not_called()
     assert db.query(Chapter).filter(Chapter.id == chapter_id).first() is not None
     course = db.query(Course).filter(Course.id == course_id).first()
     assert course.is_active is True

@@ -192,6 +192,11 @@ export async function getLessonContent(
   return apiFetch<LessonContent>(`/lessons/${lessonId}/content`, { accessToken });
 }
 
+/** The quiz alone, for any signed-in user; `getLessonContent` is for reviewers only. */
+export async function getLessonQuiz(lessonId: string, accessToken?: string): Promise<LessonQuiz> {
+  return apiFetch<LessonQuiz>(`/lessons/${lessonId}/quiz`, { accessToken });
+}
+
 export async function patchLesson(
   lessonId: string,
   data: { title?: string; description?: string; content?: string },

@@ -18,14 +18,14 @@ let completionCalls = [];
 const mockCompletion = mock.fn((params) => {
   completionCalls.push(structuredClone(params.history));
   const next = completionOutputs.shift() ?? "";
-  return { text: Promise.resolve(next) };
+  return { tokenStream: (async function* () { yield next; })(), final: Promise.resolve({}) };
 });
 
 await mock.module("@qvac/sdk", {
   namedExports: {
     completion: mockCompletion,
     ragSearch: mock.fn(),
-    ragIngest: mock.fn(),
+    ragSaveEmbeddings: mock.fn(),
     loadModel: mock.fn(),
     unloadModel: mock.fn(),
     close: mock.fn(),
@@ -192,6 +192,14 @@ describe("generateJson", () => {
     assert.match(history[0].content, /"required":\["answer"\]/);
     assert.match(history[1].content, /\[p\. 7\]\nBitcoin is\.\.\./);
     assert.match(history[1].content, /\/nothink/);
+  });
+
+  it("lets the model write only JSON of that schema", async () => {
+    completionOutputs = ['{"answer": "ok"}'];
+    await generateJson({ prompt: "say ok", schema: SIMPLE_SCHEMA });
+    const { responseFormat } = mockCompletion.mock.calls.at(-1).arguments[0];
+    assert.equal(responseFormat.type, "json_schema");
+    assert.deepEqual(responseFormat.json_schema.schema, SIMPLE_SCHEMA);
   });
 
   it("retries with validation feedback and succeeds", async () => {

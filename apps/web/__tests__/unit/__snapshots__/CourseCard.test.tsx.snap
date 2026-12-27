@@ -104,7 +104,7 @@ exports[`CourseCard snapshot: renders consistently 1`] = `
       >
         <span
           class="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
-          style="background: rgb(26, 127, 58);"
+          style="background: var(--color-ok);"
         />
         all indexed
       </span>

@@ -30,6 +30,7 @@ from app.db.models import (
     Base,
     Chapter,
     Course,
+    Enrolment,
     Lesson,
     Section,
     User,
@@ -96,6 +97,13 @@ def db(engine) -> Session:
     _seed_badges(session)
     yield session
     session.close()
+
+
+@pytest.fixture
+def enforce_foreign_keys(engine) -> None:
+    """Make SQLite reject orphan rows, as Postgres does in production."""
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 def _seed_badges(session: Session) -> None:
@@ -176,6 +184,21 @@ def make_course_with_lessons(db: Session, n_lessons: int = 2):
     return course, lessons
 
 
+def enrol(db: Session, user: User, course: Course) -> None:
+    """Let a student read a course."""
+    db.add(Enrolment(user_id=user.id, course_id=course.id))
+    db.commit()
+
+
+@pytest.fixture
+def documents_exist(monkeypatch):
+    """Retrieval drops chunks of documents missing from the database: accept the
+    invented document ids of tests that have no database."""
+    from app.repositories import document_repo
+
+    monkeypatch.setattr(document_repo, "existing_ids", lambda db, ids: ids)
+
+
 # ---------------------------------------------------------------------------
 # TestClient fixture (overrides get_db with the in-memory session)
 # ---------------------------------------------------------------------------
@@ -199,27 +222,17 @@ def client(db: Session) -> TestClient:
     yield c
     app.dependency_overrides.pop(get_db, None)
 
+
 @pytest.fixture
 def memory_cache(monkeypatch):
-    """The real semantic cache code on an in-memory Redis. Every query gets the
-    same vector, so any two queries in one namespace count as the same question."""
-    from fnmatch import fnmatch
-
+    """The real answer cache on a dictionary in place of Redis."""
     from app.services import cache_service
 
     class _Redis(dict):
-        def keys(self, pattern="*"):
-            return [k for k in dict.keys(self) if fnmatch(k, pattern)]
-
         def set(self, key, value, ex=None):
             self[key] = value
 
-        def delete(self, *keys):
-            for key in keys:
-                self.pop(key, None)
-
     store = _Redis()
     monkeypatch.setattr(cache_service, "_ENABLED", True)
-    monkeypatch.setattr(cache_service, "_embed", lambda text: [1.0, 0.0])
-    monkeypatch.setattr(cache_service, "_redis_client", lambda: store)
+    monkeypatch.setattr(cache_service, "_redis_client", lambda *_args: store)
     return store

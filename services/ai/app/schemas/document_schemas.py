@@ -58,6 +58,11 @@ class DocumentPreview(BaseModel):
     chunk_count: Optional[int] = None
     sections: Optional[List[str]] = None
     sample_chunks: Optional[List[Dict[str, Any]]] = None
+    # Set when sample_chunks is a group of consecutive passages of the whole text.
+    first_passage: int = 0
+    passage_count: Optional[int] = None
+    # Where each section starts: {"title", "position"}.
+    outline: List[Dict[str, Any]] = []
 
     class Config:
         orm_mode = True

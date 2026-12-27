@@ -28,6 +28,12 @@ class LessonProgressResponse(BaseModel):
         from_attributes = True
 
 
+class ChapterTestProgress(BaseModel):
+    chapter_id: str
+    title: str
+    score: Optional[int] = Field(None, description="Best passing score; null until passed")
+
+
 class CourseProgressResponse(BaseModel):
     course_id: str
     percent: int
@@ -36,6 +42,7 @@ class CourseProgressResponse(BaseModel):
     completed_count: int
     updated_at: str
     completed_lesson_ids: List[str] = []
+    chapter_tests: List[ChapterTestProgress] = []
 
     class Config:
         from_attributes = True
