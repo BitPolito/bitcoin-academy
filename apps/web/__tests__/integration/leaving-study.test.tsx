@@ -12,9 +12,11 @@ beforeEach(() => {
   localStorage.clear();
   signals.length = 0;
   // Never answers; like the real fetch, it rejects when its signal is aborted.
+  // Without a study session the action runs all the same.
   global.fetch = jest.fn(
-    (_url: string, init: RequestInit) =>
+    (url: string, init: RequestInit) =>
       new Promise((_resolve, reject) => {
+        if (url.endsWith('/sessions')) return reject(new Error('no session'));
         const signal = init.signal as AbortSignal;
         signals.push(signal);
         const fail = () => reject(new DOMException('Aborted', 'AbortError'));
