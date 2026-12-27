@@ -1,0 +1,19 @@
+# Gives an NVIDIA GPU to the models. Add it to the production file:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+#
+# The server needs the NVIDIA driver (580 or later) and the NVIDIA Container Toolkit: see
+# "Server with an NVIDIA GPU" in the README. x86-64 only.
+
+services:
+  qvac:
+    build:
+      target: gpu
+    deploy:
+      resources:
+        limits:
+          memory: 12g
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

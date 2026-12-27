@@ -69,6 +69,7 @@ services:
       - QVAC_LLM_ENABLED=${QVAC_LLM_ENABLED:-true}
       - QVAC_WARMUP_ENABLED=${QVAC_WARMUP_ENABLED:-true}
       - QVAC_STALL_TIMEOUT=${QVAC_STALL_TIMEOUT:-600}
+      - QVAC_ALLOWED_HOSTS=${QVAC_ALLOWED_HOSTS:-localhost,127.0.0.1,qvac}
     healthcheck:
       # node:22-slim has no wget (the old alpine image had busybox's); the image
       # installs curl for this check.

@@ -6,6 +6,12 @@ import { generateJson, LlmDisabledError, JsonGenerationError } from "./generate-
 import { ModelStalledError } from "./completion.js";
 
 const PORT = parseInt(process.env.QVAC_PORT ?? "3001", 10);
+// The service has no sign-in: only this computer reaches it. The Docker image sets
+// 0.0.0.0, and there only the Compose network does.
+const HOST = process.env.QVAC_HOST || "127.0.0.1";
+const ALLOWED_HOSTS = (process.env.QVAC_ALLOWED_HOSTS || "localhost,127.0.0.1,qvac")
+  .split(",").map((host) => host.trim().toLowerCase());
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 // Models each route needs before it can answer.
 const REQUIRED_MODELS = {
@@ -48,22 +54,52 @@ function notReadyError(url) {
 // Workspace and document ids become file names and SDK storage paths.
 const SAFE_ID = /^[\w-]+$/;
 
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function requireSafeId(...ids) {
+  if (!ids.every((id) => typeof id === "string" && SAFE_ID.test(id))) {
+    throw new RequestError(400, "invalid document id or workspace");
+  }
+}
+
+function isAllowedHost(host = "") {
+  return ALLOWED_HOSTS.includes(host.replace(/:\d+$/, "").toLowerCase());
+}
+
 // Reads the full request body and parses it as JSON.
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = "";
-    req.setEncoding("utf8"); // keeps a character whole when it arrives in two chunks
-    req.on("data", (chunk) => (data += chunk));
-    req.on("end", () => {
-      try { resolve(JSON.parse(data)); }
-      catch (e) { reject(new Error("Invalid JSON in request body")); }
-    });
-    req.on("error", reject);
-  });
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  // Not destroyed on return, so that the caller still receives the 413.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new RequestError(413, "request body too large");
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new Error("Invalid JSON in request body");
+  }
+}
+
+// A hung engine fails every later request too. Only a new process recovers it, and
+// Docker starts one. The caller gets its answer first.
+function exitAfterStall(err, res, signal) {
+  if (!(err instanceof ModelStalledError)) return;
+  console.error("[server] the model engine hangs: ending the process. Outside Docker, start it again.");
+  if (signal.aborted) process.exit(1);
+  res.on("close", () => process.exit(1));
 }
 
 function send(res, status, body) {
-  res.writeHead(status, { "Content-Type": "application/json" });
+  // The rest of a body refused as too large is not read: close instead of waiting for it.
+  res.writeHead(status, { "Content-Type": "application/json", ...(status === 413 && { Connection: "close" }) });
   res.end(JSON.stringify(body));
 }
 
@@ -73,6 +109,7 @@ export const server = createServer(async (req, res) => {
   const { signal } = abandoned;
   res.on("close", () => abandoned.abort());
   try {
+    if (!isAllowedHost(req.headers.host)) return send(res, 403, { error: "host not allowed" });
     const notReady = notReadyError(req.url);
     if (notReady) return send(res, 503, notReady);
     startHeartbeat(req, res);
@@ -81,6 +118,7 @@ export const server = createServer(async (req, res) => {
     // Called by FastAPI after the Python ingestion pipeline writes a JSONL file.
     if (req.method === "POST" && req.url === "/ingest") {
       const { jsonlPath, workspace, rebuild = false } = await readBody(req);
+      requireSafeId(workspace);
       await ingestFromJsonl(jsonlPath, workspace, rebuild);
       return send(res, 200, { ok: true });
     }
@@ -91,9 +129,7 @@ export const server = createServer(async (req, res) => {
       const { pathname, searchParams } = new URL(req.url, "http://localhost");
       const docId = pathname.slice("/documents/".length);
       const workspace = searchParams.get("workspace") ?? "";
-      if (!SAFE_ID.test(docId) || !SAFE_ID.test(workspace)) {
-        return send(res, 400, { error: "invalid document id or workspace" });
-      }
+      requireSafeId(docId, workspace);
       return send(res, 200, { ok: true, deleted: await deleteDocument(docId, workspace) });
     }
 
@@ -102,6 +138,7 @@ export const server = createServer(async (req, res) => {
     // Returns { answer: string, sources: [{ score, snippet, label, page, slide, section, doc_id }] }.
     if (req.method === "POST" && req.url === "/query") {
       const { question, workspace, topK = 5, topKGenerate } = await readBody(req);
+      requireSafeId(workspace);
       const result = await queryRag(question, workspace, topK, topKGenerate ?? topK, signal);
       return send(res, 200, result);
     }
@@ -111,6 +148,7 @@ export const server = createServer(async (req, res) => {
     // Returns { chunks: [{ id, chunk_id, content, score, label, page, slide, section, doc_id, parent_id }] }
     if (req.method === "POST" && req.url === "/retrieve") {
       const { question, workspace, topK = 20 } = await readBody(req);
+      requireSafeId(workspace);
       const result = await retrieveChunks(question, workspace, topK);
       return send(res, 200, result);
     }
@@ -148,6 +186,7 @@ export const server = createServer(async (req, res) => {
         }
         res.write("data: [DONE]\n\n");
       } catch (err) {
+        exitAfterStall(err, res, signal);
         res.write(`data: ${JSON.stringify("[ERROR] " + err.message)}\n\n`);
       }
       return res.end();
@@ -185,7 +224,9 @@ export const server = createServer(async (req, res) => {
 
     send(res, 404, { error: "not found" });
   } catch (err) {
+    exitAfterStall(err, res, signal);
     if (signal.aborted) return; // nobody left to answer
+    if (err instanceof RequestError) return send(res, err.status, { error: err.message });
     console.error("[server] error:", err.message);
     // The model was lost while this request waited for it.
     if (err.code === "MODELS_NOT_READY") return send(res, 503, { error: err.message, code: err.code });
@@ -211,7 +252,7 @@ process.on("SIGTERM", async () => {
   process.exit(0);
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   console.log(`[qvac-service] listening on http://localhost:${PORT}, models loading`);
 });
 

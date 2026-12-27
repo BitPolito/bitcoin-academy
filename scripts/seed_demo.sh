@@ -2,15 +2,15 @@
 # seed_demo.sh — Populate a fresh BitPolito Academy instance with demo content.
 #
 # Usage:
-#   ./scripts/seed_demo.sh [API_URL] [ADMIN_EMAIL] [ADMIN_PASSWORD]
+#   ./scripts/seed_demo.sh [API_URL] [EMAIL] [PASSWORD]
 #
 # Defaults:
 #   API_URL=http://localhost:8000
-#   ADMIN_EMAIL=admin@bitpolito.it
-#   ADMIN_PASSWORD=BitPolitoAdmin2024!
+#   EMAIL=demo@bitpolito.it
+#   PASSWORD=BitPolitoAdmin2024! on this computer. For any other API_URL the script asks for it.
 #
 # The script:
-#   1. Registers (or logs in) the admin account
+#   1. Registers (or logs in) the account that owns the course
 #   2. Creates a "Bitcoin Standard — Demo" course
 #   3. Uploads the Bitcoin whitepaper PDF (downloads it if not present)
 #   4. Polls until the document reaches 'ready' status (max 10 min)
@@ -23,8 +23,8 @@
 set -euo pipefail
 
 API="${1:-http://localhost:8000}"
-EMAIL="${2:-admin@bitpolito.it}"
-PASSWORD="${3:-BitPolitoAdmin2024!}"
+EMAIL="${2:-demo@bitpolito.it}"
+PASSWORD="${3:-}"
 WHITEPAPER_URL="https://bitcoin.org/bitcoin.pdf"
 WHITEPAPER_FILE="/tmp/bitcoin_whitepaper.pdf"
 MAX_POLL_SECONDS=600
@@ -46,16 +46,26 @@ require() {
 require curl
 require jq
 
+if [[ -z "$PASSWORD" ]]; then
+  if [[ "$API" =~ ^https?://(localhost|127\.0\.0\.1)(:[0-9]+)?/?$ ]]; then
+    PASSWORD='BitPolitoAdmin2024!'
+  else
+    read -rsp "Password for $EMAIL on $API: " PASSWORD || true
+    echo
+    [[ -n "$PASSWORD" ]] || { error "A password is needed outside this computer."; exit 1; }
+  fi
+fi
+
 # ── 1. Authenticate ──────────────────────────────────────────────────────────
 
 log "Attempting registration of $EMAIL …"
 REG=$(curl -s -o /dev/null -w "%{http_code}" \
   -X POST "$API/api/auth/register" \
   -H "Content-Type: application/json" \
-  -d "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\",\"display_name\":\"Demo Admin\"}")
+  -d "$(jq -n --arg email "$EMAIL" --arg password "$PASSWORD" '{$email, $password, display_name: "Demo Teacher"}')")
 
 if [[ "$REG" == "201" ]]; then
-  log "Admin account created."
+  log "Account created."
 elif [[ "$REG" == "409" ]]; then
   warn "Account already exists — logging in."
 else
@@ -65,11 +75,11 @@ fi
 log "Logging in as $EMAIL …"
 LOGIN_RESP=$(curl -s -X POST "$API/api/auth/login" \
   -H "Content-Type: application/json" \
-  -d "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}")
+  -d "$(jq -n --arg email "$EMAIL" --arg password "$PASSWORD" '{$email, $password}')")
 
-TOKEN=$(echo "$LOGIN_RESP" | jq -r '.access_token // empty')
+TOKEN=$(echo "$LOGIN_RESP" | jq -r '.tokens.access_token // empty')
 if [[ -z "$TOKEN" ]]; then
-  error "Login failed. Response: $LOGIN_RESP"
+  error "Login failed: $(echo "$LOGIN_RESP" | jq -r '.error.message // "unexpected answer"')"
   exit 1
 fi
 log "Authenticated. Token obtained."
@@ -95,7 +105,7 @@ COURSE_ID=$(echo "$COURSE_RESP" | jq -r '.id // empty')
 if [[ -z "$COURSE_ID" ]]; then
   # Course may already exist — list and pick first one with matching title
   warn "Could not create course (may already exist). Looking for existing …"
-  COURSE_ID=$(call GET /api/courses | jq -r '.[] | select(.title == "Bitcoin Standard — Demo") | .id' | head -1)
+  COURSE_ID=$(call GET "/api/courses?limit=100" | jq -r '.items[] | select(.title == "Bitcoin Standard — Demo") | .id' | head -1)
 fi
 
 if [[ -z "$COURSE_ID" ]]; then
@@ -131,8 +141,8 @@ log "Document ID: $DOC_ID — waiting for ingestion …"
 
 ELAPSED=0
 while [[ $ELAPSED -lt $MAX_POLL_SECONDS ]]; do
-  STATUS_RESP=$(call GET "/api/courses/$COURSE_ID/documents")
-  DOC_STATUS=$(echo "$STATUS_RESP" | jq -r ".[] | select(.id == \"$DOC_ID\") | .status" 2>/dev/null || echo "unknown")
+  STATUS_RESP=$(call GET "/api/documents/$DOC_ID/status")
+  DOC_STATUS=$(echo "$STATUS_RESP" | jq -r '.status // "unknown"' 2>/dev/null || echo "unknown")
 
   if [[ "$DOC_STATUS" == "ready" ]]; then
     log "Document ingested and indexed successfully."
@@ -150,7 +160,7 @@ done
 if [[ $ELAPSED -ge $MAX_POLL_SECONDS ]]; then
   warn "Timed out waiting for ingestion. The document may still be processing."
   warn "Skipping course builder — re-run this script once ingestion completes."
-  exit 0
+  exit 1
 fi
 
 # ── 6. Poll a GenerationRun until it reaches done/error ──────────────────────
