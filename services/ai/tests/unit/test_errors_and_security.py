@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import OperationalError
 
 from app.core import errors
@@ -362,7 +362,7 @@ def test_a_redis_that_is_down_at_startup_is_not_replaced_by_memory(monkeypatch):
     """Each API process would otherwise count on its own until its next restart."""
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:9/0")
     lockout = AccountLockoutManager()
-    with pytest.raises(RedisConnectionError):
+    with pytest.raises((RedisConnectionError, RedisTimeoutError)):  # Windows waits for the port
         lockout.is_locked("user@example.com")
 
 

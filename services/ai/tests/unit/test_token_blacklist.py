@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 from app.core.token_blacklist import TokenBlacklist
 
@@ -139,7 +139,7 @@ def test_a_redis_that_is_down_at_startup_is_not_replaced_by_memory(monkeypatch):
     """Each API process would otherwise keep its own list until its next restart."""
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:9/0")
     blacklist = TokenBlacklist()
-    with pytest.raises(RedisConnectionError):
+    with pytest.raises((RedisConnectionError, RedisTimeoutError)):  # Windows waits for the port
         blacklist.is_blacklisted("token")
 
 
