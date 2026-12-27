@@ -69,7 +69,8 @@ fi
 kill_port() {
     local port="$1"
     local pids
-    pids=$(lsof -ti :"$port" -n -P 2>/dev/null || true)
+    # Only the program that listens: not a browser with the page open.
+    pids=$(lsof -ti :"$port" -sTCP:LISTEN -n -P 2>/dev/null || true)
     if [[ -n "$pids" ]]; then
         log "Port $port in use — killing stale process(es): $pids"
         echo "$pids" | xargs kill 2>/dev/null || true
@@ -105,6 +106,12 @@ log "Starting frontend  → http://localhost:3000  (log: .logs/frontend.log)"
 ) > "$LOG_DIR/frontend.log" 2>&1 &
 PIDS+=($!)
 
+# QVAC and the backend must share one ingest directory (JSONL, BM25 index,
+# workspace metadata). Without this, QVAC falls back to /qvac_ingest (the Docker
+# path), which does not exist locally, and every dense-index ingest fails.
+export QVAC_INGEST_DIR="${QVAC_INGEST_DIR:-$ROOT/services/ai/qvac_ingest}"
+mkdir -p "$QVAC_INGEST_DIR"
+
 # ── 2. backend ────────────────────────────────────────────────────────────────
 
 log "Starting backend   → http://localhost:8000  (log: .logs/backend.log)"
@@ -113,12 +120,6 @@ log "Starting backend   → http://localhost:8000  (log: .logs/backend.log)"
     exec uv run --no-sync uvicorn app.main:app --reload --port 8000
 ) > "$LOG_DIR/backend.log" 2>&1 &
 PIDS+=($!)
-
-# QVAC and the backend must share one ingest directory (JSONL, BM25 index,
-# workspace metadata). Without this, QVAC falls back to /qvac_ingest (the Docker
-# path), which does not exist locally, and every dense-index ingest fails.
-export QVAC_INGEST_DIR="${QVAC_INGEST_DIR:-$ROOT/services/ai/qvac_ingest}"
-mkdir -p "$QVAC_INGEST_DIR"
 
 # ── 3. QVAC service ───────────────────────────────────────────────────────────
 

@@ -22,6 +22,7 @@ from app.core.token_blacklist import token_blacklist
 from app.main import app
 from app.middleware.security import lockout_manager
 from app.repositories.user_repo import UserRepository
+from app.services.auth_service import InvalidCredentialsError
 
 client = TestClient(app)
 
@@ -87,6 +88,19 @@ class TestAccountLockout:
             f"Account was never locked after {len(statuses)} failed logins. "
             f"Statuses: {statuses}"
         )
+
+    def test_the_lockout_does_not_depend_on_the_words_of_the_error(self, monkeypatch):
+        class Reworded(InvalidCredentialsError):
+            def __init__(self):
+                super().__init__()
+                self.detail = "Email o password errati"
+
+        monkeypatch.setattr("app.services.auth_service.InvalidCredentialsError", Reworded)
+        _register("locktest@example.com")
+        for _ in range(lockout_manager.MAX_FAILED_ATTEMPTS):
+            _login("locktest@example.com", "WrongP@ssword1!")
+
+        assert lockout_manager.is_locked("locktest@example.com")[0] is True
 
     def test_lockout_blocks_even_the_correct_password(self):
         """A lockout that the real password bypasses protects nothing: the

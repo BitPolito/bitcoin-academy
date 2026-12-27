@@ -52,7 +52,7 @@ describe("SIGTERM", () => {
     process.exit.mock.restore();
   });
 
-  const retrieve = () => fetch(`${base}/retrieve`, { method: "POST", body: "{}" });
+  const retrieve = () => fetch(`${base}/retrieve`, { method: "POST", body: '{"workspace":"c1"}' });
 
   it("refuses new requests and finishes the running one before it unloads the models", async () => {
     const running = retrieve().then((res) => res.json());

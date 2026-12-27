@@ -23,6 +23,7 @@ from app.api.content_api import router as content_router
 from app.api.outline_api import router as outline_router
 from app.api.quizzes_api import router as quizzes_router
 from app.api.study_api import router as study_router
+from app.api.study_session_api import router as study_session_router
 from app.db.session import init_db, get_db
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
@@ -72,8 +73,21 @@ async def lifespan(app: FastAPI):
         app.state.arq_pool = None
         from app.db.session import get_db_context  # noqa: PLC0415
         from app.services.generation_run_service import fail_interrupted_runs  # noqa: PLC0415
+        from app.db.models import CourseDocument, DocumentProcessingStage, DocumentStatus
+        from sqlalchemy import update
+
         with get_db_context() as db:
             fail_interrupted_runs(db)
+            db.execute(
+                update(CourseDocument)
+                .where(CourseDocument.status == DocumentStatus.PROCESSING)
+                .values(
+                    status=DocumentStatus.ERROR,
+                    processing_stage=DocumentProcessingStage.ERROR,
+                    error_message="Ingestion was interrupted by a restart. Reindex to try again.",
+                )
+            )
+            db.commit()
         logger.warning("REDIS_URL not set — document ingestion runs as BackgroundTask (no ARQ)")
     yield
     pool = getattr(app.state, "arq_pool", None)
@@ -173,6 +187,7 @@ app.include_router(content_router)
 app.include_router(outline_router)
 app.include_router(quizzes_router)
 app.include_router(study_router)
+app.include_router(study_session_router)
 
 if settings.DEBUG_MODE:
     from app.api.debug_api import router as debug_router

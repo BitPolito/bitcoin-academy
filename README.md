@@ -124,7 +124,13 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml 
 > **First run:** QVAC downloads the embedding model and, unless generation is disabled, the
 > Qwen model over HTTPS (~3.2 GB total). The site starts
 > meanwhile, and the study page says that the models are loading. The background worker waits
-> until QVAC is healthy, so uploaded documents stay queued until then.
+> until QVAC reports ready, so uploaded documents stay queued until then.
+> The default QVAC healthcheck grace period is four hours for slow connections.
+> Set `QVAC_HEALTH_START_PERIOD` in `infra/.env` to change it. If uploads stay
+> queued, check `docker compose -f infra/docker-compose.yml logs qvac arq-worker`.
+> If the worker is stopped, run
+> `docker compose -f infra/docker-compose.yml up -d arq-worker`
+> (include your usual Compose override files, if any).
 > View progress with `docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml logs -f qvac`.
 > If the download is interrupted, rerun the startup command with the same Compose project
 > and model volume. If you already cached the default models via the QVAC registry, set
@@ -138,7 +144,11 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml 
 | QVAC service | http://localhost:3001 |
 | Swagger UI | http://localhost:8000/docs |
 
-Production base only (no dev overrides):
+The dev command opens Postgres, Redis and QVAC to this computer only, and the frontend and the API to
+the network. Do not use it on a server.
+
+Production base only (no dev overrides). On a server always name the file, as here: a plain
+`docker compose up` inside `infra/` loads the development overrides too.
 ```bash
 cp .env.example infra/.env   # then set your own values
 docker compose -f infra/docker-compose.yml up --build
@@ -155,6 +165,34 @@ the build, and the domain in `infra/Caddyfile`.
 The production base does not publish the QVAC port: only the API reaches it, over the Compose
 network. The dev command above (with `docker-compose.override.yml`) maps it to `localhost:3001`,
 for example to run the backend natively against the QVAC container.
+
+### Server with an NVIDIA GPU
+
+Linux x86-64 only. Without these steps the same stack runs on the CPU.
+
+1. Install the NVIDIA driver, version 580 or later (the models use CUDA 13), and check it with
+   `nvidia-smi`.
+2. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
+   then connect it to Docker:
+   ```bash
+   sudo nvidia-ctk runtime configure --runtime=docker
+   sudo systemctl restart docker
+   docker run --rm --gpus all ubuntu nvidia-smi   # must show the card
+   ```
+3. Prepare `infra/.env` as for the production base, then start with both files:
+   ```bash
+   docker compose -f infra/docker-compose.yml -f infra/docker-compose.gpu.yml up -d --build
+   ```
+4. Check that the model is on the card. The log must say `the LLM runs on: gpu`, and `nvidia-smi`
+   must show the memory in use:
+   ```bash
+   docker compose -f infra/docker-compose.yml -f infra/docker-compose.gpu.yml logs qvac | grep "runs on"
+   ```
+
+If the log says `cpu`, the container does not see the driver: repeat the last command of step 2. The
+runtime does not report a GPU that it cannot use.
+
+This setup has not run on a real card yet (#473).
 
 ---
 
@@ -189,8 +227,11 @@ these in `infra/.env`.
 | `QVAC_SERVICE_URL` | `http://localhost:3001` | URL of the QVAC Node.js service |
 | `QVAC_MODEL_TRANSPORT` | `https` in Docker, `registry` otherwise | Source for the default model downloads; HTTPS uses pinned copies of the same models |
 | `QVAC_EMB_SRC` | unset | Optional override of the embedding model source |
+| `QVAC_HEALTH_START_PERIOD` | `4h`, set in `infra/.env` | Grace period for the QVAC healthcheck while models download and load |
 | `QVAC_INGEST_DIR` | `./qvac_ingest` | Where the pipeline writes JSONL files for QVAC |
-| `QVAC_STALL_TIMEOUT` | `600`, set in `infra/.env` | Seconds without a token after which the QVAC service gives up on a generation; raise it if long prompts fail on slow hardware |
+| `QVAC_STALL_TIMEOUT` | `600`, set in `infra/.env` | Seconds without a token after which the QVAC service gives up on a generation and ends its process, which Docker starts again; raise it if long prompts fail on slow hardware |
+| `QVAC_HOST` | `127.0.0.1`; `0.0.0.0` in the Docker image | Address the QVAC service listens on. It has no sign-in: never open it to a network you do not trust |
+| `QVAC_ALLOWED_HOSTS` | `localhost,127.0.0.1,qvac`, set in `infra/.env` | Names, without the port, by which the QVAC service can be called. Add the name used in `QVAC_SERVICE_URL` if it is another one |
 | `QVAC_INGEST_TIMEOUT` | `3600` | Seconds to index one document, without the wait behind the others |
 | `RAG_TOP_K` | `5` | Chunks passed to the LLM after reranking |
 | `RAG_RETRIEVE_K` | `20` | Candidates fetched from the dense + sparse pool |

@@ -247,6 +247,10 @@ async def test_restarting_the_api_closes_the_runs_it_was_executing(db, course, m
         GenerationRun(id="active", course_id="c", doc_ids_json="[]", status=GenerationRunStatus.RUNNING),
         GenerationRun(id="old", course_id="c", doc_ids_json="[]", status=GenerationRunStatus.DONE),
     ])
+    db.add_all([
+        CourseDocument(id="interrupted", course_id="c", filename="a.pdf", status="processing"),
+        CourseDocument(id="complete", course_id="c", filename="b.pdf", status="ready"),
+    ])
     db.commit()
     monkeypatch.setattr(main, "init_db", lambda: None)
     monkeypatch.setattr("app.db.session.SessionLocal", lambda: Session(db.get_bind()))
@@ -260,6 +264,33 @@ async def test_restarting_the_api_closes_the_runs_it_was_executing(db, course, m
 
     db.expire_all()
     assert {run.id: run.status for run in db.query(GenerationRun)} == statuses
+
+    interrupted = db.get(CourseDocument, "interrupted")
+    assert interrupted.status == ("processing" if queue_url else "error")
+    if not queue_url:
+        assert interrupted.processing_stage == "error"
+        assert "Reindex" in interrupted.error_message
+    assert db.get(CourseDocument, "complete").status == "ready"
+
+
+async def test_worker_waits_through_qvac_connection_failure_and_loading(monkeypatch):
+    from app.workers import arq_worker
+
+    get = AsyncMock(side_effect=[
+        httpx.ConnectError("starting"),
+        httpx.Response(503),
+        httpx.Response(200),
+    ])
+    client = AsyncMock()
+    client.__aenter__.return_value.get = get
+    monkeypatch.setattr(arq_worker.httpx, "AsyncClient", lambda **kwargs: client)
+    sleep = AsyncMock()
+    monkeypatch.setattr(arq_worker.asyncio, "sleep", sleep)
+
+    await arq_worker.WorkerSettings.on_startup({})
+
+    assert get.await_count == 3
+    assert sleep.await_count == 2
 
 
 @pytest.fixture

@@ -368,9 +368,15 @@ The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`
 polls this endpoint every 30 seconds and shows a different banner for loading, failed and
 unreachable, which clears when the models are ready.
 
+The service has no sign-in. Outside Docker it listens on `127.0.0.1` only, and it answers only to the
+host names in `QVAC_ALLOWED_HOSTS`. It refuses course and document ids that are not plain identifiers
+(HTTP 400) and bodies over 2 MB (413). The control tokens of the chat template reach the model as plain
+text when they are part of a question or of a document.
+
 A generation has no overall time limit. The QVAC service alone decides that the model hangs, after
 `QVAC_STALL_TIMEOUT` seconds (600) without a token: it cancels the run and answers with an error
-(HTTP 504, or an `[ERROR]` frame when streaming). Until then a waiting or running request gets a
+(HTTP 504, or an `[ERROR]` frame when streaming). Then the process ends, because the same engine would
+fail the next requests too, and Docker starts it again. Until then a waiting or running request gets a
 sign of life every 15 seconds: an SSE comment on `/stream`, and `102 Processing` on the JSON routes
 for callers that send `X-Wait-For-Model`. The API gives up after 60 seconds of silence, which means
 that the service itself is gone.
@@ -436,7 +442,9 @@ when `ENVIRONMENT=production`.
 If Redis goes offline while an authenticated request is checking token or token
 family revocation, the API stops the request and returns HTTP 503 with
 `SESSION_VALIDATION_UNAVAILABLE`. The client can retry after Redis recovers.
-A Redis that does not answer counts as offline after one second.
+A Redis that does not answer counts as offline after one second. The same holds when Redis is
+offline while the API starts: with `REDIS_URL` set, sessions and lockouts are never kept in the
+memory of one process.
 
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
@@ -739,11 +747,48 @@ read.
 
 ---
 
+### 29. Server-side study session persistence — ✅ Implemented
+
+Study history must survive logout, a browser change, or a different device — not live only in
+`localStorage`, which is lost on cleared site data and never exists on a second device.
+
+**Implementation.** `study_session` and `study_turn` tables persist each study interaction
+(question, answer, citations, action, duration, model tier), scoped to one user and one course.
+`POST /courses/{course_id}/study` and `/study/stream` accept an optional `session_id`; when given
+and owned by the caller, the resulting turn is appended server-side (the streaming path persists
+once the stream completes, never a partial answer). `GET/POST/DELETE
+/courses/{course_id}/sessions[/{id}]` list, create, fetch and delete sessions, every lookup scoped
+to the requesting user and course so a session_id from the wrong course or another user's session
+is reported as not-found, never confirmed or leaked. The endpoints answer only users who can read
+the course. Citations are stored with `doc_id`, `page`/
+`slide`/`section` and `chunk_id`, so a restored turn still resolves to its exact source chunk.
+Feedback submitted on a study answer can carry the turn's id (`AnswerFeedback.turn_id`, nullable,
+`ON DELETE SET NULL`), tracing the signal back to what was actually asked — see requirement 27.
+
+**Retention.** No automatic expiry: a session persists until the user explicitly deletes it (the
+acceptance bar is "nothing is lost," not "everything is kept forever"). Deleting the account or the
+course deletes its sessions too. Revisit this once storage volume or privacy
+requirements call for a TTL; none have surfaced yet.
+
+**Frontend.** The study workspace lazily creates a server session on first use per course,
+tags every study action (buffered or streamed) with it, and keeps only the session's id in
+`localStorage`, for each user of the browser, together with what the server does not have: free-form
+chat, and older results not imported yet. On load it resumes that session and imports any remaining local results turn by turn.
+A result leaves `localStorage` only once the server has stored it, so a failed import is retried on
+the next load. A history panel lists, resumes and deletes past sessions for the current course.
+
+**Not yet done.** Only study actions persist — the free-form chat (requirement 26) path is
+unaffected. Streamed answers don't return a `turn_id` over SSE, so a streamed turn can't yet be
+linked to feedback specifically (study actions have no feedback UI at all yet, buffered or
+streamed — only the free-form chat path does).
+
+---
+
 ## Summary
 
 | Status | Count | Requirements |
 |---|---|---|
-| ✅ Implemented | 23 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23, 26, 27, 28 |
+| ✅ Implemented | 24 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23, 26, 27, 28, 29 |
 | 🟡 Partial | 5 | 8, 15, 20, 24, 25 |
 | 🔴 Not implemented | 0 | — |
 
@@ -769,3 +814,11 @@ Selected behaviours are configurable and their defaults matter when reading this
 | Docling parser | off | Opt-in higher-quality PDF parsing with fallback |
 
 The full variable reference lives in the README and the configuration document.
+
+### Interrupted document ingestion
+
+When the API starts without Redis, documents left in processing are marked as
+failed so the user can reindex them. With Redis, the worker owns those jobs and
+an API restart leaves their status alone. Compose starts the worker when the
+QVAC container starts. The worker waits for QVAC readiness before taking jobs
+from Redis, including during a slow first model download.

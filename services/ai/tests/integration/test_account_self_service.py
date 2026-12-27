@@ -19,6 +19,8 @@ from app.db.models import (
     QuizAttempt,
     QuizScope,
     Resource,
+    StudySession,
+    StudyTurn,
     User,
     UserBadge,
     UserLessonProgress,
@@ -273,6 +275,11 @@ class TestDeleteAccount:
             Resource(title="Notes", parent_type="course", parent_id=course.id, created_by=user_id),
         ])
         db.commit()
+        sessions = f"/api/courses/{course.id}/sessions"
+        study = client.post(sessions, json={}, headers=_bearer(session)).json()
+        turn = {"action": "explain", "query": "What is a block?", "answer": "A block is"}
+        client.post(f"{sessions}/{study['id']}/turns", json=turn, headers=_bearer(session))
+        assert db.query(StudyTurn).count() == 1
         client.post(
             "/api/progress/update",
             json={"lesson_id": lessons[0].id, "course_id": course.id, "status": "completed"},
@@ -293,6 +300,8 @@ class TestDeleteAccount:
             UserBadge,
             Certificate,
             Enrolment,
+            StudySession,
+            StudyTurn,
         ):
             assert db.query(model).count() == 0
         assert db.query(Course).filter_by(id=course_id).one().owner_id is None

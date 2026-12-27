@@ -39,7 +39,7 @@ export default function ResetPasswordPage() {
           submitLabel="Save the password"
           onSubmit={async (form) => {
             await resetPassword(readToken(), form.get('password') as string);
-            router.replace('/login?message=Password changed. Please sign in.');
+            router.replace('/login?message=password-changed');
           }}
         >
           <NewPasswordFields />
