@@ -368,9 +368,15 @@ The API's `GET /health` reports the same state in `qvac`: `connected`, `loading`
 polls this endpoint every 30 seconds and shows a different banner for loading, failed and
 unreachable, which clears when the models are ready.
 
+The service has no sign-in. Outside Docker it listens on `127.0.0.1` only, and it answers only to the
+host names in `QVAC_ALLOWED_HOSTS`. It refuses course and document ids that are not plain identifiers
+(HTTP 400) and bodies over 2 MB (413). The control tokens of the chat template reach the model as plain
+text when they are part of a question or of a document.
+
 A generation has no overall time limit. The QVAC service alone decides that the model hangs, after
 `QVAC_STALL_TIMEOUT` seconds (600) without a token: it cancels the run and answers with an error
-(HTTP 504, or an `[ERROR]` frame when streaming). Until then a waiting or running request gets a
+(HTTP 504, or an `[ERROR]` frame when streaming). Then the process ends, because the same engine would
+fail the next requests too, and Docker starts it again. Until then a waiting or running request gets a
 sign of life every 15 seconds: an SSE comment on `/stream`, and `102 Processing` on the JSON routes
 for callers that send `X-Wait-For-Model`. The API gives up after 60 seconds of silence, which means
 that the service itself is gone.
@@ -436,7 +442,9 @@ when `ENVIRONMENT=production`.
 If Redis goes offline while an authenticated request is checking token or token
 family revocation, the API stops the request and returns HTTP 503 with
 `SESSION_VALIDATION_UNAVAILABLE`. The client can retry after Redis recovers.
-A Redis that does not answer counts as offline after one second.
+A Redis that does not answer counts as offline after one second. The same holds when Redis is
+offline while the API starts: with `REDIS_URL` set, sessions and lockouts are never kept in the
+memory of one process.
 
 NextAuth login and token refresh use the shared API base URL. In Docker,
 `API_BASE_URL=http://api:8000/api` routes these server requests to the API service.
