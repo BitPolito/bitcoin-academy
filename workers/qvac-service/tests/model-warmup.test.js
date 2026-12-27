@@ -55,6 +55,18 @@ describe("model warmup (enabled by default)", () => {
     assert.equal(call.stream, false);
   });
 
+  it("logs the device that the LLM runs on", async () => {
+    mockCompletion.mock.mockImplementationOnce(() => ({
+      text: Promise.resolve("Hi!"),
+      stats: Promise.resolve({ backendDevice: "gpu" }),
+    }));
+    const log = mock.method(console, "log", () => {});
+    await initModels();
+    const lines = log.mock.calls.map((call) => call.arguments[0]);
+    log.mock.restore();
+    assert.ok(lines.includes("[qvac] the LLM runs on: gpu"));
+  });
+
   it("does not crash startup when the embedding warmup call fails", async () => {
     mockEmbed.mock.mockImplementationOnce(async () => {
       throw new Error("warmup boom");

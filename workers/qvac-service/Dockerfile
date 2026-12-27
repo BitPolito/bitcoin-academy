@@ -1,6 +1,6 @@
 # node:22-slim (glibc), not alpine (musl): the QVAC native runtime and its C++
 # addons (rocksdb, llamacpp) are built against glibc and need libatomic/libvulkan.
-FROM node:22-slim
+FROM node:22-slim AS service
 
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 libvulkan1 curl \
     && rm -rf /var/lib/apt/lists/*
@@ -60,3 +60,21 @@ COPY . .
 ENV QVAC_WORKER_PATH=/app/src/worker.slim.js
 
 CMD ["node", "src/server.js"]
+
+# For a server with an NVIDIA GPU (infra/docker-compose.gpu.yml). The QVAC runtime has a CUDA
+# module, but not the CUDA 13 libraries that it loads. The driver comes from the host.
+FROM python:3.11-slim AS cuda-libraries
+RUN pip install --no-cache-dir --no-deps --target /cuda \
+    nvidia-cublas==13.11.0.59 nvidia-cuda-runtime==13.5.76 nvidia-cuda-nvrtc==13.5.79
+
+FROM service AS gpu
+COPY --from=cuda-libraries /cuda/nvidia/cu13/lib /usr/local/lib/cuda
+# Without a library the runtime uses the CPU and says nothing: stop the build instead.
+# libcuda.so.1 is part of the driver, which only a running container has.
+RUN echo /usr/local/lib/cuda > /etc/ld.so.conf.d/cuda.conf && ldconfig \
+    && ldd node_modules/@qvac/fabric-linux-x64/prebuilds/linux-x64/*/libqvac-ggml-cuda.so > /tmp/ldd \
+    && ! grep "not found" /tmp/ldd | grep -v "libcuda.so.1" \
+    && rm /tmp/ldd
+
+# The default image: CPU only.
+FROM service

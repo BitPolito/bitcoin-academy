@@ -156,6 +156,34 @@ The production base does not publish the QVAC port: only the API reaches it, ove
 network. The dev command above (with `docker-compose.override.yml`) maps it to `localhost:3001`,
 for example to run the backend natively against the QVAC container.
 
+### Server with an NVIDIA GPU
+
+Linux x86-64 only. Without these steps the same stack runs on the CPU.
+
+1. Install the NVIDIA driver, version 580 or later (the models use CUDA 13), and check it with
+   `nvidia-smi`.
+2. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
+   then connect it to Docker:
+   ```bash
+   sudo nvidia-ctk runtime configure --runtime=docker
+   sudo systemctl restart docker
+   docker run --rm --gpus all ubuntu nvidia-smi   # must show the card
+   ```
+3. Prepare `infra/.env` as for the production base, then start with both files:
+   ```bash
+   docker compose -f infra/docker-compose.yml -f infra/docker-compose.gpu.yml up -d --build
+   ```
+4. Check that the model is on the card. The log must say `the LLM runs on: gpu`, and `nvidia-smi`
+   must show the memory in use:
+   ```bash
+   docker compose -f infra/docker-compose.yml -f infra/docker-compose.gpu.yml logs qvac | grep "runs on"
+   ```
+
+If the log says `cpu`, the container does not see the driver: repeat the last command of step 2. The
+runtime does not report a GPU that it cannot use.
+
+This setup has not run on a real card yet (#473).
+
 ---
 
 ## Configuration

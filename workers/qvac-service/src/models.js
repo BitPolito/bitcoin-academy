@@ -113,6 +113,8 @@ async function _loadLlm() {
         stream: false,
       });
       await result.text;
+      // Without its libraries or driver the runtime leaves the GPU and does not report it.
+      console.log(`[qvac] the LLM runs on: ${(await result.stats)?.backendDevice ?? "unknown"}`);
     });
   }
 }
