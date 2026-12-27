@@ -766,3 +766,11 @@ Selected behaviours are configurable and their defaults matter when reading this
 | Docling parser | off | Opt-in higher-quality PDF parsing with fallback |
 
 The full variable reference lives in the README and the configuration document.
+
+### Interrupted document ingestion
+
+When the API starts without Redis, documents left in processing are marked as
+failed so the user can reindex them. With Redis, the worker owns those jobs and
+an API restart leaves their status alone. Compose starts the worker when the
+QVAC container starts. The worker waits for QVAC readiness before taking jobs
+from Redis, including during a slow first model download.

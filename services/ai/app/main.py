@@ -72,8 +72,21 @@ async def lifespan(app: FastAPI):
         app.state.arq_pool = None
         from app.db.session import get_db_context  # noqa: PLC0415
         from app.services.generation_run_service import fail_interrupted_runs  # noqa: PLC0415
+        from app.db.models import CourseDocument, DocumentProcessingStage, DocumentStatus
+        from sqlalchemy import update
+
         with get_db_context() as db:
             fail_interrupted_runs(db)
+            db.execute(
+                update(CourseDocument)
+                .where(CourseDocument.status == DocumentStatus.PROCESSING)
+                .values(
+                    status=DocumentStatus.ERROR,
+                    processing_stage=DocumentProcessingStage.ERROR,
+                    error_message="Ingestion was interrupted by a restart. Reindex to try again.",
+                )
+            )
+            db.commit()
         logger.warning("REDIS_URL not set — document ingestion runs as BackgroundTask (no ARQ)")
     yield
     pool = getattr(app.state, "arq_pool", None)
