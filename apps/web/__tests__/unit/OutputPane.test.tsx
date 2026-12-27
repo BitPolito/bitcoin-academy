@@ -715,6 +715,20 @@ describe('OutputPane', () => {
       expect(mockStudyStream).not.toHaveBeenCalled();
     });
 
+    it('answers a typed question with passages only in RAG-only mode', async () => {
+      mockStudyAction.mockResolvedValue(retrieved);
+      render(<OutputPane {...defaultProps} />);
+      fireEvent.click(screen.getByRole('button', { name: /rag only/i }));
+      const input = screen.getByRole('textbox', { name: /message input/i });
+      fireEvent.change(input, { target: { value: 'What is mining?' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      await waitFor(() =>
+        expect(mockStudyAction).toHaveBeenCalledWith('course-123', 'retrieve', 'What is mining?', 'tok', true, undefined),
+      );
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
     it('shows why a retrieval failed and accepts another request', async () => {
       mockStudyAction.mockRejectedValue(new Error('The course search service is unavailable.'));
       render(<OutputPane {...defaultProps} />);
@@ -779,6 +793,21 @@ describe('OutputPane', () => {
         );
       },
     );
+
+    it('lets the student rate the answer that takes the place of a rated one', async () => {
+      mockSend
+        .mockRejectedValueOnce(new Error('Network error'))
+        .mockImplementationOnce(async (_c, _m, onToken) => onToken('A chain of blocks.'));
+      mockFeedback.mockResolvedValue(undefined);
+      const user = await ask('What is Bitcoin?');
+      await user.click(await screen.findByTitle('Not helpful'));
+      await screen.findByText('Thanks for the feedback');
+      await user.click(screen.getByRole('button', { name: /retry/i }));
+
+      await screen.findByText('A chain of blocks.');
+      expect(screen.queryByText('Thanks for the feedback')).not.toBeInTheDocument();
+      expect(screen.getByTitle('Helpful')).toBeInTheDocument();
+    });
 
     it('does not thank for a rating that was not saved', async () => {
       mockSend.mockImplementation(async (_c, _m, onToken) => onToken('A chain of blocks.'));

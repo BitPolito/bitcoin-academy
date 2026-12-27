@@ -172,7 +172,10 @@ function LoginForm() {
             </p>
           )}
           <p className="mt-2 text-right text-[13px]">
-            <Link href="/forgot-password" className="underline">
+            <Link
+              href={withCallback('/forgot-password', searchParams.get('callbackUrl'))}
+              className="underline"
+            >
               Forgot password?
             </Link>
           </p>

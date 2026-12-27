@@ -3,6 +3,7 @@ import { useSession } from 'next-auth/react';
 import LessonQuizPage from '@/app/courses/[courseId]/lessons/[lessonId]/quiz/page';
 import { QuizPage } from '@/components/assessment/QuizPage';
 import { SourcePane } from '@/components/study/SourcePane';
+import { ApiError } from '@/lib/api';
 import { submitQuizAttempt } from '@/lib/services/chapterTests';
 
 jest.mock('next-auth/react', () => ({ useSession: jest.fn() }));
@@ -89,7 +90,7 @@ it('loads the lesson quiz from the endpoint open to students', async () => {
 });
 
 it('waits for authentication and shows a clear state when no quiz exists', async () => {
-  const loadQuiz = jest.fn().mockRejectedValue(new Error('No quiz'));
+  const loadQuiz = jest.fn().mockRejectedValue(new ApiError(404, 'Quiz not found'));
   (useSession as jest.Mock).mockReturnValue({ data: null });
   const { rerender } = render(
     <QuizPage courseId="course-1" kind="Lesson Quiz" loadQuiz={loadQuiz} />

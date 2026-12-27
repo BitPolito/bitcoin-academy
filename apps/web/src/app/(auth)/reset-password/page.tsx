@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useSyncExternalStore } from 'react';
 
 import { AccountForm, NewPasswordFields } from '@/components/account/AccountForm';
+import { takeAfterRecovery, withCallback } from '@/lib/auth/callback';
 import { resetPassword } from '@/lib/services/account';
 
 // The emailed link carries the token after the #, which browsers send to no server.
@@ -39,7 +40,7 @@ export default function ResetPasswordPage() {
           submitLabel="Save the password"
           onSubmit={async (form) => {
             await resetPassword(readToken(), form.get('password') as string);
-            router.replace('/login?message=password-changed');
+            router.replace(withCallback('/login?message=password-changed', takeAfterRecovery()));
           }}
         >
           <NewPasswordFields />
