@@ -90,9 +90,7 @@ function SignupForm() {
       });
 
       if (result?.error) {
-        router.push(
-          withCallback('/login?message=Registration successful. Please log in.', requestedPage)
-        );
+        router.push(withCallback('/login?message=registered', requestedPage));
       } else if (result?.ok) {
         openPage(callbackUrl);
       }
@@ -293,9 +291,7 @@ function SignupForm() {
             <div className="w-full border-t form-divider-line" />
           </div>
           <div className="relative flex justify-center text-sm">
-            <span className="form-divider-text">
-              Already have an account?
-            </span>
+            <span className="form-divider-text">Already have an account?</span>
           </div>
         </div>
 

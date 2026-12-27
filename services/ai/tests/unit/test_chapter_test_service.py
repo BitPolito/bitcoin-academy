@@ -99,6 +99,19 @@ def test_build_chapter_test_creates_test_and_quiz():
     assert quiz.scope == QuizScope.CHAPTER_TEST
 
 
+def test_a_chapter_test_keeps_the_passing_score_and_the_sources(monkeypatch):
+    monkeypatch.setattr(chapter_test_service.settings, "QUIZ_PASSING_SCORE", 85)
+    db = _make_db()
+    chapter, _ = _seed_chapter(db, n_lessons=1, questions_per_lesson=1)
+    db.query(Question).update({"source_ref": "doc_p0001"})
+
+    quiz = chapter_test_service.get_chapter_test_quiz(
+        db, chapter_test_service.build_chapter_test(db, chapter.id))
+
+    assert quiz.passing_score == 85
+    assert [q.source_ref for q in db.query(Question).filter_by(quiz_id=quiz.id)] == ["doc_p0001"]
+
+
 def test_build_chapter_test_caps_per_lesson_and_total():
     db = _make_db()
     chapter, lessons = _seed_chapter(db, n_lessons=2, questions_per_lesson=5)

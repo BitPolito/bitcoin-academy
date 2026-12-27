@@ -33,7 +33,7 @@ from app.schemas.auth_schemas import (
 )
 from app.db.models import User
 from app.services import email_service
-from app.services.auth_service import AuthService, get_auth_service
+from app.services.auth_service import AuthService, InvalidCredentialsError, get_auth_service
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -145,10 +145,8 @@ def login(
         # Clear failed attempts on successful login
         lockout_manager.clear_attempts(data.email)
         return result
-    except Exception as e:
-        # Record failed attempt on authentication failure
-        if "Invalid email or password" in str(e):
-            _record_failed_attempt(data.email)
+    except InvalidCredentialsError:
+        _record_failed_attempt(data.email)
         raise
 
 

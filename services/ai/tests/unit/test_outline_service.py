@@ -233,7 +233,7 @@ def test_persist_outline_creates_chapters_and_lessons():
         ]
     }
 
-    _persist_outline(course.id, outline, candidates, db)
+    _persist_outline(course.id, outline, candidates, db, set(), "")
 
     chapters = db.query(Chapter).filter(Chapter.course_id == course.id).all()
     assert len(chapters) == 1
@@ -310,7 +310,7 @@ def test_persist_outline_replaces_previous_drafts():
         }
     ]
 
-    _persist_outline(course.id, outline, candidates, db)
+    _persist_outline(course.id, outline, candidates, db, set(), "")
 
     chapters = db.query(Chapter).filter(Chapter.course_id == course.id).all()
     assert len(chapters) == 1

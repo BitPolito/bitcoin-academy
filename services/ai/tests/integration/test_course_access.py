@@ -23,6 +23,7 @@ from app.db.models import (
     GenerationRun,
     Quiz,
     QuizAttempt,
+    StudySession,
     User,
     UserRole,
 )
@@ -41,7 +42,8 @@ ALIASES = {
     "target_chapter_id": "chapter_id",
 }
 # Ids that do not. A new name must go in one of these three groups.
-OTHER_IDS = {"certificate_id", "session_id", "user_id"}
+# doc_id and chunk_id are in the citations of an imported turn: stored as text, never looked up.
+OTHER_IDS = {"certificate_id", "chunk_id", "doc_id", "session_id", "turn_id", "user_id"}
 # They only return what the caller did, so they answer everybody.
 OWN_HISTORY = {("GET", "/api/users/me/quiz-attempts")}
 
@@ -120,7 +122,6 @@ MANAGED = [
     ("GET", "/api/lessons/{lesson_id}/content"),
     ("PATCH", "/api/courses/{course_id}"),
     ("PATCH", "/api/courses/{course_id}/enrolment"),
-    ("PATCH", "/api/courses/{course_id}/outline"),
     ("PATCH", "/api/lessons/{lesson_id}"),
     ("POST", "/api/chapters/{chapter_id}/test/generate"),
     ("POST", "/api/courses/{course_id}/content/generate"),
@@ -193,7 +194,9 @@ def _make_course(db, owner: User) -> tuple[Course, dict[str, str]]:
         id=str(uuid.uuid4()), course_id=course.id, filename="notes.pdf", section_tree_json="[]"
     )
     run = GenerationRun(id=str(uuid.uuid4()), course_id=course.id, doc_ids_json="[]", status="done")
-    db.add_all([quiz, test_quiz, document, run])
+    now = "2026-01-01T00:00:00+00:00"
+    study = StudySession(user_id=owner.id, course_id=course.id, started_at=now, last_active_at=now)
+    db.add_all([quiz, test_quiz, document, run, study])
     db.add(ChapterTest(chapter_id=lesson.chapter_id, title="Test", quizzes=[test_quiz]))
     db.commit()
     return course, {
@@ -203,6 +206,7 @@ def _make_course(db, owner: User) -> tuple[Course, dict[str, str]]:
         "lesson_id": lesson.id,
         "quiz_id": quiz.id,
         "run_id": run.id,
+        "session_id": study.id,
         "user_id": owner.id,
     }
 
