@@ -62,6 +62,22 @@ describe('LoginPage', () => {
 
       expect(screen.getByText(/session has expired/i)).toBeInTheDocument();
     });
+
+    it.each([
+      ['registered', 'Registration successful. Please log in.'],
+      ['password-changed', 'Password changed. Please sign in.'],
+      ['account-deleted', 'Your account has been deleted.'],
+    ])('explains the code %s', (code, notice) => {
+      mockSearchParams.get.mockImplementation((key: string) => (key === 'message' ? code : null));
+      render(<LoginPage />);
+      expect(screen.getByText(notice)).toBeInTheDocument();
+    });
+
+    it.each(['Call this number', 'constructor'])('does not show the unknown code %s', (code) => {
+      mockSearchParams.get.mockImplementation((key: string) => (key === 'message' ? code : null));
+      const { container } = render(<LoginPage />);
+      expect(container.querySelector('.form-alert-info')).toBeNull();
+    });
   });
 
   it('sends the form with POST', () => {
