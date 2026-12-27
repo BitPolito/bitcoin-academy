@@ -193,6 +193,21 @@ describe("the language of a typed question (#476)", () => {
   });
 });
 
+describe("the reasoning of the model", () => {
+  for (const [said, answer] of [
+    ["<think>hmm</think>Answer", "Answer"],
+    ["<think>hmm, the answer is", ""],
+  ]) {
+    it(`never reaches the reader of "${said}"`, async () => {
+      const { seen } = await call("/generate");
+      runs[0].say(said);
+      runs[0].end();
+      await settle();
+      assert.equal(JSON.parse(seen.text).answer, answer);
+    });
+  }
+});
+
 describe("a long generation", () => {
   it("shows life on /stream while thinking and while queued, then answers", async () => {
     const first = await call("/stream");

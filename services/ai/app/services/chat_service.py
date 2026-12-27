@@ -39,6 +39,7 @@ def _clean_answer(text: str) -> str:
 
 # Same wording as the study stream; the client shows it below the partial answer.
 INTERRUPTED = "[ERROR] Answer interrupted. Please retry."
+_NOT_GENERATED = "[ERROR] The answer could not be generated."
 
 # RAG_MAX_CONTEXT_TOKENS: rough token budget (words × 1.3) for context blocks.
 _MAX_CONTEXT_TOKENS = int(os.getenv("RAG_MAX_CONTEXT_TOKENS", "6000"))
@@ -161,11 +162,12 @@ async def answer(
 ) -> ChatResult:
     """Hybrid RAG answer: dense (QVAC) + sparse (BM25) → RRF → rerank → parent context → LLM."""
     from app.rag.query_rewriter import expand_query  # noqa: PLC0415
-    from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
+    from app.services.cache_service import answer_key, get_cached, set_cached  # noqa: PLC0415
 
     # Semantic cache — skip pipeline on near-duplicate query.
+    cache_key = answer_key(question, course_id, "chat")
     # The answer to a follow-up depends on the conversation, which the cache does not know.
-    cached = None if history else get_cached(question, course_id)
+    cached = None if history else get_cached(cache_key, course_id)
     if cached is not None:
         return ChatResult(
             answer=cached["answer"],
@@ -226,7 +228,7 @@ async def answer(
         for c in citations
     ]
     if not history:
-        set_cached(question, course_id, {
+        set_cached(cache_key, course_id, {
             "answer": answer_text,
             "citations": citations_json,
             "retrieval_used": bool(citations),
@@ -251,10 +253,11 @@ async def stream_answer(
     """
     import json as _json  # noqa: PLC0415
     from app.rag.query_rewriter import expand_query  # noqa: PLC0415
-    from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
+    from app.services.cache_service import answer_key, get_cached, set_cached  # noqa: PLC0415
 
+    cache_key = answer_key(question, course_id, "chat")
     # The answer to a follow-up depends on the conversation, which the cache does not know.
-    cached = None if history else get_cached(question, course_id)
+    cached = None if history else get_cached(cache_key, course_id)
     if cached is not None:
         yield cached["answer"]
         yield "\x00CITATIONS\x00" + _json.dumps(cached.get("citations", []))
@@ -312,9 +315,15 @@ async def stream_answer(
                 # Treat any error token as a stream failure.
                 if isinstance(token, str) and token.startswith("[ERROR]"):
                     logger.warning("QVAC /stream error token: %s", token)
-                    break
+                    yield INTERRUPTED if accumulated else _NOT_GENERATED
+                    return
                 yield token
                 accumulated.append(token)
+    except httpx.ReadTimeout as exc:
+        # The model hangs: /generate would wait for it as long again.
+        logger.warning("QVAC /stream timed out (%s)", exc)
+        yield INTERRUPTED if accumulated else _NOT_GENERATED
+        return
     except httpx.HTTPError as exc:
         logger.warning("QVAC /stream failed (%s)", exc)
 
@@ -335,7 +344,7 @@ async def stream_answer(
             gen_resp.raise_for_status()
             token = _clean_answer(gen_resp.json().get("answer") or "")
             if not token:
-                yield "[ERROR] The answer could not be generated."
+                yield _NOT_GENERATED
                 return
             yield token
             accumulated.append(token)
@@ -345,7 +354,7 @@ async def stream_answer(
                 yield "[ERROR] " + _MODELS_NOT_READY_ANSWER
                 return
             if not best_passage:
-                yield "[ERROR] The answer could not be generated."
+                yield _NOT_GENERATED
                 return
             snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
             yield f"The answer could not be generated. Most relevant passage:\n\n{snippet}"
@@ -353,7 +362,7 @@ async def stream_answer(
 
     full_answer = "".join(accumulated)
     if full_answer and not history:
-        set_cached(question, course_id, {
+        set_cached(cache_key, course_id, {
             "answer": full_answer,
             "citations": citations_json,
             "retrieval_used": bool(citations),

@@ -149,12 +149,15 @@ async def test_a_wait_longer_than_the_read_timeout_still_ends_in_the_answer(post
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["mute", "stalled"])
-async def test_a_dead_generation_is_reported_once_and_not_started_again(post_to, mode):
+@pytest.mark.parametrize("path,message", [
+    ("study/stream", "Answer interrupted. Please retry."),
+    ("chat/stream", "The answer could not be generated."),
+])
+async def test_a_dead_generation_is_reported_once_and_not_started_again(post_to, mode, path, message):
     async with _worker(mode) as worker, _api() as http:
-        response = await http.post(**post_to("study/stream"))
+        response = await http.post(**post_to(path))
 
-    assert response.text.split("\n\n") == [
-        'data: "[ERROR] Answer interrupted. Please retry."', "data: [DONE]", ""]
+    assert response.text.split("\n\n") == [f'data: "[ERROR] {message}"', "data: [DONE]", ""]
     assert worker.paths == ["/stream"]
     post_to.cache.assert_not_called()
 

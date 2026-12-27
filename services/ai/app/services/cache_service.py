@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import os
+import uuid
 from typing import Any, Optional
 
 from app.core.redis_client import PATIENT_TIMEOUT_SECONDS, TIMEOUT_SECONDS, connect
@@ -35,6 +36,27 @@ def _redis_client(timeout_seconds: int = TIMEOUT_SECONDS):
 
 def _cache_key(course_id: str, query: str) -> str:
     return f"rag:cache:{course_id}:{hashlib.sha256(query.encode()).hexdigest()}"
+
+
+def _version_key(course_id: str) -> str:
+    return f"rag:version:{course_id}"
+
+
+def answer_key(query: str, course_id: str, kind: str) -> str:
+    """The query under which to look for an answer, and to store it once written.
+
+    Read it once, before the search: it holds the version of the course material, so an
+    answer that was being written while the material changed is never given again.
+    """
+    version: Any = 0
+    client = _redis_client() if _ENABLED else None
+    if client is not None:
+        try:
+            version = client.get(_version_key(course_id)) or 0
+        except Exception as exc:
+            logger.debug("Course version unknown: %s", exc)
+            version = uuid.uuid4().hex  # matches no other request
+    return f"{version}:{kind}:{query}"
 
 
 def get_cached(query: str, course_id: str) -> Optional[Any]:
@@ -81,6 +103,7 @@ def invalidate_course(course_id: str) -> int:
     if client is None:
         return 0
     try:
+        client.incr(_version_key(course_id))
         keys = client.keys(f"rag:cache:{course_id}:*")
         if not keys:
             return 0

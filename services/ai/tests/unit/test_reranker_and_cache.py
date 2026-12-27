@@ -322,6 +322,21 @@ def test_courses_do_not_share_answers_and_are_invalidated_alone(cache):
     assert cache.get_cached("q", "course-b") == {"answer": "b"}
 
 
+def test_an_answer_key_changes_with_the_material_and_the_kind_of_answer(cache):
+    before = cache.answer_key("q", "course-a", "chat")
+    other = cache.answer_key("q", "course-b", "chat")
+    assert cache.answer_key("q", "course-a", "chat") == before != cache.answer_key("q", "course-a", "quiz")
+
+    cache.invalidate_course("course-a")
+    assert cache.answer_key("q", "course-a", "chat") != before
+    assert cache.answer_key("q", "course-b", "chat") == other
+
+
+def test_an_unknown_version_never_matches_a_stored_answer(cache, monkeypatch):
+    monkeypatch.setattr(cache._redis_client(), "get", MagicMock(side_effect=RedisConnectionError("refused")), raising=False)
+    assert cache.answer_key("q", "course-a", "chat") != cache.answer_key("q", "course-a", "chat")
+
+
 def test_a_disabled_cache_stores_and_returns_nothing(cache, monkeypatch):
     cache.set_cached("q", "course-1", {"answer": "x"})
     monkeypatch.setattr(cache_service, "_ENABLED", False)

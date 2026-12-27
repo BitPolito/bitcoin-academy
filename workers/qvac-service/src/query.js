@@ -73,7 +73,7 @@ function _stripMarkdown(text) {
 
 // Strip <think>...</think> blocks produced by reasoning models like Qwen3.
 function _stripThinking(text) {
-  return text.replace(/<think>[\s\S]*?<\/think>\s*/gi, "").trim();
+  return text.replace(/<think>[\s\S]*?(<\/think>\s*|$)/gi, "").trim();
 }
 
 const DEFAULT_SYSTEM_PROMPT =
