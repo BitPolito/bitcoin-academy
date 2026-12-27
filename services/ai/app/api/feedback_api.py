@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 from app.core.rate_limit import limiter
 from app.db.models import AnswerFeedback
 from app.db.session import get_db_context
-from app.middleware.auth import CurrentUser, get_current_user
+from app.middleware.auth import CurrentUser
+from app.middleware.course_access import require_course_reader
 
 router = APIRouter(prefix="/api", tags=["Feedback"])
 
@@ -38,7 +39,7 @@ async def submit_feedback(
     request: Request,
     body: FeedbackRequest,
     course_id: str = Path(...),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_course_reader),
 ) -> FeedbackResponse:
     if body.rating not in (1, -1):
         from fastapi import HTTPException  # noqa: PLC0415

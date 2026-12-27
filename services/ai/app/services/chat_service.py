@@ -34,8 +34,11 @@ def _clean_answer(text: str) -> str:
     text = re.sub(r'^#{1,6}\s+', '', text, flags=re.MULTILINE)
     text = re.sub(r'\*{1,2}([^*]+)\*{1,2}', r'\1', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
-    return text if text else "Risposta non disponibile."
+    return text
 
+
+# Same wording as the study stream; the client shows it below the partial answer.
+INTERRUPTED = "[ERROR] Answer interrupted. Please retry."
 
 # RAG_MAX_CONTEXT_TOKENS: rough token budget (words × 1.3) for context blocks.
 _MAX_CONTEXT_TOKENS = int(os.getenv("RAG_MAX_CONTEXT_TOKENS", "6000"))
@@ -49,7 +52,11 @@ _MAX_CONTEXT_TOKENS = int(os.getenv("RAG_MAX_CONTEXT_TOKENS", "6000"))
 # opening a second connection pool. See app.services.qvac_structured for the
 # same pattern.
 _DEFAULT_QVAC_URL = settings.QVAC_SERVICE_URL
-_client = httpx.AsyncClient(base_url=_DEFAULT_QVAC_URL, timeout=60.0)
+
+_RETRIEVAL_DOWN_ANSWER = "The search service is not available. Please try again in a moment."
+_MODELS_NOT_READY_ANSWER = "The AI models are not ready yet. Please try again in a few minutes."
+
+_client = qvac_router.generation_client(_DEFAULT_QVAC_URL)
 _routed_clients: Dict[str, httpx.AsyncClient] = {}
 
 
@@ -58,7 +65,7 @@ def _client_for(base_url: str) -> httpx.AsyncClient:
         return _client
     client = _routed_clients.get(base_url)
     if client is None:
-        client = httpx.AsyncClient(base_url=base_url, timeout=60.0)
+        client = qvac_router.generation_client(base_url)
         _routed_clients[base_url] = client
     return client
 
@@ -96,7 +103,7 @@ async def _retrieve_and_rank(
     """Shared hybrid retrieval, then chat-specific compression and token budget.
 
     Retrieval itself lives in app.rag.retriever so the study actions run the
-    same pipeline. Raises httpx.HTTPError only when every dense source fails.
+    same pipeline. Raises httpx.HTTPError when the dense search fails.
     """
     from app.rag.compressor import compress_passages  # noqa: PLC0415
 
@@ -157,7 +164,8 @@ async def answer(
     from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
 
     # Semantic cache — skip pipeline on near-duplicate query.
-    cached = get_cached(question, course_id)
+    # The answer to a follow-up depends on the conversation, which the cache does not know.
+    cached = None if history else get_cached(question, course_id)
     if cached is not None:
         return ChatResult(
             answer=cached["answer"],
@@ -172,18 +180,19 @@ async def answer(
     except httpx.HTTPError as exc:
         logger.warning("QVAC /retrieve unavailable (%s)", exc)
         return ChatResult(
-            answer="Il servizio di ricerca non è disponibile. Riprova tra qualche istante.",
+            answer=_MODELS_NOT_READY_ANSWER if qvac_router.models_not_ready(exc) else _RETRIEVAL_DOWN_ANSWER,
             citations=[],
             retrieval_used=False,
         )
 
+    best_passage = context_blocks[0]["text"] if context_blocks else ""
     if history:
         history_lines = [
             f"{'Student' if m['role'] == 'user' else 'Tutor'}: {m['content'][:500]}"
             for m in history[-4:]
         ]
         context_blocks.insert(0, {
-            "label": "Cronologia conversazione",
+            "label": "Conversation history",
             "text": "\n".join(history_lines),
         })
 
@@ -196,26 +205,32 @@ async def answer(
             json={"question": question, "context": context_blocks},
         )
         gen_resp.raise_for_status()
-        answer_text = _clean_answer(gen_resp.json().get("answer", ""))
+        answer_text = _clean_answer(gen_resp.json().get("answer") or "")
+        if not answer_text:
+            return ChatResult(answer="No answer is available.", citations=citations, retrieval_used=bool(citations))
     except httpx.HTTPError as exc:
         logger.warning("QVAC /generate failed (%s) — returning truncated context snippet", exc)
-        if context_blocks:
-            raw = context_blocks[0]["text"]
-            snippet = raw[:600].rstrip() + ("…" if len(raw) > 600 else "")
-            answer_text = f"Generazione LLM non disponibile. Passaggio più rilevante:\n\n{snippet}"
+        if qvac_router.models_not_ready(exc):
+            return ChatResult(answer=_MODELS_NOT_READY_ANSWER, citations=[], retrieval_used=False)
+        if best_passage:
+            snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
+            answer_text = f"The answer could not be generated. Most relevant passage:\n\n{snippet}"
         else:
-            answer_text = "Risposta non disponibile."
+            answer_text = "No answer is available."
+        # A failure is not an answer to keep.
+        return ChatResult(answer=answer_text, citations=citations, retrieval_used=bool(citations))
 
     citations_json = [
         {"snippet": c.snippet, "score": c.score, "label": c.label,
          "page": c.page, "slide": c.slide, "section": c.section, "doc_id": c.doc_id}
         for c in citations
     ]
-    set_cached(question, course_id, {
-        "answer": answer_text,
-        "citations": citations_json,
-        "retrieval_used": bool(citations),
-    })
+    if not history:
+        set_cached(question, course_id, {
+            "answer": answer_text,
+            "citations": citations_json,
+            "retrieval_used": bool(citations),
+        })
 
     return ChatResult(answer=answer_text, citations=citations, retrieval_used=bool(citations))
 
@@ -229,14 +244,17 @@ async def stream_answer(
 
     Yields raw token strings.  Ends with a special "\x00CITATIONS\x00<json>"
     sentinel so the client can render citations after streaming completes.
-    Falls back to buffered /generate when QVAC /stream is unavailable.
+    Falls back to buffered /generate when QVAC /stream fails before the first token;
+    after it, ends with INTERRUPTED and caches nothing. A failure without any text to
+    show is one "[ERROR] ..." token.
     Serves cached answer as a single burst when a near-duplicate query hits the cache.
     """
     import json as _json  # noqa: PLC0415
     from app.rag.query_rewriter import expand_query  # noqa: PLC0415
     from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
 
-    cached = get_cached(question, course_id)
+    # The answer to a follow-up depends on the conversation, which the cache does not know.
+    cached = None if history else get_cached(question, course_id)
     if cached is not None:
         yield cached["answer"]
         yield "\x00CITATIONS\x00" + _json.dumps(cached.get("citations", []))
@@ -248,16 +266,17 @@ async def stream_answer(
         context_blocks, citations = await _retrieve_and_rank(question, course_id, retrieval_query)
     except httpx.HTTPError as exc:
         logger.warning("QVAC /retrieve unavailable (%s)", exc)
-        yield "Il servizio di ricerca non è disponibile. Riprova tra qualche istante."
+        yield "[ERROR] " + (_MODELS_NOT_READY_ANSWER if qvac_router.models_not_ready(exc) else _RETRIEVAL_DOWN_ANSWER)
         return
 
+    best_passage = context_blocks[0]["text"] if context_blocks else ""
     if history:
         history_lines = [
             f"{'Student' if m['role'] == 'user' else 'Tutor'}: {m['content'][:500]}"
             for m in history[-4:]
         ]
         context_blocks.insert(0, {
-            "label": "Cronologia conversazione",
+            "label": "Conversation history",
             "text": "\n".join(history_lines),
         })
 
@@ -268,7 +287,7 @@ async def stream_answer(
     ]
 
     accumulated: list[str] = []
-    stream_failed = False
+    stream_failed = True  # until QVAC sends its end marker
 
     try:
         stream_route = await qvac_router.resolve_async("chat_fast")
@@ -276,7 +295,6 @@ async def stream_answer(
         async with stream_client.stream(
             "POST", "/stream",
             json={"question": question, "context": context_blocks},
-            timeout=120.0,
         ) as stream_resp:
             stream_resp.raise_for_status()
             async for line in stream_resp.aiter_lines():
@@ -284,25 +302,29 @@ async def stream_answer(
                     continue
                 payload = line[6:]
                 if payload == "[DONE]":
+                    stream_failed = False
                     break
                 try:
                     token = _json.loads(payload)
                 except Exception:
                     token = payload
                 # QVAC returns "[ERROR] ..." as a regular token when the LLM is busy.
-                # Treat any error token as a stream failure and fall back to /generate.
+                # Treat any error token as a stream failure.
                 if isinstance(token, str) and token.startswith("[ERROR]"):
                     logger.warning("QVAC /stream error token: %s", token)
-                    stream_failed = True
                     break
                 yield token
                 accumulated.append(token)
     except httpx.HTTPError as exc:
-        logger.warning("QVAC /stream failed (%s) — falling back to buffered generate", exc)
-        stream_failed = True
+        logger.warning("QVAC /stream failed (%s)", exc)
+
+    if stream_failed and accumulated:
+        # The reader already has the first part: a second answer after it would be nonsense.
+        yield INTERRUPTED
+        return
 
     # Fall back to buffered /generate when streaming errored or returned nothing.
-    if stream_failed or not accumulated:
+    if stream_failed or not "".join(accumulated).strip():
         try:
             fallback_route = await qvac_router.resolve_async("chat_fast")
             fallback_client = _client_for(fallback_route.base_url)
@@ -311,24 +333,26 @@ async def stream_answer(
                 json={"question": question, "context": context_blocks},
             )
             gen_resp.raise_for_status()
-            token = _clean_answer(gen_resp.json().get("answer", ""))
+            token = _clean_answer(gen_resp.json().get("answer") or "")
             if not token:
-                token = "Risposta non disponibile."
+                yield "[ERROR] The answer could not be generated."
+                return
             yield token
             accumulated.append(token)
         except httpx.HTTPError as exc2:
             logger.warning("QVAC /generate also failed (%s)", exc2)
-            if context_blocks:
-                raw = context_blocks[0]["text"]
-                snippet = raw[:600].rstrip() + ("…" if len(raw) > 600 else "")
-                token = f"Generazione LLM non disponibile. Passaggio più rilevante:\n\n{snippet}"
-            else:
-                token = "Risposta non disponibile."
-            yield token
-            accumulated.append(token)
+            if qvac_router.models_not_ready(exc2):
+                yield "[ERROR] " + _MODELS_NOT_READY_ANSWER
+                return
+            if not best_passage:
+                yield "[ERROR] The answer could not be generated."
+                return
+            snippet = best_passage[:600].rstrip() + ("…" if len(best_passage) > 600 else "")
+            yield f"The answer could not be generated. Most relevant passage:\n\n{snippet}"
+            accumulated.clear()  # a failure is not an answer to keep
 
     full_answer = "".join(accumulated)
-    if full_answer:
+    if full_answer and not history:
         set_cached(question, course_id, {
             "answer": full_answer,
             "citations": citations_json,

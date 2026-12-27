@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import type { ApiCitationOut } from '@/lib/api/types';
+import { cutText } from '@/lib/cutText';
 
 interface CitationCardProps {
   citation: ApiCitationOut;
@@ -19,14 +20,14 @@ export function CitationCard({ citation, courseId, index }: CitationCardProps) {
       : null;
 
   const label = Array.from(new Set([citation.label || null, locationLabel].filter(Boolean))).join(' · ') || 'Source';
-  const snippet =
-    citation.snippet.length > 180 ? citation.snippet.slice(0, 180) + '…' : citation.snippet;
+  const snippet = cutText(citation.snippet, 180);
 
   function handleClick() {
     if (!citation.doc_id) return;
     const params = new URLSearchParams();
     if (citation.slide) params.set('slide', String(citation.slide));
     else if (citation.page) params.set('page', String(citation.page));
+    if (citation.chunk_id) params.set('chunk', citation.chunk_id);
     const query = params.toString();
     router.push(
       `/courses/${courseId}/documents/${citation.doc_id}/preview${query ? `?${query}` : ''}`

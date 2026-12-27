@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import os
 import logging
 from datetime import datetime, timedelta, timezone
@@ -79,6 +81,17 @@ class Settings:
     REFRESH_TOKEN_GRACE_SECONDS = int(
         os.getenv("REFRESH_TOKEN_GRACE_SECONDS", "10"))
 
+    PASSWORD_RESET_EXPIRE_MINUTES = 30
+
+    # Address of the web app, for the links in emails.
+    WEB_URL: str = os.getenv("WEB_URL", "http://localhost:3000").rstrip("/")
+    # Password recovery needs SMTP_HOST and SMTP_FROM; without them it is off.
+    SMTP_HOST: str = os.getenv("SMTP_HOST", "")
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USER: str = os.getenv("SMTP_USER", "")
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM: str = os.getenv("SMTP_FROM", "")
+
     # Debug mode — enables /api/debug/* endpoints
     DEBUG_MODE: bool = os.getenv("DEBUG_MODE", "").lower() in ("true", "1", "yes")
 
@@ -124,6 +137,19 @@ class Settings:
             f"❌ INVALID: ENVIRONMENT must be one of: development, staging, production. "
             f"Got: {ENVIRONMENT}"
         )
+    if ENVIRONMENT == "production" and DEBUG_MODE:
+        raise ValueError(
+            "❌ CRITICAL: DEBUG_MODE must be off in production: /api/debug/* shows how answers are built."
+        )
+    if ENVIRONMENT == "production" and "change-me" in SECRET_KEY_LOWER:
+        raise ValueError(
+            "❌ CRITICAL: SECRET_KEY is the published example value. Set your own in production."
+        )
+    if ENVIRONMENT == "production" and ":bitcoin_academy@" in DATABASE_URL:
+        raise ValueError(
+            "❌ CRITICAL: the database password is the published example value. "
+            "Set your own in production, in both POSTGRES_PASSWORD and DATABASE_URL."
+        )
 
 
 settings = Settings()
@@ -165,6 +191,7 @@ def create_access_token(
     role: str,
     expires_delta: Optional[timedelta] = None,
     family_id: Optional[str] = None,
+    issued_at: Optional[datetime] = None,
 ) -> str:
     """
     Create a JWT access token.
@@ -189,7 +216,7 @@ def create_access_token(
         "email": email,
         "role": role,
         "exp": expire,
-        "iat": now,
+        "iat": (issued_at or now).timestamp(),  # with fractions, for revoke_user
         "type": "access",
         "jti": str(uuid.uuid4()),
         "family_id": family_id or "",
@@ -204,6 +231,7 @@ def create_refresh_token(
     role: str,
     expires_delta: Optional[timedelta] = None,
     family_id: Optional[str] = None,
+    issued_at: Optional[datetime] = None,
 ) -> str:
     """
     Create a JWT refresh token.
@@ -228,13 +256,37 @@ def create_refresh_token(
         "email": email,
         "role": role,
         "exp": expire,
-        "iat": now,
+        "iat": (issued_at or now).timestamp(),  # with fractions, for revoke_user
         "type": "refresh",
         "jti": str(uuid.uuid4()),
         "family_id": family_id or str(uuid.uuid4()),
     }
 
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def _password_fingerprint(password_hash: Optional[str]) -> str:
+    return hashlib.sha256((password_hash or "").encode()).hexdigest()
+
+
+def create_password_reset_token(user_id: str, password_hash: Optional[str]) -> str:
+    """Token that allows one password change: it is tied to the password it replaces."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id,
+        "exp": now + timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES),
+        "iat": now,
+        "type": "password_reset",
+        "password": _password_fingerprint(password_hash),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def is_password_reset_payload(payload: dict[str, Any], password_hash: Optional[str]) -> bool:
+    """Whether a decoded token can still replace the password with this hash."""
+    return payload.get("type") == "password_reset" and hmac.compare_digest(
+        str(payload.get("password")), _password_fingerprint(password_hash)
+    )
 
 
 def decode_token(token: str) -> Optional[dict[str, Any]]:

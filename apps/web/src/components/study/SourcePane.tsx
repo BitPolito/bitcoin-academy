@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { LessonNav } from './LessonNav';
 import { ContentChunks } from './ContentChunks';
+import { Markdown } from './Markdown';
 import type { Lesson } from '@/lib/services/courses';
 
 interface SourcePaneProps {
@@ -59,15 +60,11 @@ export function SourcePane({
         {selectedLesson ? (
           <div className="p-5 space-y-4">
             <div className="font-mono text-[10px] tracking-[0.22em] uppercase opacity-70">
-              Lesson {selectedLesson.id}
+              Lesson {lessons.findIndex((l) => l.id === selectedLesson.id) + 1}
             </div>
             <h3 className="text-xl font-medium leading-snug">{selectedLesson.title}</h3>
 
-            {selectedLesson.content && (
-              <p className="text-[13.5px] leading-relaxed opacity-90 whitespace-pre-wrap">
-                {selectedLesson.content}
-              </p>
-            )}
+            {selectedLesson.content && <Markdown>{selectedLesson.content}</Markdown>}
 
             <ContentChunks
               courseId={courseId}
@@ -87,7 +84,7 @@ export function SourcePane({
               {isCompleted ? (
                 <div
                   className="flex items-center gap-2 font-mono text-[11px]"
-                  style={{ color: '#1a7f3a' }}
+                  style={{ color: 'var(--color-ok)' }}
                 >
                   <svg
                     className="h-4 w-4"

@@ -8,15 +8,20 @@ Follows the conventions in test_auth_api.py: module-level client, per-test
 in-memory schema, rate limiting disabled so the lockout logic is what is under
 test rather than the IP rate limiter.
 """
+from unittest.mock import MagicMock
+
+import jwt
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 from sqlalchemy.orm import Session
 
 from app.core.rate_limit import limiter
-from app.core.config import settings
+from app.core.config import decode_token, settings
 from app.core.token_blacklist import token_blacklist
 from app.main import app
 from app.middleware.security import lockout_manager
+from app.repositories.user_repo import UserRepository
 
 client = TestClient(app)
 
@@ -53,8 +58,10 @@ def _register(email: str, password: str = VALID_PASSWORD) -> dict:
     return response.json()
 
 
-def _login(email: str, password: str):
-    return client.post("/api/auth/login", json={"email": email, "password": password})
+def _login(email: str, password: str, headers: dict | None = None):
+    return client.post(
+        "/api/auth/login", json={"email": email, "password": password}, headers=headers
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -140,8 +147,9 @@ class TestCredentialDisclosure:
         """Differing responses let an attacker enumerate registered emails."""
         _register("locktest@example.com")
 
-        wrong_password = _login("locktest@example.com", "WrongP@ssword1!")
-        unknown_account = _login("nosuchuser@example.com", "WrongP@ssword1!")
+        same_id = {"X-Request-ID": "same"}
+        wrong_password = _login("locktest@example.com", "WrongP@ssword1!", same_id)
+        unknown_account = _login("nosuchuser@example.com", "WrongP@ssword1!", same_id)
 
         assert wrong_password.status_code == unknown_account.status_code, (
             f"Status differs for existing vs unknown account "
@@ -164,6 +172,27 @@ class TestCredentialDisclosure:
         body = str(me.json())
         assert "password_hash" not in body
         assert VALID_PASSWORD not in body
+
+    def test_validation_errors_do_not_send_the_password_back(self):
+        weak = "WeakPassword-without-digit"
+        response = client.post(
+            "/api/auth/register", json={"email": "weak@example.com", "password": weak}
+        )
+        assert response.status_code == 422
+        assert weak not in response.text
+        # The sign-up form shows these messages to the user.
+        assert "digit" in response.json()["detail"][0]["msg"]
+
+    def test_two_simultaneous_registrations_report_a_conflict(self, monkeypatch):
+        """Both requests pass the existence check; the unique index stops the second."""
+        _register("race@example.com")
+        monkeypatch.setattr(UserRepository, "email_exists", lambda self, email: False)
+
+        response = client.post(
+            "/api/auth/register", json={"email": "race@example.com", "password": VALID_PASSWORD}
+        )
+
+        assert response.status_code == 409, response.text
 
     def test_registering_a_duplicate_email_is_rejected(self):
         _register("locktest@example.com")
@@ -236,6 +265,41 @@ class TestTokenLifecycle:
         assert family_member.status_code == 401
         assert protected_request.status_code == 401
 
+    def test_refresh_tokens_without_an_id_never_mix_sessions(self):
+        """Every JWT starts with the same characters, so a token without a jti
+        cannot be told apart from another user's by its prefix."""
+        legacy = []
+        for email in ("first@example.com", "second@example.com"):
+            token = _register(email)["tokens"]["refresh_token"]
+            payload = decode_token(token)
+            del payload["jti"], payload["family_id"]
+            legacy.append(jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM))
+
+        responses = [client.post("/api/auth/refresh", json={"refresh_token": t}) for t in legacy]
+
+        assert [r.status_code for r in responses] == [401, 401]
+
+    def test_redis_outage_is_a_retryable_error_not_a_crash(self, monkeypatch):
+        """Login and refresh cannot check lockout or revocation without Redis:
+        they must refuse, and say that the service is unavailable."""
+        refresh_token = _register("locktest@example.com")["tokens"]["refresh_token"]
+        down = MagicMock()
+        down.ttl.side_effect = RedisConnectionError("redis:6379 refused")
+        down.exists.side_effect = RedisTimeoutError("redis:6379 timed out")
+        monkeypatch.setattr(lockout_manager, "_redis", down)
+        monkeypatch.setattr(token_blacklist, "_redis", down)
+        safe_client = TestClient(app, raise_server_exceptions=False)
+
+        login = safe_client.post(
+            "/api/auth/login", json={"email": "locktest@example.com", "password": VALID_PASSWORD}
+        )
+        refresh = safe_client.post("/api/auth/refresh", json={"refresh_token": refresh_token})
+        monkeypatch.undo()
+
+        for response in (login, refresh):
+            assert response.status_code == 503, response.text
+            assert "redis:6379" not in response.text
+
     def test_an_access_token_cannot_be_used_to_refresh(self):
         """Token types must not be interchangeable: an access token leaked from
         a log would otherwise mint unlimited new sessions."""
@@ -248,6 +312,33 @@ class TestTokenLifecycle:
             f"An access token was accepted at the refresh endpoint "
             f"(status {response.status_code})."
         )
+
+    def test_logout_ends_the_whole_session_and_no_other(self):
+        first = _register("locktest@example.com")["tokens"]
+        other = client.post(
+            "/api/auth/login",
+            json={"email": "locktest@example.com", "password": VALID_PASSWORD},
+        ).json()["tokens"]
+        renewed = client.post(
+            "/api/auth/refresh", json={"refresh_token": first["refresh_token"]}
+        ).json()
+
+        def me(tokens: dict) -> int:
+            headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+            return client.get("/api/auth/me", headers=headers).status_code
+
+        logout = client.post(
+            "/api/auth/logout",
+            headers={"Authorization": f"Bearer {renewed['access_token']}"},
+        )
+
+        assert logout.status_code == 200, logout.text
+        assert (me(first), me(renewed), me(other)) == (401, 401, 200)
+        for tokens, expected in ((first, 401), (renewed, 401), (other, 200)):
+            refreshed = client.post(
+                "/api/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+            )
+            assert refreshed.status_code == expected
 
     def test_logout_revokes_the_refresh_token(self):
         """The point of logout: the refresh token must stop working."""
@@ -267,6 +358,22 @@ class TestTokenLifecycle:
             f"A refresh token revoked by logout was still accepted "
             f"(status {reused.status_code})."
         )
+
+    def test_logout_with_unsigned_token_does_not_revoke_other_sessions(self):
+        """Logout must only revoke tokens it can verify, never a shared prefix."""
+        victim_access = _register("victim@example.com")["tokens"]["access_token"]
+        caller_access = _register("caller@example.com")["tokens"]["access_token"]
+        unsigned = victim_access.split(".")[0] + ".e30.invalid-signature"
+
+        logout = client.post(
+            "/api/auth/logout",
+            headers={"Authorization": f"Bearer {caller_access}"},
+            json={"refresh_token": unsigned},
+        )
+        assert logout.status_code == 200, logout.text
+
+        me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {victim_access}"})
+        assert me.status_code == 200, me.text
 
     def test_garbage_refresh_token_is_rejected(self):
         assert client.post(
@@ -325,13 +432,14 @@ class TestRegistrationValidation:
 
 class TestDevelopmentSeeding:
 
-    def test_seeding_is_refused_in_production(self, monkeypatch, engine):
+    @pytest.mark.parametrize("environment", ["production", "staging"])
+    def test_seeding_is_refused_outside_development(self, monkeypatch, engine, environment):
         """The dev accounts have published passwords (they are in the README).
         Seeding them into a production database would be a critical hole."""
         from app.core import config as config_module
         from app.db import init_db as init_db_module
 
-        monkeypatch.setattr(config_module.settings, "ENVIRONMENT", "production", raising=False)
+        monkeypatch.setattr(config_module.settings, "ENVIRONMENT", environment, raising=False)
 
         created = init_db_module.seed_test_users(engine)
 
@@ -349,7 +457,7 @@ class TestDevelopmentSeeding:
 
         assert seeded == [], (
             "Development accounts with known passwords were seeded while "
-            f"ENVIRONMENT=production: {[u.email for u in seeded]}"
+            f"ENVIRONMENT={environment}: {[u.email for u in seeded]}"
         )
         assert created is None
 

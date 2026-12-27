@@ -8,6 +8,12 @@
  */
 import { describe, it, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Read when query.js is loaded.
+process.env.QVAC_INGEST_DIR = mkdtempSync(join(tmpdir(), "qvac-query-test-"));
 
 // ---------------------------------------------------------------------------
 // SDK mock
@@ -18,14 +24,14 @@ const FAKE_RESULTS = [
   { content: "Transactions are validated via proof-of-work.",    score: 0.85 },
 ];
 
-const NO_LLM_PREFIX = "Generazione LLM disabilitata. Passaggio più rilevante trovato:\n\n";
+const NO_LLM_PREFIX = "The AI model is switched off. Most relevant passage found:\n\n";
 
 const mockRagSearch = mock.fn(async () => FAKE_RESULTS);
 
 await mock.module("@qvac/sdk", {
   namedExports: {
     ragSearch: mockRagSearch,
-    ragIngest: mock.fn(),
+    ragSaveEmbeddings: mock.fn(),
     ragDeleteWorkspace: mock.fn(),
     completion: mock.fn(),
     loadModel: mock.fn(),
@@ -132,7 +138,6 @@ describe("queryRag — no LLM configured (top-1 answer)", () => {
   it("returns no-content message when ragSearch returns nothing", async () => {
     mockRagSearch.mock.mockImplementationOnce(async () => []);
     const { answer, sources } = await queryRag("Unknown topic.", "EMPTY_WS");
-    // The message is in Italian ("Nessun contenuto rilevante trovato...")
     assert.ok(answer.length > 0, "answer should be non-empty");
     assert.deepEqual(sources, []);
   });
@@ -208,6 +213,17 @@ describe("retrieveChunks", () => {
   it("chunk content matches ragSearch result content", async () => {
     const { chunks } = await retrieveChunks("What is Bitcoin?", "WS1");
     assert.equal(chunks[0].content, FAKE_RESULTS[0].content);
+  });
+
+  it("names the other documents that have the same text", async () => {
+    const shared_with = [{ doc_id: "b", chunk_id: "b_c0" }];
+    writeFileSync(
+      join(process.env.QVAC_INGEST_DIR, "SHARED_turbovec.json"),
+      JSON.stringify({ v1: { doc_id: "a", chunk_id: "a_c0", shared_with }, v2: { doc_id: "a" } }),
+    );
+    mockRagSearch.mock.mockImplementationOnce(async () => [{ id: "v1" }, { id: "v2" }]);
+    const { chunks } = await retrieveChunks("What is Bitcoin?", "SHARED");
+    assert.deepEqual(chunks.map((c) => c.shared_with), [shared_with, []]);
   });
 
   it("throws when embedding model is not loaded", async () => {
@@ -315,4 +331,9 @@ describe("queryRag — LLM-enabled path contract", () => {
     // The assertion is enforced by the token-stream test above.
     assert.ok(true, "LLM path tested via token-stream concatenation test");
   });
+});
+
+it("the vectors are in the index that gives the same results at every ingestion", () => {
+  const config = readFileSync(new URL("../qvac.config.json", import.meta.url), "utf-8");
+  assert.equal(JSON.parse(config).ragTurbovec, true);
 });

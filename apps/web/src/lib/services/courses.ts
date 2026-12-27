@@ -7,6 +7,9 @@ export interface Course {
   id: number;
   title: string;
   description?: string;
+  owner_id?: string | null;
+  /** False only in the list, for an open course that the user has not joined. */
+  can_read?: boolean;
 }
 
 export interface Lesson {
@@ -31,27 +34,12 @@ export async function getCoursesPage(
   });
 }
 
-export async function getCourses(accessToken?: string): Promise<Course[]> {
-  const courses: Course[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await getCoursesPage(cursor, 100, accessToken);
-    courses.push(...page.items);
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor);
-  return courses;
-}
-
 export async function getCourse(courseId: string, accessToken?: string): Promise<Course> {
   return apiFetch<Course>(`/courses/${courseId}`, { accessToken });
 }
 
 export async function getCourseLessons(courseId: string, accessToken?: string): Promise<Lesson[]> {
   return apiFetch<Lesson[]>(`/courses/${courseId}/lessons`, { accessToken });
-}
-
-export async function getLesson(lessonId: string, accessToken?: string): Promise<Lesson> {
-  return apiFetch<Lesson>(`/lessons/${lessonId}`, { accessToken });
 }
 
 export async function createCourse(

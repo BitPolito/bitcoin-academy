@@ -1,4 +1,5 @@
 """FastAPI application entry point."""
+import asyncio
 import os
 import logging
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from app.api.chapter_test_api import router as chapter_test_router
 from app.api.chat_api import router as chat_router
 from app.api.courses_api import router as courses_router
 from app.api.documents_api import router as documents_router
+from app.api.enrolment_api import router as enrolment_router
 from app.api.feedback_api import router as feedback_router
 from app.api.progress_api import router as progress_router
 from app.api.content_api import router as content_router
@@ -52,8 +54,6 @@ async def lifespan(app: FastAPI):
         logger.critical("Database initialisation failed — cannot start", exc_info=True)
         raise
 
-    import asyncio  # noqa: PLC0415
-
     from app.services import qvac_router  # noqa: PLC0415
     # detect_tier() can shell out synchronously (e.g. nvidia-smi) — offload so
     # a cold-start probe doesn't block the event loop during startup.
@@ -62,10 +62,18 @@ async def lifespan(app: FastAPI):
     redis_url = os.getenv("REDIS_URL")
     if redis_url:
         from arq.connections import create_pool, RedisSettings
-        app.state.arq_pool = await create_pool(RedisSettings.from_dsn(redis_url))
-        logger.info("ARQ pool connected to %s", redis_url)
+        from app.workers.arq_worker import JOB_TIMEOUT_SECONDS  # noqa: PLC0415
+        # A job must not expire while it waits behind the documents of a whole library.
+        app.state.arq_pool = await create_pool(
+            RedisSettings.from_dsn(redis_url), expires_extra_ms=JOB_TIMEOUT_SECONDS * 1000
+        )
+        logger.info("ARQ pool connected to %s", redis_url.rsplit("@")[-1])  # no password
     else:
         app.state.arq_pool = None
+        from app.db.session import get_db_context  # noqa: PLC0415
+        from app.services.generation_run_service import fail_interrupted_runs  # noqa: PLC0415
+        with get_db_context() as db:
+            fail_interrupted_runs(db)
         logger.warning("REDIS_URL not set — document ingestion runs as BackgroundTask (no ARQ)")
     yield
     pool = getattr(app.state, "arq_pool", None)
@@ -158,6 +166,7 @@ app.include_router(chapter_test_router)
 app.include_router(chat_router)
 app.include_router(courses_router)
 app.include_router(documents_router)
+app.include_router(enrolment_router)
 app.include_router(feedback_router)
 app.include_router(progress_router)
 app.include_router(content_router)
@@ -183,9 +192,12 @@ def root():
     }
 
 
+_REDIS_PING_SECONDS = 2
+
+
 @app.get("/health", tags=["Health"])
 async def health_check():
-    """Health check endpoint — tests DB, QVAC reachability, and cache mode."""
+    """Health check endpoint — tests DB, QVAC reachability and model state, and cache mode."""
     import httpx as _httpx
 
     health_status: dict = {
@@ -220,7 +232,11 @@ async def health_check():
         try:
             async with _httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.get(f"{url}/health")
-                return "connected" if resp.status_code < 400 else "unreachable"
+                if resp.status_code < 400:
+                    return "connected"
+                # The worker answers 503 with its state until its models are ready.
+                state: str = resp.json()["status"]
+                return state if state in ("loading", "failed") else "unreachable"
         except Exception:
             return "unreachable"
 
@@ -232,16 +248,28 @@ async def health_check():
         if server_url == local_url
         else await _check_qvac(server_url)
     )
-    health_status["qvac"] = (
-        "connected"
-        if health_status["qvac_local"] == "connected" and health_status["qvac_server"] == "connected"
-        else "unreachable"
+    # The worse of the two workers, in this order.
+    health_status["qvac"] = max(
+        health_status["qvac_local"],
+        health_status["qvac_server"],
+        key=["connected", "loading", "failed", "unreachable"].index,
     )
 
-    if health_status["qvac"] == "unreachable":
+    if health_status["qvac"] != "connected":
         health_status["status"] = "degraded"
 
     # ── Cache ─────────────────────────────────────────────────────
-    health_status["cache"] = "redis" if os.getenv("REDIS_URL") else "in-memory"
+    # The queue connection exists exactly when REDIS_URL is set (see lifespan).
+    pool = getattr(app.state, "arq_pool", None)
+    if pool is None:
+        health_status["cache"] = "in-memory"
+    else:
+        try:
+            await asyncio.wait_for(pool.ping(), _REDIS_PING_SECONDS)
+            health_status["cache"] = "redis"
+        except Exception as e:
+            logger.error("Redis health check failed: %r", e)
+            health_status["cache"] = "unreachable"
+            health_status["status"] = "degraded"
 
     return health_status
