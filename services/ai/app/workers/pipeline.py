@@ -509,41 +509,49 @@ def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
 # Stage 2 — Cleaner
 # ---------------------------------------------------------------------------
 
-def detect_boilerplate(pages: list[dict], min_freq: float = 0.3) -> set[str]:
-    """Identifica righe che compaiono in >= min_freq delle pagine (header/footer).
+_EDGE_LINES = 3  # how far a running header or footer reaches into a page
 
-    Ritorna un set di stringhe stripped da rimuovere durante il cleaning.
-    Ignorato per documenti con < 5 pagine (troppo poco campione).
+
+def _edge_lines(lines: list[str]) -> set[int]:
+    """Positions of the first and last lines of a page that hold text."""
+    filled = [i for i, line in enumerate(lines) if line.strip()]
+    return {*filled[:_EDGE_LINES], *filled[-_EDGE_LINES:]}
+
+
+def detect_boilerplate(pages: list[dict], min_freq: float = 0.3) -> set[str]:
+    """Return the running headers and footers: lines to remove from the edges of every page.
+
+    They are the first or last lines of at least min_freq of the pages, and of three
+    pages or more: a definition repeated in a lecture is course material (#416).
+    A document with fewer than 5 pages is too small a sample.
     """
     if len(pages) < 5:
         return set()
 
     line_counts: Counter = Counter()
     for p in pages:
-        seen_on_page: set[str] = set()
-        for line in p["text"].splitlines():
-            s = line.strip()
-            if s and len(s) > 3:
-                seen_on_page.add(s)
-        line_counts.update(seen_on_page)
+        lines = p["text"].splitlines()
+        edges = {lines[i].strip() for i in _edge_lines(lines)}
+        line_counts.update(line for line in edges if len(line) > 3)
 
-    threshold = len(pages) * min_freq
+    threshold = max(3, len(pages) * min_freq)
     return {line for line, count in line_counts.items() if count >= threshold}
 
 
 def clean_page(text: str, boilerplate: set[str]) -> str:
     """Rimuove watermark, boilerplate ripetuti e unicode invisibili da una pagina."""
+    # Only at the edges, where it was detected: the same line in the body is course material.
+    # Before the patterns, which can remove a line and move the edge.
+    if boilerplate:
+        lines = text.splitlines()
+        edges = _edge_lines(lines)
+        text = "\n".join(
+            line for i, line in enumerate(lines) if i not in edges or line.strip() not in boilerplate
+        )
+
     # Rimuovi pattern fissi
     for pat in _STRIP_PATTERNS:
         text = pat.sub("", text)
-
-    # Rimuovi righe di boilerplate rilevate automaticamente
-    if boilerplate:
-        lines = []
-        for line in text.splitlines():
-            if line.strip() not in boilerplate:
-                lines.append(line)
-        text = "\n".join(lines)
 
     # Comprimi newline multipli
     text = re.sub(r'\n{3,}', '\n\n', text)

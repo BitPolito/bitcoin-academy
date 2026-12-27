@@ -44,6 +44,32 @@ def test_repeated_running_header_is_detected():
     assert "The Bitcoin Standard" in boilerplate
 
 
+_DEFINITION = "A hash function maps data of any size to a fixed size."
+
+
+def test_a_definition_repeated_once_in_a_short_document_is_kept():
+    pages = _pages(*[f"Slide {i}\n{_DEFINITION if i in (1, 4) else 'Other text'} \nEnd {i}" for i in range(5)])
+    assert _DEFINITION not in pipeline.detect_boilerplate(pages)
+
+
+def test_a_definition_in_the_body_of_many_pages_is_kept_but_the_footer_is_not():
+    body = "\n".join(["Line {i}a", "Line {i}b", "Line {i}c", _DEFINITION, "Line {i}d", "Line {i}e"])
+    pages = _pages(*[f"{body.format(i=i)}\nBitPolito Academy\n\nPage {i}" for i in range(6)])
+    assert pipeline.detect_boilerplate(pages) == {"BitPolito Academy"}
+
+
+def test_a_line_removed_from_the_edges_of_three_pages_stays_in_the_body_of_a_fourth():
+    at_the_edge = f"{_DEFINITION}\nOne\nTwo\nThree\nFour\nFive\nSix"
+    # The patterns remove the first line. The definition is still the fourth, not at the edge.
+    in_the_body = f"8 | Chapter 1: Introduction\nOne\nTwo\n{_DEFINITION}\nThree\nFour\nFive"
+    pages = _pages(at_the_edge, at_the_edge, at_the_edge, in_the_body, "Other text")
+
+    boilerplate = pipeline.detect_boilerplate(pages)
+    cleaned = [pipeline.clean_page(p["text"], boilerplate) for p in pages]
+
+    assert [_DEFINITION in text for text in cleaned] == [False, False, False, True, False]
+
+
 def test_unique_lines_are_not_treated_as_boilerplate():
     pages = _pages(*[f"Unique content line {i}" for i in range(6)])
     assert pipeline.detect_boilerplate(pages) == set()
