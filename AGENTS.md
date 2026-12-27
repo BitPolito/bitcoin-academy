@@ -192,8 +192,8 @@ reach across layers — no database queries in controllers.
 Any change to retrieval quality should be measured against the RAG evaluation suite before and
 after, and the numbers included in the PR description. The suite is
 `cd services/ai && uv run python tests/test_rag.py --metrics-only --output <file>.json` (technical set on the open corpus, see the README), the only supported
-retrieval benchmark. On pull requests that touch the files in `.github/rag-paths.txt`, CI runs it three
-times and fails when mean relevance drops beyond the threshold; the job summary has the numbers before
+retrieval benchmark. On pull requests that touch the files in `.github/rag-paths.txt`, CI runs it
+and fails when mean relevance drops beyond the threshold; the job summary has the numbers before
 and after. For other changes that may affect retrieval, start `rag-eval.yml` by hand. A baseline update
 is a separate commit, and the PR description must justify it. See
 [`docs/rag-quality-gate.md`](docs/rag-quality-gate.md).
@@ -226,7 +226,9 @@ test that no longer describes intended behaviour — say which, in the PR.
 ### The quality gate
 
 Every pull request targeting `master` runs the full gate. The `Quality gate` job aggregates all
-others and is the single required status check.
+others and is the single required status check. The protection of `master` applies to administrators
+too: a pull request needs a green gate, one approval and the current `master` in its branch. Force
+pushes and deletion of `master` are off. Changing any of this is a decision of the maintainers.
 
 | Job | What it enforces |
 |---|---|

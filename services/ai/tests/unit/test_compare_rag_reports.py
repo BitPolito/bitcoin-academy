@@ -76,26 +76,33 @@ def test_unchanged_quality_passes(run):
     assert "PASS" in out
 
 
-def test_noise_within_the_threshold_passes(run):
-    # One of 20 queries loses everything in one run of three: 0.017 on the mean.
-    noisy = report(q3=result("q3", [False] * 10))
-    code, _ = run([report()], [report(), report(), noisy])
+def test_a_change_within_the_threshold_passes(run):
+    # One of 20 queries loses the last of its ten passages: 0.003 on the mean.
+    code, _ = run([report()], [report(q3=result("q3", [True] * 9 + [False]))])
     assert code == 0
 
 
-def test_one_question_of_the_technical_set_can_never_fail_the_gate_alone(gate):
-    questions = len(json.loads(gate.BASELINE.read_text(encoding="utf-8"))["relevance"])
-    assert 1 / questions < gate.MAX_DROP
+def test_a_question_that_loses_every_passage_fails(run):
+    code, out = run([report()], [report(q3=result("q3", [False] * 10))])
+    assert code == 1
+    assert "| q3 | 1.000 | 0.000 |" in out
+
+
+def test_several_runs_are_averaged(run):
+    # The same loss in one run of three: 0.017 on the mean, and 0.008 with one run in six.
+    lost = report(q3=result("q3", [False] * 10))
+    assert run([report()], [report(), report(), lost])[0] == 1
+    assert run([report()], [report()] * 5 + [lost])[0] == 0
 
 
 def test_a_small_drop_spread_over_the_questions_fails(run):
     # Losing only the last of ten relevant passages costs about 0.06 per question.
-    code, _ = run([report()], [report([True] * 9 + [False])] * 3)
+    code, _ = run([report()], [report([True] * 9 + [False])])
     assert code == 1
 
 
 def test_an_aggregate_drop_beyond_the_threshold_fails(run):
-    code, out = run([report()], [report([False] + [True] * 9)] * 3)
+    code, out = run([report()], [report([False] + [True] * 9)])
     assert code == 1
     assert "FAIL" in out
 

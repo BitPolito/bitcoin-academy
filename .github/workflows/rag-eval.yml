@@ -20,14 +20,9 @@ concurrency:
 
 jobs:
   rag-benchmark:
-    name: RAG benchmark (run ${{ matrix.run }})
+    name: RAG benchmark
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    # Indexing the same corpus twice gives different results, so one run is too
-    # noisy to judge: the gate uses the mean of three.
-    strategy:
-      matrix:
-        run: [1, 2, 3]
 
     env:
       # The backend sends QVAC the absolute path of each chunk file, so the
@@ -110,14 +105,22 @@ jobs:
           uv run --no-sync python tests/test_rag.py \
             --set technical \
             --metrics-only \
-            --output rag_report_${{ matrix.run }}.json
+            --output rag_report.json
+
+      - name: Compare with the committed baseline
+        working-directory: .
+        run: |
+          status=0
+          python3 scripts/compare_rag_reports.py services/ai/rag_report.json > summary.md || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < summary.md
+          exit $status
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rag-report-${{ matrix.run }}
-          path: services/ai/rag_report_${{ matrix.run }}.json
+          name: rag-report
+          path: services/ai/rag_report.json
           overwrite: true
           if-no-files-found: ignore
           retention-days: 14
@@ -133,25 +136,3 @@ jobs:
         if: always()
         working-directory: .
         run: sudo chown -R "$(id -u):$(id -g)" .rag || true
-
-  gate:
-    name: RAG quality gate
-    needs: rag-benchmark
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download the reports
-        uses: actions/download-artifact@v4
-        with:
-          pattern: rag-report-*
-          path: reports
-          merge-multiple: true
-
-      - name: Compare with the committed baseline
-        run: |
-          status=0
-          python3 scripts/compare_rag_reports.py reports/*.json > summary.md || status=$?
-          tee -a "$GITHUB_STEP_SUMMARY" < summary.md
-          exit $status

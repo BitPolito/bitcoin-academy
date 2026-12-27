@@ -3,12 +3,12 @@
 A cited passage is relevant when its text contains one of the query's expected
 keywords (tests/data/rag_golden_technical.json). Each query scores the
 rank-discounted share of relevant passages in the top 10 (0 to 1). The gate
-compares the mean over all queries and runs with the baseline mean, so no single
-query decides. Every run indexes the corpus again, which is where the noise is.
+compares the mean over all queries with the baseline mean. One run is enough:
+indexing the same corpus again gives the same result. More runs are averaged.
 
 Usage (from the repository root, standard library only):
-    python scripts/compare_rag_reports.py run1.json run2.json run3.json
-    python scripts/compare_rag_reports.py run1.json run2.json run3.json \\
+    python scripts/compare_rag_reports.py report.json
+    python scripts/compare_rag_reports.py report.json \\
         --write-baseline "master @ <commit>, <run link>"
 
 Prints a Markdown summary. Exits 1 on a drop beyond MAX_DROP, or when a query is
@@ -17,15 +17,15 @@ missing or did not run: an incomplete measurement is not a pass.
 import argparse
 import json
 import sys
-from math import log2, sqrt
+from math import log2
 from pathlib import Path
-from statistics import mean, stdev
+from statistics import mean
 
 BASELINE = Path(__file__).resolve().parents[1] / "services/ai/tests/data/rag_baseline_technical.json"
 
-# Above three standard errors of a three-run mean (0.021, from five unchanged
-# runs) and above the weight of one question (1/41). See docs/rag-quality-gate.md.
-MAX_DROP = 0.025
+# Five unchanged runs differ by less than 0.0001, and the smallest degradation that
+# changes the result costs 0.018. See docs/rag-quality-gate.md.
+MAX_DROP = 0.010
 TOP_K = 10
 SHOWN_QUERIES = 10
 
@@ -93,8 +93,7 @@ def main(argv: list[str] | None = None) -> int:
         args.baseline.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"Baseline written: {mean(run_means):.3f} over {len(runs)} runs.")
         if len(runs) > 1:
-            print(f"Standard deviation between runs: {stdev(run_means):.3f}; "
-                  f"three standard errors of a three-run mean: {3 * stdev(run_means) / sqrt(3):.3f}.")
+            print(f"Largest difference between runs: {max(run_means) - min(run_means):.4f}.")
         return 0
 
     before = baseline["relevance"]
@@ -113,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
 
     moved = [q for q in sorted(before, key=lambda q: -abs(after[q] - before[q])) if after[q] != before[q]]
     if moved:
-        print("\nQueries that moved most (a single query never decides the result):\n")
+        print("\nQueries that moved most:\n")
         print("| Query | Baseline | This run |")
         print("|---|---|---|")
         for q in moved[:SHOWN_QUERIES]:
