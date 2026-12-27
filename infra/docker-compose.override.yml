@@ -3,21 +3,22 @@
 # Adds source-code mounts with working hot reload, exposes internal ports for
 # direct access (bypassing Caddy), and enables development mode.
 #
-# For the production stack without these overrides:
+# Never on a server: a plain `docker compose up` in this folder loads this file too.
+# There, name the production file:
 #   docker compose -f docker-compose.yml up --build
 
 services:
   postgres:
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
 
   redis:
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
   qvac:
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
 
   api:
     ports:
