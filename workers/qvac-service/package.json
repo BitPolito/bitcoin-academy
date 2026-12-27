@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/server.js",
     "ingest": "node src/ingest.js",
-    "test": "node --test --experimental-test-module-mocks tests/*.test.js"
+    "test": "node --test --test-timeout=30000 --experimental-test-module-mocks tests/*.test.js"
   },
   "keywords": [],
   "author": "",

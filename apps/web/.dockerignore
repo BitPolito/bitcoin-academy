@@ -1,0 +1,6 @@
+# .env.local holds the addresses of a local setup, which the build would bake into the pages.
+.env.local
+.env.*.local
+.next/
+coverage/
+node_modules/

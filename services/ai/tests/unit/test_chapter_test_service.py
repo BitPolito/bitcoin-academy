@@ -34,7 +34,10 @@ def _make_db():
         poolclass=StaticPool,
     )
     Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
+    # Reject orphan rows, as Postgres does in production.
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+    Session = sessionmaker(bind=engine, autoflush=False)  # as in app.db.session
     return Session()
 
 

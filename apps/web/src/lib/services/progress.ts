@@ -1,5 +1,12 @@
 import { apiFetch } from '@/lib/api';
 
+export interface ChapterTestProgress {
+  chapterId: string;
+  title: string;
+  /** Best passing score, or null until the test is passed. */
+  score: number | null;
+}
+
 export interface CourseProgress {
   courseId: string;
   percent: number;
@@ -8,6 +15,7 @@ export interface CourseProgress {
   completedCount: number;
   updatedAt: string;
   completedLessonIds: string[];
+  chapterTests: ChapterTestProgress[];
 }
 
 export interface Badge {
@@ -44,6 +52,11 @@ function mapProgress(raw: Record<string, unknown>): CourseProgress {
     completedCount: raw.completed_count as number,
     updatedAt: raw.updated_at as string,
     completedLessonIds: (raw.completed_lesson_ids as string[]) ?? [],
+    chapterTests: ((raw.chapter_tests as Record<string, unknown>[]) ?? []).map((test) => ({
+      chapterId: test.chapter_id as string,
+      title: test.title as string,
+      score: test.score as number | null,
+    })),
   };
 }
 

@@ -16,6 +16,9 @@ export function CreateCourseModal({ onClose, onCreate }: CreateCourseModalProps)
 
   useEffect(() => {
     inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
     }
@@ -109,7 +112,7 @@ export function CreateCourseModal({ onClose, onCreate }: CreateCourseModalProps)
         {err && (
           <div
             className="mb-4 font-mono text-[11px] px-3 py-2 rounded-md"
-            style={{ background: '#b3261e18', color: '#b3261e' }}
+            style={{ background: '#b3261e18', color: 'var(--color-err)' }}
           >
             {err}
           </div>

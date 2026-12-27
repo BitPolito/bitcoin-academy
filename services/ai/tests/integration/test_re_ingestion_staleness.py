@@ -15,6 +15,7 @@ import pytest
 
 from app.api import documents_api
 from app.core.config import create_access_token
+from app.core.errors import ConflictError
 from app.db.models import Chapter, ChunkParent, Course, CourseDocument, UserRole
 from app.services import document_service
 from app.services.outline_staleness_service import source_snapshot
@@ -41,6 +42,11 @@ def _link_lesson_to_document(db, lesson, document_id: str, course_id: str, text=
     lesson.source_snapshot_json = json.dumps(source_snapshot(db, [parent.id]))
     db.commit()
     return parent
+
+
+def _set_status(db, document_id: str, status: str) -> None:
+    db.get(CourseDocument, document_id).status = status
+    db.commit()
 
 
 @pytest.fixture
@@ -98,6 +104,7 @@ def test_retrying_a_document_marks_its_sourced_lesson_stale(db, client, stored_d
     course, lessons, doc_id = stored_document
     sourced, _other = lessons
     _link_lesson_to_document(db, sourced, doc_id, course.id)
+    _set_status(db, doc_id, "error")
 
     with patch("app.workers.pipeline.run"):
         resp = client.post(f"/api/documents/{doc_id}/retry", headers=_headers(db))
@@ -106,6 +113,50 @@ def test_retrying_a_document_marks_its_sourced_lesson_stale(db, client, stored_d
     db.refresh(sourced)
     assert sourced.is_stale is True
     assert "reprocess" in (sourced.stale_reason or "").lower()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("status", ["processing", "ready"])
+def test_retry_is_refused_for_a_document_that_did_not_fail(db, client, stored_document, status):
+    course, (sourced, _other), doc_id = stored_document
+    _link_lesson_to_document(db, sourced, doc_id, course.id)
+    _set_status(db, doc_id, status)
+
+    with patch("app.workers.pipeline.run") as run:
+        resp = client.post(f"/api/documents/{doc_id}/retry", headers=_headers(db))
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["message"] == "Only a document that failed can be retried."
+    run.assert_not_called()
+    db.expire_all()
+    assert db.get(CourseDocument, doc_id).status == status
+    assert sourced.is_stale is False
+
+
+@pytest.mark.integration
+def test_second_of_two_retries_is_refused(db, stored_document):
+    """Both requests read the failed document before the first one puts it in the queue."""
+    _course, _lessons, doc_id = stored_document
+    _set_status(db, doc_id, "error")
+    assert document_service.get_document(db, doc_id).status == "error"
+    db.query(CourseDocument).filter_by(id=doc_id).update(
+        {"status": "processing"}, synchronize_session=False
+    )
+
+    with pytest.raises(ConflictError):
+        document_service.reset_status(db, doc_id, failed_only=True)
+
+
+@pytest.mark.integration
+def test_reindexing_the_course_recovers_a_document_whose_job_was_lost(db, client, stored_document):
+    course, _lessons, doc_id = stored_document
+    _set_status(db, doc_id, "processing")
+
+    with patch("app.workers.pipeline.run") as run:
+        resp = client.post(f"/api/courses/{course.id}/reindex", headers=_headers(db))
+
+    assert resp.json() == {"enqueued": 1, "skipped": 0}
+    assert run.call_args.kwargs["document_id"] == doc_id
 
 
 @pytest.mark.integration

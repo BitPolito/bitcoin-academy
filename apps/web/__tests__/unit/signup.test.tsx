@@ -2,10 +2,12 @@
  * Unit tests for signup page component
  */
 import '@testing-library/jest-dom';
+import * as React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { signIn } from 'next-auth/react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { openPage } from '@/lib/openPage';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const SignupPage = require('../../src/app/(auth)/signup/page').default;
@@ -16,8 +18,10 @@ jest.mock('next-auth/react', () => ({
 }));
 
 // Mock next/navigation
+jest.mock('@/lib/openPage', () => ({ openPage: jest.fn() }));
 jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
+  useSearchParams: jest.fn(),
 }));
 
 // Mock fetch
@@ -32,6 +36,7 @@ describe('SignupPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useRouter as jest.Mock).mockReturnValue(mockRouter);
+    (useSearchParams as jest.Mock).mockReturnValue(new URLSearchParams());
     (global.fetch as jest.Mock).mockReset();
   });
 
@@ -53,6 +58,11 @@ describe('SignupPage', () => {
 
       expect(screen.getByText(/min 12/i)).toBeInTheDocument();
     });
+  });
+
+  it('sends the form with POST', () => {
+    render(<SignupPage />);
+    expect(document.forms[0].method).toBe('post');
   });
 
   describe('Validation', () => {
@@ -226,6 +236,36 @@ describe('SignupPage', () => {
       });
     });
 
+    async function signUpFrom(callbackUrl: string) {
+      (useSearchParams as jest.Mock).mockReturnValue(new URLSearchParams({ callbackUrl }));
+      (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      render(<SignupPage />);
+      await userEvent.type(screen.getByLabelText(/email/i), 'test@example.com');
+      await userEvent.type(screen.getByLabelText(/^password$/i), 'ValidPass123!');
+      await userEvent.type(screen.getByLabelText(/confirm password/i), 'ValidPass123!');
+      fireEvent.click(screen.getByRole('button', { name: /create account/i }));
+    }
+
+    it.each([
+      ['/join/abc', '/join/abc'],
+      ['https://evil.example/join/abc', '/courses'],
+      ['//evil.example', '/courses'],
+    ])('after registration, callbackUrl %j leads to %s', async (callbackUrl, target) => {
+      (signIn as jest.Mock).mockResolvedValue({ ok: true });
+      await signUpFrom(callbackUrl);
+      await waitFor(() => expect(openPage).toHaveBeenCalledWith(target));
+    });
+
+    it('keeps the requested page when the first sign-in fails', async () => {
+      (signIn as jest.Mock).mockResolvedValue({ error: 'CredentialsSignin' });
+      await signUpFrom('/join/abc');
+      await waitFor(() =>
+        expect(mockRouter.push).toHaveBeenCalledWith(
+          expect.stringMatching(/^\/login\?message=.*&callbackUrl=%2Fjoin%2Fabc$/)
+        )
+      );
+    });
+
     it('auto-logs in after successful registration', async () => {
       (global.fetch as jest.Mock).mockResolvedValueOnce({
         ok: true,
@@ -274,8 +314,45 @@ describe('SignupPage', () => {
       fireEvent.click(screen.getByRole('button', { name: /create account/i }));
 
       await waitFor(() => {
-        expect(mockRouter.push).toHaveBeenCalledWith('/courses');
+        expect(openPage).toHaveBeenCalledWith('/courses');
       });
+    });
+
+    it('registers at the API address of the build, like the other pages', async () => {
+      const originalEnv = { ...process.env };
+      process.env.NEXT_PUBLIC_API_BASE_URL = 'https://academy.example.com/api';
+      let Page = SignupPage;
+      jest.isolateModules(() => {
+        jest.doMock('react', () => React);
+        Page = require('../../src/app/(auth)/signup/page').default;
+      });
+      process.env = originalEnv;
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 409, json: async () => ({}) });
+
+      render(<Page />);
+      await userEvent.type(screen.getByLabelText(/email/i), 'test@example.com');
+      await userEvent.type(screen.getByLabelText(/^password$/i), 'ValidPass123!');
+      await userEvent.type(screen.getByLabelText(/confirm password/i), 'ValidPass123!');
+      fireEvent.click(screen.getByRole('button', { name: /create account/i }));
+
+      await waitFor(() =>
+        expect(global.fetch).toHaveBeenCalledWith(
+          'https://academy.example.com/api/auth/register',
+          expect.anything()
+        )
+      );
+    });
+
+    it('asks to wait after too many requests', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 429, json: async () => ({}) });
+      render(<SignupPage />);
+      await userEvent.type(screen.getByLabelText(/email address/i), 'test@example.com');
+      await userEvent.type(screen.getByLabelText(/^password$/i), 'SecurePass123!');
+      await userEvent.type(screen.getByLabelText(/confirm password/i), 'SecurePass123!');
+      await userEvent.click(screen.getByRole('button', { name: /create account/i }));
+      expect(
+        await screen.findByText('Too many requests. Try again in a few seconds.')
+      ).toBeInTheDocument();
     });
 
     it('shows error when email already exists (409)', async () => {

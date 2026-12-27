@@ -195,3 +195,20 @@ async def test_task_type_matching_default_url_reuses_default_client():
     be created; _client_for must hand back the shared _client."""
     client = qvac_structured._client_for(qvac_structured._QVAC_SERVICE_URL)
     assert client is qvac_structured._client
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("status, error", [
+    (503, LlmDisabledError),
+    (422, StructuredGenerationError),
+    (200, StructuredGenerationError),
+])
+@pytest.mark.parametrize("body", ["<html>Bad gateway</html>", "[]", "{}"])
+async def test_an_unexpected_body_raises_an_error_callers_handle(status, error, body):
+    """Callers skip a section or a question on these errors; any other one fails the request."""
+    response = httpx.Response(
+        status, text=body, request=httpx.Request("POST", "http://localhost:3001/generate_json"))
+    with patch.object(qvac_structured._client, "post", AsyncMock(return_value=response)):
+        with pytest.raises(error):
+            await generate_json("x", SCHEMA)

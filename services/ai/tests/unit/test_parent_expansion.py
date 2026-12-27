@@ -4,13 +4,15 @@ Retrieval matches on short child chunks for precision; generation wants the
 surrounding parent text. Citation anchors must stay at child precision so a
 citation still points at the right page.
 
-The database lookup is patched throughout: this covers the selection and
-substitution logic, not persistence.
+Most tests patch the database lookup: they cover the selection and
+substitution logic.
 """
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
 
+from app.db.models import ChunkParent
 from app.schemas.evidence_pack import CitationAnchor, EvidenceChunk
 from app.services import parent_expansion
 
@@ -44,7 +46,8 @@ def _chunk(chunk_id: str, text: str, page: int = 1) -> EvidenceChunk:
         # QVAC-assigned ids do not follow the pipeline convention.
         ("qvac_docabc_3", None),
         ("no-suffix", None),
-        # Suffix must be exactly four digits.
+        # The number has four digits, or more after chunk 9999.
+        ("doc_p0001_c10000", "doc_p0001"),
         ("doc_p0001_c12", None),
     ],
 )
@@ -156,6 +159,14 @@ def test_database_failure_degrades_to_child_text():
         result = parent_expansion.expand_to_parents(chunks)
 
     assert result[0].text == "child text survives the outage"
+
+
+def test_parent_text_is_read_from_the_database(db):
+    db.add(ChunkParent(id="doc1_p0001", doc_id="doc1", course_id="c", text="the whole page"))
+    db.commit()
+    with patch("app.db.session.get_db_context", return_value=nullcontext(db)):
+        [chunk] = parent_expansion.expand_to_parents([_chunk("doc1_p0001_c0001", "one sentence")])
+    assert chunk.text == "the whole page"
 
 
 def test_fetch_parent_texts_returns_empty_mapping_on_database_error():

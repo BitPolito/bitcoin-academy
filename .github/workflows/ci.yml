@@ -6,9 +6,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, release/v1.0]
   pull_request:
-    branches: [master]
+    branches: [master, release/v1.0]
 
 # No job writes to the repository; the repo default token is write-capable.
 permissions:
@@ -132,7 +132,7 @@ jobs:
 
       # Unit tests only: they catch path and encoding bugs without Postgres.
       - name: Run unit tests
-        # The 76% coverage ratchet applies to the full Linux run, not to this subset.
+        # The coverage ratchet applies to the full Linux run, not to this subset.
         run: uv run --no-sync pytest tests/unit/ --no-cov
 
   frontend:
@@ -215,6 +215,9 @@ jobs:
       - name: Validate compose configuration (development merge)
         run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml config --quiet
 
+      - name: Check the routes of the reverse proxy
+        run: infra/test-caddy.sh
+
       - name: Build backend image
         run: docker build -t bitcoin-academy-api:ci ./services/ai
 
@@ -228,7 +231,7 @@ jobs:
         run: docker build -t bitcoin-academy-qvac:ci ./workers/qvac-service
 
       - name: Smoke test QVAC container
-        # The server listens only after loading its models, so this also waits
+        # /health answers 503 until the models are loaded, so this also waits
         # for the embedding model download (~670 MB). The LLM is disabled to keep
         # the download small; the native runtime still loads, which is what this
         # step guards (missing shared library, wrong libc, illegal instruction).
@@ -240,6 +243,9 @@ jobs:
             fi
             if [ "$(docker inspect -f '{{.State.Running}}' qvac-smoke)" != "true" ]; then
               echo "QVAC container exited during startup"; docker logs qvac-smoke; exit 1
+            fi
+            if curl -s http://localhost:3001/health | grep -q '"status":"failed"'; then
+              echo "QVAC failed to load a model"; docker logs qvac-smoke; exit 1
             fi
             sleep 5
           done

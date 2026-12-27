@@ -1,6 +1,6 @@
 """Authentication middleware for protecting routes."""
 from functools import wraps
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -8,7 +8,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutErr
 
 from app.core.config import TokenPayload, validate_access_token
 from app.core.errors import ExternalServiceError
-from app.core.token_blacklist import is_token_blacklisted, is_token_family_revoked
+from app.core.token_blacklist import is_token_blacklisted, is_token_family_revoked, token_blacklist
 from app.db.models import UserRole
 
 
@@ -37,9 +37,9 @@ class AuthorizationError(HTTPException):
         )
 
 
-def _require_unrevoked(check: Callable[[str], bool], identifier: str, detail: str) -> None:
+def _require_unrevoked(check: Callable[..., bool], detail: str, *token: Any) -> None:
     try:
-        revoked = check(identifier)
+        revoked = check(*token)
     except (RedisConnectionError, RedisTimeoutError) as exc:
         raise ExternalServiceError(
             message="Session validation is temporarily unavailable. Please retry.",
@@ -47,6 +47,26 @@ def _require_unrevoked(check: Callable[[str], bool], identifier: str, detail: st
         ) from exc
     if revoked:
         raise AuthenticationError(detail)
+
+
+def _validate_unrevoked_token(token: str) -> TokenPayload:
+    payload = validate_access_token(token)
+    if payload is None:
+        raise AuthenticationError("Invalid or expired token")
+    # Revocation is keyed by the verified jti: every token shares its header prefix.
+    if payload.jti:
+        _require_unrevoked(is_token_blacklisted, "Token has been revoked", payload.jti)
+    if payload.family_id:
+        _require_unrevoked(is_token_family_revoked, "Token family has been revoked", payload.family_id)
+    _require_unrevoked(
+        token_blacklist.is_user_revoked,
+        "Token has been revoked",
+        payload.sub,
+        payload.iat,
+        payload.family_id,
+    )
+
+    return payload
 
 
 async def get_token_from_header(
@@ -84,17 +104,7 @@ async def get_current_user(
     if token is None:
         raise AuthenticationError("Missing authentication token")
 
-    # Check if token is blacklisted
-    token_id = token[:32]  # Use first 32 chars as ID
-    _require_unrevoked(is_token_blacklisted, token_id, "Token has been revoked")
-
-    payload = validate_access_token(token)
-    if payload is None:
-        raise AuthenticationError("Invalid or expired token")
-    if payload.family_id:
-        _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
-
-    return payload
+    return _validate_unrevoked_token(token)
 
 
 async def get_current_user_optional(
@@ -115,13 +125,7 @@ async def get_current_user_optional(
     if token is None:
         return None
 
-    payload = validate_access_token(token)
-    if payload is None:
-        raise AuthenticationError("Invalid or expired token")
-    if payload.family_id:
-        _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
-
-    return payload
+    return _validate_unrevoked_token(token)
 
 
 def require_roles(allowed_roles: List[UserRole]) -> Callable:
@@ -226,13 +230,7 @@ class CurrentUser:
                 return None
             raise AuthenticationError("Missing authentication token")
 
-        payload = validate_access_token(token)
-        if payload is None:
-            if self.optional:
-                raise AuthenticationError("Invalid or expired token")
-            raise AuthenticationError("Invalid or expired token")
-        if payload.family_id:
-            _require_unrevoked(is_token_family_revoked, payload.family_id, "Token family has been revoked")
+        payload = _validate_unrevoked_token(token)
 
         # Check role permissions if roles are specified
         if self.roles is not None:

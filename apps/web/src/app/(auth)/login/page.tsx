@@ -2,8 +2,11 @@
 
 import { signIn } from 'next-auth/react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { FormEvent, Suspense, useState } from 'react';
+
+import { localPath, withCallback } from '@/lib/auth/callback';
+import { openPage } from '@/lib/openPage';
 
 interface FormErrors {
   email?: string;
@@ -17,9 +20,7 @@ const inputBorderErr = 'form-input-border-err';
 const labelClass = 'form-label';
 
 function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get('callbackUrl') || '/courses';
   const errorParam = searchParams.get('error');
   const messageParam = searchParams.get('message');
 
@@ -50,6 +51,7 @@ function LoginForm() {
     setErrors({});
     if (!validateForm()) return;
     setIsLoading(true);
+    const callbackUrl = localPath(searchParams.get('callbackUrl'));
     try {
       const result = await signIn('credentials', {
         email,
@@ -63,13 +65,14 @@ function LoginForm() {
             ? 'Your account is temporarily locked after repeated failed sign-in attempts. Please try again later.'
             : result.error === 'TooManyRequests'
               ? 'Too many sign-in attempts. Please try again later.'
-              : result.error === 'CredentialsSignin'
-                ? 'Invalid email or password. Please try again.'
-                : 'An unexpected error occurred. Please try again.';
+              : result.error === 'ServiceUnavailable'
+                ? 'The service is temporarily unavailable. Please try again in a few minutes.'
+                : result.error === 'CredentialsSignin'
+                  ? 'Invalid email or password. Please try again.'
+                  : 'An unexpected error occurred. Please try again.';
         setErrors({ general: friendlyError });
       } else if (result?.ok) {
-        router.push(callbackUrl);
-        router.refresh();
+        openPage(callbackUrl);
       }
     } catch {
       setErrors({ general: 'An unexpected error occurred. Please try again.' });
@@ -102,7 +105,7 @@ function LoginForm() {
         </div>
       )}
 
-      <form className="space-y-5" onSubmit={handleSubmit} noValidate>
+      <form className="space-y-5" method="post" onSubmit={handleSubmit} noValidate>
         <div>
           <label htmlFor="email" className={labelClass}>
             Email address
@@ -161,6 +164,11 @@ function LoginForm() {
               {errors.password}
             </p>
           )}
+          <p className="mt-2 text-right text-[13px]">
+            <Link href="/forgot-password" className="underline">
+              Forgot password?
+            </Link>
+          </p>
         </div>
 
         <div>
@@ -207,7 +215,10 @@ function LoginForm() {
         </div>
 
         <div className="mt-4">
-          <Link href="/signup" className="btn-ghost w-full justify-center">
+          <Link
+            href={withCallback('/signup', searchParams.get('callbackUrl'))}
+            className="btn-ghost w-full justify-center"
+          >
             Create an account
           </Link>
         </div>

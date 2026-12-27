@@ -11,22 +11,6 @@ export async function getPipelineHealth(accessToken?: string): Promise<PipelineH
   return apiFetch<PipelineHealth>('/debug/pipeline/health', { accessToken });
 }
 
-export async function getDocumentChunks(
-  docId: string,
-  accessToken?: string
-): Promise<Array<Record<string, unknown>>> {
-  return apiFetch<Array<Record<string, unknown>>>(`/debug/documents/${docId}/chunks`, {
-    accessToken,
-  });
-}
-
-export async function getParsedOutput(
-  docId: string,
-  accessToken?: string
-): Promise<Record<string, unknown>> {
-  return apiFetch<Record<string, unknown>>(`/debug/documents/${docId}/parsed`, { accessToken });
-}
-
 export async function testRetrieval(
   courseId: string,
   query: string,
