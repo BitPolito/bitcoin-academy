@@ -509,25 +509,26 @@ def parse_docx_pages(file_path: str) -> tuple[list[dict], int]:
 # Stage 2 — Cleaner
 # ---------------------------------------------------------------------------
 
-def detect_boilerplate(pages: list[dict], min_freq: float = 0.3) -> set[str]:
-    """Identifica righe che compaiono in >= min_freq delle pagine (header/footer).
+_EDGE_LINES = 3  # how far a running header or footer reaches into a page
 
-    Ritorna un set di stringhe stripped da rimuovere durante il cleaning.
-    Ignorato per documenti con < 5 pagine (troppo poco campione).
+
+def detect_boilerplate(pages: list[dict], min_freq: float = 0.3) -> set[str]:
+    """Return the running headers and footers: lines to remove from every page.
+
+    They are the first or last lines of at least min_freq of the pages, and of three
+    pages or more: a definition repeated in a lecture is course material (#416).
+    A document with fewer than 5 pages is too small a sample.
     """
     if len(pages) < 5:
         return set()
 
     line_counts: Counter = Counter()
     for p in pages:
-        seen_on_page: set[str] = set()
-        for line in p["text"].splitlines():
-            s = line.strip()
-            if s and len(s) > 3:
-                seen_on_page.add(s)
-        line_counts.update(seen_on_page)
+        lines = [line.strip() for line in p["text"].splitlines() if line.strip()]
+        edges = {*lines[:_EDGE_LINES], *lines[-_EDGE_LINES:]}
+        line_counts.update(line for line in edges if len(line) > 3)
 
-    threshold = len(pages) * min_freq
+    threshold = max(3, len(pages) * min_freq)
     return {line for line, count in line_counts.items() if count >= threshold}
 
 
