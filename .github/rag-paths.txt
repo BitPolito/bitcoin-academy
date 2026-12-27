@@ -5,6 +5,6 @@
 ^services/ai/(pyproject\.toml|uv\.lock)$
 ^services/ai/tests/test_rag\.py$
 ^services/ai/tests/data/rag_
-^workers/qvac-service/(src/(ingest|models|query|worker\.slim)\.js$|Dockerfile$|package.*\.json$)
+^workers/qvac-service/(src/(ingest|models|query|worker\.slim)\.js$|Dockerfile$|(package.*|qvac\.config)\.json$)
 ^scripts/.*rag_
 ^\.github/(rag-paths\.txt|workflows/rag-eval\.yml)$
