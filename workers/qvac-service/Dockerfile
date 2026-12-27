@@ -58,6 +58,7 @@ RUN npm ci --omit=dev \
 COPY . .
 
 ENV QVAC_WORKER_PATH=/app/src/worker.slim.js
+ENV QVAC_HOST=0.0.0.0
 
 CMD ["node", "src/server.js"]
 

@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "
 import path from "path";
 import { createHash, randomUUID } from "crypto";
 import { embed, ragSaveEmbeddings, ragReindex, ragDeleteEmbeddings, ragListWorkspaces, ragCloseWorkspace, ragDeleteWorkspace } from "@qvac/sdk";
+import { ModelStalledError } from "./completion.js";
 import { requireEmbeddingModel, withEmbeddingModel } from "./embedding-queue.js";
 import { reloadEmbeddingModel } from "./models.js";
 
@@ -202,6 +203,7 @@ async function indexJsonl(jsonlPath, workspace, rebuild) {
       processed = await ragSaveEmbeddings({ workspace, documents });
     }
   } catch (err) {
+    if (err instanceof ModelStalledError) throw err; // server.js ends the process: a reload would hang too
     console.error(`[ingest] embedding failed for '${workspace}':`, err.message);
     // A failed batch leaves the SDK adapter unusable ("Adapter not initialized")
     // until the model is reloaded. The ingest error still reaches the caller.
