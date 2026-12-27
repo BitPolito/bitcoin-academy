@@ -714,8 +714,8 @@ async def dispatch(
     try:
         # Semantic cache — include action in key so QUIZ and EXPLAIN don't collide.
         # Skip cache when rag_only changes the output format.
-        cache_key = f"{question} [action:{action.value}]" + (" [rag_only]" if rag_only else "")
-        from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
+        from app.services.cache_service import answer_key, get_cached, set_cached  # noqa: PLC0415
+        cache_key = answer_key(question, course_id, action.value + (":rag_only" if rag_only else ""))
         cached = get_cached(cache_key, course_id) if use_cache else None
         if cached is not None:
             return DispatchResult(
@@ -774,8 +774,8 @@ async def stream_dispatch(
         )
 
     # --- Semantic cache lookup (shared with dispatch()) ---
-    from app.services.cache_service import get_cached, set_cached  # noqa: PLC0415
-    cache_key = f"{question} [action:{action.value}]" + (" [rag_only]" if rag_only else "")
+    from app.services.cache_service import answer_key, get_cached, set_cached  # noqa: PLC0415
+    cache_key = answer_key(question, course_id, action.value + (":rag_only" if rag_only else ""))
     cached = get_cached(cache_key, course_id)
     if cached is not None:
         yield cached["answer"]

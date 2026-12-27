@@ -694,6 +694,8 @@ The system must avoid recomputing identical work, degrade gracefully, and collec
 
 **Implementation.** A cache keyed by query, action and course short-circuits identical requests.
 The cache of a course is cleared when a document is ingested, re-indexed or deleted.
+An answer that was being written at that moment is shown, but not given to later requests. Chat and
+study actions keep separate answers.
 Background ingestion runs on a queue. Generation failures are reported with a retry
 option and are not cached; retrieval-only mode keeps working without generation.
 Students can submit feedback on answer quality, persisted for later analysis.

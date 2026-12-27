@@ -484,10 +484,10 @@ async def test_chat_stream_falls_back_to_buffered_generate_when_stream_endpoint_
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_treats_an_error_token_as_a_stream_failure():
+async def test_chat_stream_reports_an_error_token_and_does_not_ask_again():
     """QVAC returns [ERROR] ... as a regular SSE token rather than an HTTP
-    error when the LLM is busy — this must be recognised and trigger fallback,
-    not be shown to the student as if it were the answer."""
+    error when the LLM cannot answer. The student gets an error with Retry, not
+    this text as the answer nor a second wait on /generate (#425)."""
     with patch("app.services.cache_service.get_cached", return_value=None), \
          patch("app.services.cache_service.set_cached"), \
          patch("app.rag.query_rewriter.expand_query", new=AsyncMock(side_effect=lambda q: q)), \
@@ -503,7 +503,8 @@ async def test_chat_stream_treats_an_error_token_as_a_stream_failure():
         chunks = await _drain(chat_service.stream_answer("What is Bitcoin?", COURSE_ID))
 
     # An error after the first token is covered in tests/integration/test_chat_api.py.
-    assert chunks[0] == "buffered after error token"
+    assert chunks == ["[ERROR] The answer could not be generated."]
+    mock_client.post.assert_not_awaited()
 
 
 @pytest.mark.asyncio

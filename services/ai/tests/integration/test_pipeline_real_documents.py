@@ -658,7 +658,7 @@ def test_study_works_when_the_redis_cache_is_unreachable(api, monkeypatch):
 
     assert response.status_code == 200
     assert PROBE.quote in response.json()["citations"][0]["snippet"]
-    assert client.call_count == 2, "Both the cache read and the cache write must be attempted"
+    assert client.call_count == 3, "The course version, the cache read and the cache write must be attempted"
 
 
 def test_document_waits_in_the_queue_until_a_worker_starts(api, qvac, monkeypatch):
