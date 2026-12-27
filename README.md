@@ -138,7 +138,11 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml 
 | QVAC service | http://localhost:3001 |
 | Swagger UI | http://localhost:8000/docs |
 
-Production base only (no dev overrides):
+The dev command opens Postgres, Redis and QVAC to this computer only, and the frontend and the API to
+the network. Do not use it on a server.
+
+Production base only (no dev overrides). On a server always name the file, as here: a plain
+`docker compose up` inside `infra/` loads the development overrides too.
 ```bash
 cp .env.example infra/.env   # then set your own values
 docker compose -f infra/docker-compose.yml up --build
@@ -190,7 +194,9 @@ these in `infra/.env`.
 | `QVAC_MODEL_TRANSPORT` | `https` in Docker, `registry` otherwise | Source for the default model downloads; HTTPS uses pinned copies of the same models |
 | `QVAC_EMB_SRC` | unset | Optional override of the embedding model source |
 | `QVAC_INGEST_DIR` | `./qvac_ingest` | Where the pipeline writes JSONL files for QVAC |
-| `QVAC_STALL_TIMEOUT` | `600`, set in `infra/.env` | Seconds without a token after which the QVAC service gives up on a generation; raise it if long prompts fail on slow hardware |
+| `QVAC_STALL_TIMEOUT` | `600`, set in `infra/.env` | Seconds without a token after which the QVAC service gives up on a generation and ends its process, which Docker starts again; raise it if long prompts fail on slow hardware |
+| `QVAC_HOST` | `127.0.0.1`; `0.0.0.0` in the Docker image | Address the QVAC service listens on. It has no sign-in: never open it to a network you do not trust |
+| `QVAC_ALLOWED_HOSTS` | `localhost,127.0.0.1,qvac`, set in `infra/.env` | Names, without the port, by which the QVAC service can be called. Add the name used in `QVAC_SERVICE_URL` if it is another one |
 | `QVAC_INGEST_TIMEOUT` | `3600` | Seconds to index one document, without the wait behind the others |
 | `RAG_TOP_K` | `5` | Chunks passed to the LLM after reranking |
 | `RAG_RETRIEVE_K` | `20` | Candidates fetched from the dense + sparse pool |

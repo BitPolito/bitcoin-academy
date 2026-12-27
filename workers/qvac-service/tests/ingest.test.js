@@ -70,6 +70,7 @@ await mock.module(import.meta.resolve("../src/models.js"), {
 });
 
 const { ingestFromJsonl, deleteDocument } = await import("../src/ingest.js");
+const { ModelStalledError } = await import("../src/completion.js");
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -357,6 +358,17 @@ describe("ingestFromJsonl", () => {
     const path = writeJsonl("crash.jsonl", [PARA]);
     await assert.rejects(() => ingestFromJsonl(path, "WS1"), /context overflow/);
     assert.equal(mockReloadEmbeddingModel.mock.calls.length, 1);
+  });
+
+  it("does not reload a model that hangs, because the reload would hang too", async () => {
+    mockReloadEmbeddingModel.mock.resetCalls();
+    mockEmbed.mock.mockImplementationOnce(async () => {
+      throw new ModelStalledError();
+    });
+
+    const path = writeJsonl("stalled.jsonl", [PARA]);
+    await assert.rejects(() => ingestFromJsonl(path, "WS1"), ModelStalledError);
+    assert.equal(mockReloadEmbeddingModel.mock.calls.length, 0);
   });
 
   it("rethrows the ingest error even when the reload fails", async () => {
